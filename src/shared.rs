@@ -267,8 +267,8 @@ impl<'a> Shared<'a> {
         }
     }
 
-    /// Mount it. The caller holds the lock. `quiet` says only what went wrong.
-    fn linux_mount(&self, quiet: bool) -> Result<()> {
+    /// Mount it, holding the disk's lock. `quiet` says only what went wrong.
+    fn linux_mount(&self, _held: &DiskLock, quiet: bool) -> Result<()> {
         // Refuse a busy disk before asking for a password, and look again
         // after it: the prompt may have waited a long time.
         self.require_free()?;
@@ -366,8 +366,8 @@ impl<'a> Shared<'a> {
                 self.command("release")
             );
         }
-        let _lock = self.lock()?;
-        self.linux_mount(false)?;
+        let lock = self.lock()?;
+        self.linux_mount(&lock, false)?;
         ui::success(&format!(
             "Shared disk mounted at: {}",
             self.host.mount_point.display()
@@ -474,7 +474,7 @@ impl<'a> Shared<'a> {
             shared: self,
             release: false,
             read_only: false,
-            _lock: lock,
+            lock,
             _guard: guard,
         };
         if self.host.macos {
@@ -488,14 +488,24 @@ impl<'a> Shared<'a> {
                 self.host.mount_point.display()
             ));
         } else {
-            self.linux_mount(quiet)?;
+            self.linux_mount(&session.lock, quiet)?;
             session.release = true;
         }
         Ok(session)
     }
 
+    /// Whether the disk can hold a file of this name.
+    fn check_name(&self, name: &str) -> Result<()> {
+        hfs::check_name(name)?;
+        if self.host.macos {
+            macroman::encode(name)?;
+        }
+        Ok(())
+    }
+
     /// Everything about the disk that can be known before a long download.
-    pub fn check_ready(&self, size: Option<u64>) -> Result<()> {
+    pub fn check_ready(&self, name: &str, size: Option<u64>) -> Result<()> {
+        self.check_name(name)?;
         self.require_disk()?;
         self.require_volume()?;
         if !self.host.macos && self.mounted() {
@@ -522,11 +532,8 @@ impl<'a> Shared<'a> {
     /// made under another name and renamed, so a full disk cannot leave half a
     /// file under the real name, or lose the one that was there.
     pub fn put(&self, file: &Path, name: &str, replace: bool, yes: bool) -> Result<()> {
-        hfs::check_name(name)?;
-        if self.host.macos {
-            // Refused before the disk is opened.
-            macroman::encode(name)?;
-        }
+        // Refused before the disk is opened.
+        self.check_name(name)?;
         let shown = file.display();
         if file.is_dir() {
             crate::fail!(
@@ -633,7 +640,7 @@ struct Session<'a> {
     shared: &'a Shared<'a>,
     release: bool,
     read_only: bool,
-    _lock: DiskLock,
+    lock: DiskLock,
     _guard: proc::Interruptible,
 }
 

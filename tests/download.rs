@@ -235,3 +235,20 @@ fn ctrl_c_while_the_checksum_is_verified_stops_there() {
     assert!(isos(&s).is_empty(), "{:?}", isos(&s));
     assert!(!s.exists("home/vms/t/hdd.qcow2"));
 }
+
+#[test]
+fn a_name_the_shared_disk_cannot_hold_is_refused_before_the_download() {
+    let s = Sandbox::new();
+    let name = "n".repeat(32);
+    let json = format!(
+        r#"{{"cds":{{"t":{{"filename":"{name}","url":"file:///x","md5":"{GOOD}","delivery":"shared"}}}}}}"#
+    );
+    s.file("home/iso/custom-software.json", json);
+    s.stub(
+        "curl",
+        // Asking the size is allowed; fetching is not.
+        "#!/bin/sh\n[ \"$1\" = -sIL ] || echo downloaded >> \"$HOME/curl.log\"\nexit 1\n",
+    );
+    s.run(&["download", "t", "-y"]).failed("31");
+    assert!(!s.exists("user/curl.log"));
+}

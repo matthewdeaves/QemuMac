@@ -42,7 +42,7 @@ fn to_shared_disk(host: &Host, o: &Options, item: &Item) -> Result<()> {
     let shared = Shared::new(host, o.disk.as_deref());
     // Before the download: a disk that cannot take the file is known now.
     let size = fetch::size_of(&item.url);
-    shared.check_ready(size)?;
+    shared.check_ready(&item.filename, size)?;
     let _guard = proc::interruptible();
     let temp = Temp::file(&std::env::temp_dir())?;
     fetch::to_file(&item.url, &item.md5, &temp.path)?;
