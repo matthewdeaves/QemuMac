@@ -208,29 +208,13 @@ preflight_checks() {
     disk_needs_install && new_vm=true
 
     # The disk is created last: anything that fails here leaves nothing behind.
-    # An explicit --iso wins over DEFAULT_INSTALLER.
-    if [[ "$new_vm" == true && -n "$DEFAULT_INSTALLER" && -z "$CD_ISO_FILE" ]]; then
-        setup_first_run_installer "$DEFAULT_INSTALLER"
-    elif [[ "$new_vm" == true && -n "$DEFAULT_INSTALLER" ]]; then
-        info "Using the ISO given on the command line instead of the default installer"
-    fi
-
-    [[ "$ARCH" == "m68k" ]] && setup_rom_if_missing "$M68K_ROM"
-
-    [[ -n "$CD_ISO_FILE" ]] && require_file "$CD_ISO_FILE" "ISO file '${CD_ISO_FILE}' is specified but not found."
+    prepare_media "$new_vm"
 
     # Prompts and downloads take a long time: look again.
     refuse_if_running
-    if [[ "$create" == true ]]; then
-        [[ ! -e "$HD_IMAGE" ]] \
-            || die "'${HD_IMAGE}' appeared while this script was waiting. Run it again."
-    elif [[ "$new_vm" == true ]]; then
-        disk_needs_install \
-            || die "'${HD_IMAGE}' was written to while this script was waiting. Run it again."
-    fi
+    check_disk_unchanged "$create" "$new_vm"
 
     [[ "$ARCH" == "m68k" ]] && prepare_pram
-
     setup_shared_disk
 
     if [[ "$create" == true ]]; then
@@ -238,6 +222,36 @@ preflight_checks() {
         create_image qcow2 "$HD_IMAGE" "$HD_SIZE"
     fi
     [[ "$new_vm" != true ]] || FIRST_BOOT=true
+}
+
+# The CD and ROM this start needs, downloading what is missing. $1 = whether
+# the hard disk has nothing installed.
+prepare_media() {
+    # An explicit --iso wins over DEFAULT_INSTALLER.
+    if [[ "$1" == true && -n "$DEFAULT_INSTALLER" && -z "$CD_ISO_FILE" ]]; then
+        setup_first_run_installer "$DEFAULT_INSTALLER"
+    elif [[ "$1" == true && -n "$DEFAULT_INSTALLER" ]]; then
+        info "Using the ISO given on the command line instead of the default installer"
+    fi
+    [[ "$BOOT_TARGET" != "cd" || -n "$CD_ISO_FILE" ]] \
+        || die "--boot-from-cd needs a CD: pass --iso <file> too."
+
+    [[ "$ARCH" == "m68k" ]] && setup_rom_if_missing "$M68K_ROM"
+
+    [[ -z "$CD_ISO_FILE" ]] \
+        || require_file "$CD_ISO_FILE" "ISO file '${CD_ISO_FILE}' is specified but not found."
+}
+
+# $1 = the hard disk was missing, $2 = it had nothing installed. Neither may
+# have changed while this script was waiting.
+check_disk_unchanged() {
+    if [[ "$1" == true ]]; then
+        [[ ! -e "$HD_IMAGE" ]] \
+            || die "'${HD_IMAGE}' appeared while this script was waiting. Run it again."
+    elif [[ "$2" == true ]]; then
+        disk_needs_install \
+            || die "'${HD_IMAGE}' was written to while this script was waiting. Run it again."
+    fi
 }
 
 # Create a disk image where there is none. QEMU writes it in a temporary folder
@@ -717,6 +731,13 @@ choose_iso() {
                 break
             fi
         done
+
+        # An empty disk has nothing to boot, so there is nothing to ask.
+        if disk_needs_install; then
+            info "The hard disk is empty, so this Mac boots from the CD."
+            BOOT_TARGET="cd"
+            return 0
+        fi
 
         action=$(menu "How should the ISO be used?" \
             "Boot from hard disk (the CD appears on the desktop)" \

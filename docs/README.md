@@ -8,7 +8,7 @@
 - [Creating a VM](../README.md#creating-a-vm) and the [config reference](CONFIG.md), with display modes and sound
 - [3D acceleration](../README.md#3d-acceleration-mac-os-x)
 - [Known limits](../README.md#known-limits) and [troubleshooting](../README.md#troubleshooting)
-- [QEMU builds](QEMU-BUILDS.md): versions, packaged, pinned release or Radeon
+- [QEMU builds](QEMU-BUILDS.md): packaged, pinned release or Radeon
 
 ## Maintainer notes
 

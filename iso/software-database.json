@@ -1,7 +1,7 @@
 {
   "cds": {
     "apple_legacy_recovery": {
-      "name": "Apple Legacy Software Recovery CD",
+      "name": "Apple Legacy Software Recovery CD (Mac OS 7.6.1)",
       "description": "The October 1999 Apple Legacy Recovery disc is a bootable CD with Mac OS 7.6.1 and software for classic Apple computers and peripherals.",
       "category": "Operating Systems",
       "architectures": [

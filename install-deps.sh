@@ -14,7 +14,7 @@ QEMU_GIT_URL="https://gitlab.com/qemu-project/qemu.git"
 QEMU_SOURCE_DIR="qemu-source"
 REPLACE_SOURCE=false
 # The release the stable source build uses, and the commit its tag names.
-# Change both to move on; see docs/QEMU-BUILDS.md.
+# Change both to move on; see docs/TESTING.md.
 QEMU_STABLE_RELEASE="v11.2.0"
 QEMU_STABLE_COMMIT="88504569ca0b866453260fbc01f7990bbbf40b47"
 QEMU_STABLE_TAG="${QEMU_STABLE_TAG:-$QEMU_STABLE_RELEASE}"

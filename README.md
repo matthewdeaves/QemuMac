@@ -103,6 +103,8 @@ The last column is the size the hard disk can grow to. It starts small.
 ## Known limits
 
 - Mac OS 9 and Mac OS X have no sound on the packaged QEMU. The Radeon build adds it.
+- On macOS, Homebrew's QEMU may crash when a guest shuts down in its window. The Radeon
+  build fixes this.
 - 3D graphics need macOS and Mac OS X. Mac OS 9 has no driver for the card.
 - On the Quadra, millions of colours work only at 640x480 and 800x600.
 - The shared disk has one user at a time. `lsof` without `sudo` sees only your own
@@ -147,7 +149,7 @@ MacBinary (`.bin`) file. Plain data files (text, source, pictures) copy as they 
 To unpack inside the guest you need StuffIt Expander. With the VM shut down, run
 `./iso-downloader.sh --get stuffit_expander_55_img`: it lands on the shared disk as
 `stuffit_expander_5.5.img`. On Mac OS 7 to 9, open that image with Disk Copy (Mac OS 9 has
-it; for the Quadra it is on the Apple Legacy Recovery CD) and run the installer in it.
+it; for the Quadra it is on the Apple Legacy Software Recovery CD (Mac OS 7.6.1)) and run the installer in it.
 
 ### One writer at a time
 
@@ -156,6 +158,9 @@ index in memory, so a write from the host underneath it corrupts the disk.
 `mount-shared.sh` refuses a disk that a VM has open, and `run-mac.sh` starts without the
 shared disk if a VM or the host has it. If either cannot tell, it leaves the disk alone.
 `run-mac.sh` also refuses to start a VM that is already running.
+
+While a disk is in use a `<disk>.lock.<numbers>` file sits beside it. One left by a VM
+that has ended is ignored and removed at the next start.
 
 ## Downloading software
 
@@ -182,7 +187,8 @@ digits, spaces, `.`, `_` and `-`. `--gpu radeon9700` picks the Radeon card. `--i
 defaults to `none`.
 
 To start a VM without menus: `./run-mac.sh --config my_mac` (a name or a config file). Add `--yes`
-to download without being asked. `--help` lists every option.
+to download without being asked. In every script `--yes` answers prompts and never
+replaces a file; `--replace` does that. `--help` lists every option.
 
 A VM's settings are in that file. They are listed in the
 [config reference](docs/CONFIG.md), with display modes and sound.
@@ -221,7 +227,8 @@ VM down, or run `./mount-shared.sh -u`.
 
 **"The shared disk is not formatted yet".** Start a VM and initialise it as Mac OS Standard.
 
-**"... is already running".** Shut that VM down first.
+**"... is already running".** Shut that VM down first. If the message names a lock file
+and you are sure nothing uses the disk, delete that file.
 
 **The VM boots to a flashing question mark.** The system is not installed yet. Start it
 again, choose the installer and boot from it.

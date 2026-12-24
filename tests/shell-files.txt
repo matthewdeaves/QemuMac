@@ -1,7 +1,6 @@
-# Every shell script in the project. Single source of truth for shellcheck,
-# the bash 3.2 parse check and the suite's own hygiene tests - keeping four
-# separate copies of this list in sync is how tests/ci/ scripts previously
-# got missed. Blank lines and # comments are ignored.
+# Every shell script in the project: the one list for shellcheck, the bash 3.2
+# parse check and the suite's own hygiene tests. Blank lines and # comments are
+# ignored.
 run-mac.sh
 iso-downloader.sh
 install-deps.sh

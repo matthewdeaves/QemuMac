@@ -14,23 +14,12 @@ on Ubuntu 24.04, 26.04 and macOS.
 
 A source build takes 20 to 40 minutes and several GB. It is downloaded into
 `qemu-source/`; an existing `qemu-source/` is replaced only after you agree, or with
-`--yes`. A local build goes to `qemu-install/`, which `run-mac.sh` prefers over the QEMU
-on `PATH`. The script prints the commit it built.
+`--replace`. A local build goes to `qemu-install/`, which `run-mac.sh` prefers over the QEMU
+on `PATH`. The script prints the commit it built. Each build is fixed to a commit
+(see [Moving the QEMU pins](TESTING.md#moving-the-qemu-pins)).
 
 To build by hand on macOS, keep Apple's tools first: `PATH=/usr/bin:$PATH make`. Another
 Mac toolchain's `Rez` on `PATH` breaks the signing step. `install-deps.sh` handles this.
-
-## Versions
-
-Both source builds are fixed to a commit and check it after downloading.
-
-- Stable: `QEMU_STABLE_RELEASE` and `QEMU_STABLE_COMMIT` at the top of `install-deps.sh`.
-  Change both to move to a newer release, then run `tests/ci/linux-source-build.sh`.
-  To build another tag once: `QEMU_STABLE_TAG=<tag> ./install-deps.sh --method stable`.
-  That tag is not checked against a commit.
-- Radeon: `RADEON_QEMU_PIN` in `lib/common.sh`. To move it, change that one line. To build
-  the newest work on a branch instead:
-  `RADEON_QEMU_BRANCH=radeon-9700 ./install-deps.sh --method radeon`.
 
 ## The Radeon build
 
@@ -46,8 +35,3 @@ QEMU release, from [ppcosxkvm](https://github.com/matthewdeaves/ppcosxkvm) and
   guest down no longer crashes QEMU.
 - The firmware it needs ships in `roms/radeon/` (see its `README.md`).
 - Tested with Tiger 10.4.11.
-
-## Checks in CI
-
-The source builds (`tests/ci/linux-source-build.sh`, `tests/ci/macos-radeon-build.sh`)
-take tens of minutes, so CI runs them weekly and on demand, not on every push.

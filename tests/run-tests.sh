@@ -171,7 +171,7 @@ STUB
 
 # Run run-mac.sh with the stubs in front of PATH; echo the QEMU argv.
 # run-mac.sh prefers a local ./qemu-install build over PATH, so that is pointed
-# somewhere empty: with a real build present, the suite once launched real VMs.
+# somewhere empty, or the suite could launch real VMs.
 run_mac() {
     PATH="$STUB_DIR:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$STUB_DIR/no-install" \
         ./run-mac.sh "$@" 2>/dev/null
@@ -326,8 +326,7 @@ test_display_options() {
     # Zoom is a Cocoa feature; only assert it where Cocoa is in play.
     if [[ "$(uname -s)" == "Darwin" ]]; then
         assert_contains "$out" "zoom-to-fit=on" "zoom-to-fit is on by default on macOS"
-        # Command must reach the guest as Command on an Apple keyboard; it
-        # was swapped with Option on every VM.
+        # Command must reach the guest as Command on an Apple keyboard.
         assert_not_contains "$out" "swap-opt-cmd" "Command is not swapped with Option by default"
         out=$(run_mac --config "$(make_vm disp_pc 'ARCH="ppc"' 'MACHINE_TYPE="mac99"' \
             'RAM_SIZE="512M"' 'HD_SIZE="10G"' 'HD_IMAGE="vms/_test_disp_pc/hdd.qcow2"' \
@@ -1873,7 +1872,7 @@ clone_qemu_source stable" </dev/null >/dev/null 2>&1
     rm -rf "$tree"
 
     # Every optional library present must still configure: forcing VDE or
-    # nettle on broke every macOS source build (see build_and_install_qemu).
+    # nettle on breaks macOS source builds (see set_configure_args).
     local src
     src=$(mktemp -d)
     printf '#!/bin/sh\nprintf "%%s\\n" "$@"\nexit 1\n' > "$src/configure"
@@ -1888,7 +1887,7 @@ build_and_install_qemu global macos" 2>/dev/null)
     assert_contains "$out" "--disable-nettle" "configure turns nettle off"
 
     # On macOS both make and make install sign with Rez, and must find Apple's
-    # first: a Retro68 Rez earlier on PATH failed the install step.
+    # first: a Retro68 Rez earlier on PATH fails the install step.
     src=$(mktemp -d)
     printf '#!/bin/sh\nexit 0\n' > "$src/configure"
     chmod +x "$src/configure"
@@ -2060,8 +2059,8 @@ test_local_qemu() {
                 'MAC_ADDRESS="08:00:07:ab:cd:ef"')
     local conf out
 
-    # The suite must never reach a real ./qemu-install build: it once launched
-    # real VMs that way. The override that prevents it must be honoured.
+    # The suite must never reach a real ./qemu-install build, or it launches
+    # real VMs. The override that prevents it must be honoured.
     local fake
     fake=$(mktemp -d)
     mkdir -p "$fake/bin"
