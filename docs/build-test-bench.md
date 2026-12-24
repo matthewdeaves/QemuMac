@@ -7,8 +7,9 @@ Sections: Commands, VM commands, Build environment.
 ## Commands
 
 ```bash
-# Build (macOS): install-deps.sh option 3 builds radeon-9700 tip into
-# qemu-install/ from qemu-source/.
+# Build (macOS): install-deps.sh option 3 builds the pinned commit
+# (RADEON_QEMU_PIN) into qemu-install/ from qemu-source/. To build the tip:
+# RADEON_QEMU_BRANCH=radeon-9700 ./install-deps.sh
 ./install-deps.sh
 
 # Fast incremental build during dev, in the fork's checkout (~/Documents/qemu):

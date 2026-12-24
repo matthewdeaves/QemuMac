@@ -573,11 +573,8 @@ test_shared_disk_override() {
         "mount-shared.sh honours the SHARED_DISK override"
 }
 
-# mount-shared.sh had no behavioural coverage at all, which let a quoting bug
-# ship: "...gid=${gid}""$SHARED_DISK" concatenates into a single argument, so
-# the mount options absorbed the device path and `mount` got no device at all.
-# It is Linux-only, so a macOS test run could never have caught it by running
-# the script - hence stubbing the whole mount toolchain and asserting on argv.
+# The whole mount toolchain is stubbed, so this runs without root on any host.
+# It asserts on argv: the options and the device must be separate arguments.
 test_mount_shared_commands() {
     suite "mount-shared.sh command construction" || return 0
 
@@ -1078,9 +1075,8 @@ if shared_disk_is_writable '$sandbox/disk.img' 2>/dev/null; then echo proceed; e
     rm -rf "$sandbox"
 }
 
-# Anything that can die() must do so before the disk image exists. The absence
-# of HD_IMAGE is the only marker of "not yet installed", so a late failure
-# leaves a VM that skips its installer forever and boots to a flashing disk.
+# Anything that can die() must do so before the disk image exists: a failed run
+# must leave nothing behind.
 test_no_disk_before_validation() {
     suite "nothing is created before validation can fail" || return 0
 
@@ -1356,9 +1352,8 @@ test_script_hygiene() {
     done < <(./tests/ci/shell-files.sh)
 
     # bash 3.2 is what macOS ships, so bash 4+ only syntax must not appear.
-    # The test suite is scanned too: `source <(...)` slipped in here and failed
-    # only on macOS CI, because a dev box with Homebrew bash 5 first on PATH
-    # runs everything under bash 5 and never exercises 3.2.
+    # The test suite is scanned too: a dev box with Homebrew bash 5 first on
+    # PATH never exercises 3.2.
     # Now that tests/ is in scope these greps can match their own pattern
     # strings and comments, so drop comment lines and the checker lines here.
     local scan_files
@@ -1393,8 +1388,7 @@ test_shell_file_list() {
     local f
 
     # tests/shell-files.txt drives shellcheck, the bash 3.2 parse check and
-    # the scans below. A script missing from it is silently unchecked, which
-    # is how tests/ci/ scripts went unlinted when they were first added.
+    # the scans above. A script missing from it is silently unchecked.
     TESTS_RUN=$((TESTS_RUN + 1))
     local unlisted
     unlisted=$(comm -23 \
@@ -1476,8 +1470,8 @@ test_database_integrity() {
     # HTTP, so the digest is the only integrity check there is; the ROM in
     # particular is auto-downloaded on every m68k first run. A missing or
     # malformed digest means silent acceptance of a corrupt or tampered file.
-    # (download_file_to_temp still warns at runtime for user-added entries in
-    # custom-software.json, which this test cannot see.)
+    # (Entries a user adds in custom-software.json are not seen here; download_to
+    # warns about them at run time.)
     TESTS_RUN=$((TESTS_RUN + 1))
     local bad_md5
     bad_md5=$(jq -r '(.cds, .roms) | to_entries[]
@@ -1672,8 +1666,6 @@ disk_in_use '$sandbox/disk.img'; echo \$?")
     rm -rf "$sandbox"
 }
 
-# The installer must resolve the newest stable QEMU on either platform, and
-# must not regress to the old pattern that skipped every bugfix release.
 # install-deps.sh without its last line, so its functions can be sourced. Through
 # a file: `source <(...)` silently defines nothing under bash 3.2.
 installer_functions() {

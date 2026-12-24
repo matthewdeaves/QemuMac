@@ -3,7 +3,7 @@
 # Build QEMU from source through install-deps.sh, then check run-mac.sh
 # prefers the local build and can launch a VM with it.
 #
-# This is the other half of install-deps.sh - clone the latest stable tag,
+# This is the other half of install-deps.sh - clone the pinned release,
 # configure with whatever optional dependencies are present, build, install
 # into ./qemu-install. It takes tens of minutes, so CI runs it on demand and
 # weekly rather than on every push.

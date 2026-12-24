@@ -3,7 +3,7 @@
 QEMU classic Mac VMs, q800 and PPC mac99, and the Radeon 9700 build behind `qemu-tiger3d`. The shared HFS disk carries host/guest handoffs.
 
 ## Traps
-- Run failing preflight checks before creating a drive; a blank `HD_IMAGE` falsely means installed (see docs/VM-SAFETY.md).
+- Run failing preflight checks before creating a drive; a written `HD_IMAGE` means installed (see docs/VM-SAFETY.md).
 - Shared-disk state 2 means unknown, never free; use `shared_disk_is_writable()` (see docs/VM-SAFETY.md).
 - Isolate tests with an empty `QEMUMAC_QEMU_INSTALL_DIR`; a test once launched real VMs (see docs/TESTING.md).
 - Never delete `qemu-install/` or `vms/` (see docs/VM-SAFETY.md).

@@ -5,8 +5,8 @@
 # The unit suite covers copying to and from the disk with a stubbed
 # mount-shared.sh. This does the genuine article: formats an HFS+ volume,
 # mounts it through mount-shared.sh, writes a file, unmounts, remounts and
-# checks the file survived - then confirms the in-use guard refuses a disk
-# another process holds open.
+# checks the file survived. Before that it confirms that a disk another process
+# holds open is refused.
 #
 # Needs a Linux host with passwordless sudo, hfsprogs, and a kernel that can
 # mount hfsplus. Usage: ./tests/ci/linux-shared-disk.sh
@@ -33,6 +33,23 @@ trap cleanup EXIT
 
 # ---------------------------------------------------------------------------
 
+# First: it needs no HFS support in the kernel, so it is tested everywhere.
+step "The in-use guard refuses a disk another process has open"
+mkdir -p shared
+qemu-img create -f raw "$DISK" 64M >/dev/null
+# Holding the image open stands in for a running VM. Nothing arbitrates
+# access to the image, so a host write underneath a guest corrupts the
+# catalog - this refusal is the only thing preventing that.
+exec 9<>"$DISK"
+out=$(./mount-shared.sh 2>&1 || true)
+exec 9>&-
+echo "$out" | tail -3
+
+grep -q "in use" <<<"$out" \
+    || fail "mount-shared.sh did not refuse a disk held open by another process"
+mountpoint -q "$MOUNT_POINT" && fail "it mounted the disk anyway"
+echo "in-use guard held against a real mount"
+
 step "Does this kernel support hfsplus?"
 sudo modprobe hfsplus 2>/dev/null || true
 if ! grep -qw hfsplus /proc/filesystems; then
@@ -45,8 +62,6 @@ command -v mkfs.hfsplus >/dev/null || fail "mkfs.hfsplus missing - install hfspr
 echo "hfsplus available"
 
 step "Format a real HFS+ volume"
-mkdir -p shared
-qemu-img create -f raw "$DISK" 64M >/dev/null
 mkfs.hfsplus -v QemuMacTest "$DISK" >/dev/null
 echo "formatted ${DISK}"
 
@@ -81,19 +96,5 @@ mountpoint -q "$MOUNT_POINT" && fail "--put left the disk mounted"
 ( cd "$CI_REPO_ROOT/out" && ../mount-shared.sh --get MyApp.bin )
 cmp -s MyApp.bin out/MyApp.bin || fail "the file did not come back unchanged"
 echo "put and got through a real HFS+ volume"
-
-step "The in-use guard refuses a real mount"
-# Holding the image open stands in for a running VM. Nothing arbitrates
-# access to the image, so a host write underneath a guest corrupts the
-# catalog - this refusal is the only thing preventing that.
-exec 9<>"$DISK"
-out=$(./mount-shared.sh 2>&1 || true)
-exec 9>&-
-echo "$out" | tail -3
-
-grep -q "in use" <<<"$out" \
-    || fail "mount-shared.sh did not refuse a disk held open by another process"
-mountpoint -q "$MOUNT_POINT" && fail "it mounted the disk anyway"
-echo "in-use guard held against a real mount"
 
 printf '\nLinux shared disk: OK\n'

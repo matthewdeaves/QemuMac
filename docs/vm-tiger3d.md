@@ -28,7 +28,7 @@ copy. Claim `qemu-tiger3d` first with
 <label>` (status with `--status qemu-tiger3d`), release with
 `--release qemu-tiger3d` when done.
 
-`qemu-install/` current build (radeon-9700 tip `6f0f80cd`, QEMU 11.1.1,
+The `qemu-install/` build these numbers come from (`6f0f80cd`, not the current pin; QEMU 11.1.1,
 built by `install-deps.sh` option 3, CI green on that commit; includes the
 qemu#1 fix, qemu#24 GPU vertex programs and qemu#26 AltiVec on NEON; BUILD_INFO
 records commit and sha):
