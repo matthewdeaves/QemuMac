@@ -39,3 +39,8 @@ strip = true
 lto = true
 codegen-units = 1
 opt-level = "s"
+
+# What `cargo mutants` builds: no debuginfo, so each change links quickly.
+[profile.mutants]
+inherits = "test"
+debug = "none"
