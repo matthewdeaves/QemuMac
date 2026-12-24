@@ -353,6 +353,33 @@ fn linux_failures_are_explained() {
 }
 
 #[test]
+fn linux_get_keeps_the_copy_when_the_release_fails() {
+    let s = linux_box();
+    s.file("mnt/g", "payload");
+    s.file("umount-fails", "");
+    s.run(&["shared", "get", "g"]).failed("still open");
+    assert_eq!(s.read("g"), b"payload");
+}
+
+#[test]
+fn linux_a_mount_point_with_a_space_is_recognised() {
+    let s = linux_box();
+    s.file("mounted", "");
+    fs::create_dir(s.path("my mnt")).unwrap();
+    s.file(
+        "table",
+        format!("/dev/sdz1 {}\\040mnt ext4 rw 0 0\n", s.text("my")),
+    );
+    let out = s
+        .command(&["shared", "release"])
+        .env("QEMUMAC_MOUNT_POINT", s.path("my mnt"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("is not shared/shared-disk.img"), "{err}");
+}
+
+#[test]
 fn another_disk_is_named_in_the_printed_commands() {
     let s = linux_box();
     s.file("my disk.img", "BD");

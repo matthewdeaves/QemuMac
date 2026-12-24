@@ -149,7 +149,7 @@ impl<'a> Shared<'a> {
             .lines()
             .filter_map(|l| {
                 let f: Vec<&str> = l.split_whitespace().collect();
-                (f.len() >= 4 && Path::new(f[1]) == point)
+                (f.len() >= 4 && Path::new(&unescape(f[1])) == point)
                     .then(|| (f[0].to_string(), f[3].to_string()))
             })
             .next_back()
@@ -474,7 +474,7 @@ impl<'a> Shared<'a> {
         let temp = Temp::folder(folder)?;
         let copy = temp.path.join("file");
         session.copy_out(name, &copy)?;
-        session.close()?;
+        // Placed before the disk is released: a failing release must not lose the copy.
         if files::occupied(&dest) {
             if !files::same_contents(&copy, &dest) {
                 crate::fail!(
@@ -486,8 +486,17 @@ impl<'a> Shared<'a> {
             files::place_new(&copy, &dest)?;
         }
         ui::success(&format!("Copied from the shared disk: {}", dest.display()));
-        Ok(())
+        session.close()
     }
+}
+
+/// The mount table writes a space, tab, newline and backslash in octal.
+fn unescape(field: &str) -> String {
+    field
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
 }
 
 /// `qemumac shared <what>` for this disk, as the user has to type it.

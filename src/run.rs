@@ -387,14 +387,19 @@ impl Vm<'_> {
     /// Create a disk image where there is none. QEMU writes it in a temporary
     /// folder beside it, and the finished disk is put in place by a step that
     /// cannot overwrite.
-    fn create_image(&self, format: &str, path: &str, size: &str) -> Result<()> {
+    fn create_image(&self, format: &str, path: &str, size: &str, setting: &str) -> Result<()> {
         let path = Path::new(path);
         let dir = files::parent(path);
         files::ensure_directory(dir)?;
         let _guard = proc::interruptible();
         let temp = Temp::folder(dir)?;
         let disk = temp.path.join("disk");
-        let failed = || format!("Failed to create disk image '{}'", path.display());
+        let failed = || {
+            format!(
+                "Failed to create disk image '{}' of size {size} ({setting} in the config)",
+                path.display()
+            )
+        };
         let out = Command::new(&self.qemu.img)
             .args(["create", "-f", format])
             .arg(&disk)
@@ -442,7 +447,7 @@ impl Vm<'_> {
         if !Path::new(disk).is_file() {
             let size = &self.config.shared_disk_size;
             ui::info(&format!("Creating the shared disk '{disk}' ({size})."));
-            self.create_image("raw", disk, size)?;
+            self.create_image("raw", disk, size, "SHARED_DISK_SIZE")?;
             ui::info("Erase it as Mac OS Standard inside a VM before using it.");
         }
         Ok(Ok(lock))
@@ -532,14 +537,15 @@ impl Vm<'_> {
         if c.arch == Arch::M68k {
             self.prepare_pram(media.boot_cd)?;
         }
-        let shared = self.shared_disk()?;
+        // Before the shared disk: a size qemu-img will not make stops the start first.
         if create {
             ui::info(&format!(
                 "Hard disk not found. Creating '{}' ({}).",
                 c.hd_image, c.hd_size
             ));
-            self.create_image("qcow2", &c.hd_image, &c.hd_size)?;
+            self.create_image("qcow2", &c.hd_image, &c.hd_size, "HD_SIZE")?;
         }
+        let shared = self.shared_disk()?;
         self.exec(media, new_vm, lock, shared)
     }
 

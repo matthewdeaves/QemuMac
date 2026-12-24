@@ -456,3 +456,16 @@ fn a_printed_command_works_as_printed() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn a_disk_size_that_cannot_be_made_is_named_and_leaves_nothing() {
+    let s = Sandbox::new();
+    s.vm("big", &["ARCH=\"ppc\"", "HD_SIZE=\"99999999T\""]);
+    s.stub(
+        "qemu-img",
+        "#!/bin/sh\n[ \"$1\" = create ] && { echo too large >&2; exit 1; }\nexit 0\n",
+    );
+    s.run(&["run", "big"]).failed("HD_SIZE");
+    assert!(!s.exists("home/shared/shared-disk.img"));
+    assert!(!s.exists("home/vms/big/hdd.qcow2"));
+}

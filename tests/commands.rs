@@ -46,12 +46,20 @@ fn new_from_the_menus_has_a_way_back() {
     let s2 = Sandbox::new();
     s2.typed("1\n1\nold one\n", &["new", "q"]).ok();
     assert_eq!(s2.run(&["list"]).out, "q\tm68k\told one\n");
-    let s3 = Sandbox::new();
+    let s3 = Sandbox::macos();
     s3.typed("2\n1\n2\n\n", &["new", "g"]).ok();
     let text = String::from_utf8(s3.read("home/vms/g/g.conf")).unwrap();
     assert!(text.contains("radeon9700"), "{text}");
     s3.typed("", &["new", "h"]).failed("Exiting");
     assert!(!s3.exists("home/vms/h"));
+}
+
+#[test]
+fn the_radeon_card_is_not_offered_on_linux() {
+    let s = Sandbox::new();
+    s.typed("2\n1\n\n", &["new", "g"]).ok().never("Radeon 9700");
+    let text = String::from_utf8(s.read("home/vms/g/g.conf")).unwrap();
+    assert!(text.contains("DISPLAY_GPU=\"std\""), "{text}");
 }
 
 #[test]

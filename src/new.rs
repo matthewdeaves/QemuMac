@@ -4,6 +4,7 @@ use crate::config::{self, Arch, NewVm};
 use crate::db::Database;
 use crate::fail::{Context, Fail, Result};
 use crate::files;
+use crate::host::Host;
 use crate::ui::{self, Choice};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -63,7 +64,7 @@ fn from_options(db: &Database, o: &Options, arch: &str) -> Result<Answers> {
 }
 
 /// The menus, each with a way back to the one before.
-fn from_menus(db: &Database, name: &str) -> Result<Answers> {
+fn from_menus(db: &Database, name: &str, macos: bool) -> Result<Answers> {
     let archs = [
         "m68k (Macintosh Quadra)".to_string(),
         "ppc (PowerMac G4)".to_string(),
@@ -84,7 +85,8 @@ fn from_menus(db: &Database, name: &str) -> Result<Answers> {
                 continue 'arch;
             };
             let installer = (i > 0).then(|| installers[i - 1].key.clone());
-            if arch != Arch::Ppc {
+            // The Radeon build is made and tested on macOS only; --gpu still sets it.
+            if arch != Arch::Ppc || !macos {
                 return Ok(Answers {
                     arch,
                     installer,
@@ -93,7 +95,7 @@ fn from_menus(db: &Database, name: &str) -> Result<Answers> {
             }
             let cards = [
                 "Standard VGA (every Mac OS)".to_string(),
-                "ATI Radeon 9700 (Mac OS X 3D; needs the Radeon QEMU build, macOS)".to_string(),
+                "ATI Radeon 9700 (Mac OS X 3D; needs the Radeon QEMU build)".to_string(),
             ];
             if let Choice::Item(g) = ui::menu("Choose a display card:", &cards, true)? {
                 return Ok(Answers {
@@ -106,7 +108,7 @@ fn from_menus(db: &Database, name: &str) -> Result<Answers> {
     }
 }
 
-pub fn new(options: Options) -> Result<()> {
+pub fn new(host: &Host, options: Options) -> Result<()> {
     let name = options.name.as_str();
     check_name(name)?;
     let dir = format!("vms/{name}");
@@ -127,7 +129,7 @@ pub fn new(options: Options) -> Result<()> {
     }
     let answers = match &options.arch {
         Some(arch) => from_options(&db, &options, arch)?,
-        None => from_menus(&db, name)?,
+        None => from_menus(&db, name, host.macos)?,
     };
     let description = match options.description {
         Some(d) => d,

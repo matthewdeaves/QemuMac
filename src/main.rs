@@ -19,7 +19,7 @@ fn dispatch() -> Result<()> {
     match command {
         cli::Command::Help(_) => Ok(()),
         cli::Command::Run(o) => catalog::first_use().and_then(|()| run::run(&host, o)),
-        cli::Command::New(o) => catalog::first_use().and_then(|()| new::new(o)),
+        cli::Command::New(o) => catalog::first_use().and_then(|()| new::new(&host, o)),
         cli::Command::List(what) => catalog::first_use().and_then(|()| cli::list(what)),
         cli::Command::Download(o) => download::download(&host, o),
         cli::Command::Shared(o) => {
