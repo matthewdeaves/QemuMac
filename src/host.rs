@@ -1,6 +1,14 @@
 //! This computer: the operating system, the QemuMac folder, and the places
 //! looked at. The QEMUMAC_* variables are for unusual setups and the tests.
 
+/// Where Linux mounts the shared disk; the help of `shared` says it too.
+macro_rules! mount_point {
+    () => {
+        "/tmp/qemu-shared"
+    };
+}
+pub(crate) use mount_point;
+
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -68,7 +76,7 @@ impl Host {
             sys_block: var("QEMUMAC_SYSFS_BLOCK").map_or_else(|| "/sys/block".into(), &absolute),
             mount_table: var("QEMUMAC_MOUNTS").map_or_else(|| "/proc/mounts".into(), &absolute),
             mount_point: var("QEMUMAC_MOUNT_POINT")
-                .map_or_else(|| "/tmp/qemu-shared".into(), &absolute),
+                .map_or_else(|| mount_point!().into(), &absolute),
             qemu_install_dir: var("QEMUMAC_QEMU_INSTALL_DIR")
                 .map_or_else(|| "qemu-install".into(), &absolute),
             system_bin: var("QEMUMAC_SYSTEM_BIN").map_or_else(|| "/usr/bin".into(), &absolute),

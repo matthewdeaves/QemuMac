@@ -26,7 +26,8 @@ impl Arch {
             Arch::Ppc => "ppc",
         }
     }
-    pub fn machine(self) -> &'static str {
+    /// The one QEMU machine that is this Mac.
+    pub const fn machine(self) -> &'static str {
         match self {
             Arch::M68k => "q800",
             Arch::Ppc => "mac99",
@@ -46,12 +47,13 @@ type Check = fn(&str) -> bool;
 /// refusal describes what passes it.
 const SETTINGS: &[(&str, &str, &str, Check, &str)] = &[
     ("ARCH", "", "", |v| Arch::parse(v).is_some(), "m68k or ppc"),
+    // Judged against ARCH, in check_machine.
     (
         "MACHINE_TYPE",
-        "q800",
-        "mac99",
-        |v| v == "q800" || v == "mac99",
-        "q800 (m68k) or mac99 (ppc)",
+        Arch::M68k.machine(),
+        Arch::Ppc.machine(),
+        any,
+        "",
     ),
     (
         "RAM_SIZE",
@@ -198,13 +200,42 @@ fn port(v: &str) -> bool {
     whole(v) && v.len() <= 5 && v.parse::<u32>().is_ok_and(|p| p <= 65535)
 }
 
+/// Sizes of screen and the colour depths they have.
+type Modes = &'static [(&'static [&'static str], &'static [&'static str])];
+
 /// The modes the Quadra's frame buffer accepts. QEMU exits on any other.
+/// docs/CONFIG.md shows this table, and a test holds it to it.
+pub const M68K_MODES: Modes = &[
+    (&["640x480", "800x600"], &["1", "2", "4", "8", "24"]),
+    (&["1152x870"], &["1", "2", "4", "8"]),
+];
+
+/// The colour depths of a PowerPC Mac's display, at any size.
+pub const PPC_DEPTHS: &[&str] = &["1", "2", "4", "8", "15", "16", "24", "32"];
+
 fn m68k_mode(v: &str) -> bool {
-    match v.rsplit_once('x') {
-        Some(("640x480" | "800x600", depth)) => ["1", "2", "4", "8", "24"].contains(&depth),
-        Some(("1152x870", depth)) => ["1", "2", "4", "8"].contains(&depth),
-        _ => false,
+    v.rsplit_once('x').is_some_and(|(size, depth)| {
+        M68K_MODES
+            .iter()
+            .any(|(sizes, depths)| sizes.contains(&size) && depths.contains(&depth))
+    })
+}
+
+/// "1, 2 or 4"
+pub fn choices(of: &[&str]) -> String {
+    match of.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => of.concat(),
     }
+}
+
+/// M68K_MODES as a sentence.
+fn m68k_modes() -> String {
+    let each: Vec<String> = M68K_MODES
+        .iter()
+        .map(|(sizes, depths)| format!("{} at depth {}", choices(sizes), choices(depths)))
+        .collect();
+    each.join(", or ")
 }
 
 /// What a shell would take as one assignment's value, without running anything.
@@ -396,7 +427,9 @@ pub fn default_of(name: &str, arch: Arch) -> &'static str {
     SETTINGS
         .iter()
         .find(|s| s.0 == name)
-        .map_or("", |s| if arch == Arch::M68k { s.1 } else { s.2 })
+        .map(|s| if arch == Arch::M68k { s.1 } else { s.2 })
+        // A misspelt name is a fault of this program, and every test says so.
+        .expect("a setting of the table")
 }
 
 /// A path every tool takes for a path: a leading "-" reads as an option, and a
@@ -438,7 +471,8 @@ pub fn load(conf: &str, text: &str, home: &str) -> Result<Config> {
             }
         }
     }
-    let get = |name: &str| set.get(name).cloned().unwrap_or_default();
+    // Every setting is in by now; a misspelt name stops the program.
+    let get = |name: &str| set[name].clone();
     let id = |name: &str| get(name).parse::<u8>().unwrap_or(0);
     let on = |name: &str| get(name) == "true";
 
@@ -503,10 +537,11 @@ fn check_machine(conf: &str, c: &Config) -> Result<()> {
         );
     }
     let depth = c.display_res.rsplit('x').next().unwrap_or("");
-    if c.arch == Arch::Ppc && !["1", "2", "4", "8", "15", "16", "24", "32"].contains(&depth) {
+    if c.arch == Arch::Ppc && !PPC_DEPTHS.contains(&depth) {
         crate::fail!(
-            "Config '{conf}': DISPLAY_RES=\"{}\" has a colour depth QEMU does not have (use 8, 16 or 32)",
-            c.display_res
+            "Config '{conf}': DISPLAY_RES=\"{}\" has a colour depth QEMU does not have (use {})",
+            c.display_res,
+            choices(PPC_DEPTHS)
         );
     }
     Ok(())
@@ -516,8 +551,9 @@ fn check_machine(conf: &str, c: &Config) -> Result<()> {
 fn check_agreement(conf: &str, c: &Config) -> Result<()> {
     if c.arch == Arch::M68k && !m68k_mode(&c.display_res) {
         crate::fail!(
-            "Config '{conf}': DISPLAY_RES=\"{}\" is not a mode the Quadra has. Allowed: 640x480 or 800x600 at depth 1, 2, 4, 8 or 24, or 1152x870 at 1, 2, 4 or 8, as in 800x600x8.",
-            c.display_res
+            "Config '{conf}': DISPLAY_RES=\"{}\" is not a mode the Quadra has. Allowed: {}, as in 800x600x8.",
+            c.display_res,
+            m68k_modes()
         );
     }
     if c.hd_scsi_id == c.cd_scsi_id

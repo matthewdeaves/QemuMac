@@ -2,8 +2,9 @@
 
 use crate::fail::{Fail, Result};
 use crate::host::Host;
-use crate::proc::{capture, which};
-use crate::{qemu, run, shared, ui};
+use crate::proc::which;
+use crate::qemu::{self, Version};
+use crate::{run, shared, ui};
 use std::io::Write;
 use std::path::Path;
 
@@ -83,30 +84,23 @@ fn verdict(report: &Report, no_vms: bool) -> Result<()> {
 }
 
 fn qemu_tools(host: &Host, report: &mut Report, install: &str) {
-    let (major, minor) = qemu::MIN_VERSION;
     for name in ["qemu-system-m68k", "qemu-system-ppc", "qemu-img"] {
         let Some(path) = run::local_or_path(host, name) else {
             report.problem("missing", name, format!("run: {install}"));
             continue;
         };
-        let banner = capture(&path, ["--version"])
-            .map(|o| o.stdout)
-            .unwrap_or_default();
-        let version = qemu::version_of(&banner);
-        let old = name != "qemu-img"
-            && version
-                .as_deref()
-                .is_some_and(|v| !qemu::version_supported(v));
+        let version = run::qemu_version(&path);
         let path = which(&path).unwrap_or_default();
-        let found = format!("{name} {} {}", version.unwrap_or_default(), path.display());
-        if old {
-            report.problem(
+        let found = |v: &str| format!("{name} {v} {}", path.display());
+        match version {
+            // qemu-img makes the same disks at any age.
+            Version::TooOld(v) if name != "qemu-img" => report.problem(
                 "old",
-                &format!("{found} (too old: {major}.{minor} or later is needed)"),
+                &format!("{} ({})", found(&v), qemu::too_old(&v)),
                 format!("run: {install} --method stable --location local"),
-            );
-        } else {
-            report.ok(&found);
+            ),
+            Version::TooOld(v) | Version::Fits(v) => report.ok(&found(&v)),
+            Version::Unreadable => report.ok(&found("")),
         }
     }
 }

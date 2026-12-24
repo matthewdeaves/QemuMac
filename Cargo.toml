@@ -16,6 +16,7 @@ zip = { version = "=2.6.1", default-features = false, features = ["deflate"] }
 # flock, isatty, signals.
 libc = "=0.2.192"
 
+# For a small download: 1.8 MB with these, 6.2 MB with the defaults.
 [profile.release]
 strip = true
 lto = true

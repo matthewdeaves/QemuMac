@@ -17,8 +17,31 @@ pub fn value(path: &str) -> String {
     path.replace(',', ",,")
 }
 
+/// What `--version` says about a QEMU. `run`, `doctor` and `install` all judge
+/// by this.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Version {
+    Fits(String),
+    TooOld(String),
+    Unreadable,
+}
+
+pub fn version(banner: &str) -> Version {
+    match number_in(banner) {
+        None => Version::Unreadable,
+        Some(v) if supported(&v) => Version::Fits(v),
+        Some(v) => Version::TooOld(v),
+    }
+}
+
+/// "QEMU 7.2 is too old - ..."
+pub fn too_old(version: &str) -> String {
+    let (major, minor) = MIN_VERSION;
+    format!("QEMU {version} is too old - QemuMac needs {major}.{minor} or later")
+}
+
 /// "8.2.2" from the first line of `--version`, or None.
-pub fn version_of(banner: &str) -> Option<String> {
+fn number_in(banner: &str) -> Option<String> {
     let first = banner.lines().next()?;
     let after = &first[first.find("version ")? + 8..];
     let v: String = after
@@ -28,7 +51,7 @@ pub fn version_of(banner: &str) -> Option<String> {
     v.starts_with(|c: char| c.is_ascii_digit()).then_some(v)
 }
 
-pub fn version_supported(version: &str) -> bool {
+fn supported(version: &str) -> bool {
     let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= MIN_VERSION
 }
@@ -122,9 +145,11 @@ fn display(s: &Start) -> String {
     opts
 }
 
+/// detect-zeroes is for size, not speed: zeros the guest writes take no room in
+/// the image.
 fn hard_disk(c: &Config) -> String {
     format!(
-        "file={},format=qcow2,cache=writeback,aio=threads,detect-zeroes=on,if=none,id=hd0",
+        "file={},format=qcow2,detect-zeroes=on,if=none,id=hd0",
         value(&c.hd_image)
     )
 }
@@ -164,10 +189,7 @@ fn m68k(args: &mut Vec<String>, s: &Start) {
     }
     if let Some(cd) = s.cd {
         let device = format!("scsi-cd,scsi-id={},drive=cd0", c.cd_scsi_id);
-        let drive = format!(
-            "file={},format=raw,cache=writeback,aio=threads,if=none,media=cdrom,id=cd0",
-            value(cd)
-        );
+        let drive = format!("file={},format=raw,if=none,media=cdrom,id=cd0", value(cd));
         push(args, &["-device", &device, "-drive", &drive]);
     }
 }
@@ -281,10 +303,7 @@ fn ppc(args: &mut Vec<String>, s: &Start) {
         );
     }
     if let Some(cd) = s.cd {
-        let drive = format!(
-            "file={},format=raw,cache=writeback,aio=threads,if=none,id=cd0,media=cdrom",
-            value(cd)
-        );
+        let drive = format!("file={},format=raw,if=none,id=cd0,media=cdrom", value(cd));
         let device = format!("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex={cd_index}");
         push(args, &["-drive", &drive, "-device", &device]);
     }

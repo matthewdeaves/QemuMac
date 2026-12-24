@@ -5,8 +5,9 @@ use crate::fail::{Context, Fail, Result};
 use crate::files::{self, Temp};
 use crate::host::Host;
 use crate::proc::{self, capture, which};
+use crate::qemu::{self, Version};
 use crate::ui::{self, Choice};
-use crate::{qemu, ui::confirm};
+use crate::{run, ui::confirm};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -377,19 +378,16 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
 fn verify_qemu(m68k: &str, ppc: &str, method: Method) -> bool {
     let probe = |b: &str, a: &[&str]| capture(b, a).map(|o| o.all()).unwrap_or_default();
     let mut complete = true;
-    let version = qemu::version_of(&probe(ppc, &["--version"]));
-    if version.is_none() {
-        ui::info(&format!("Could not read the QEMU version from '{ppc}'"));
-    }
-    if version
-        .as_deref()
-        .is_some_and(|v| !qemu::version_supported(v))
-    {
-        complete = false;
-        ui::error(&format!(
-            "QEMU {} is too old: 'run' will refuse to launch with it",
-            version.unwrap_or_default()
-        ));
+    match run::qemu_version(ppc) {
+        Version::Unreadable => ui::info(&format!("Could not read the QEMU version from '{ppc}'")),
+        Version::TooOld(v) => {
+            complete = false;
+            ui::error(&format!(
+                "{}: 'run' will refuse to launch with it",
+                qemu::too_old(&v)
+            ));
+        }
+        Version::Fits(_) => {}
     }
     if probe(
         m68k,

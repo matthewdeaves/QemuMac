@@ -247,3 +247,23 @@ fn shipped_configs_load() {
     }
     assert!(seen >= 6);
 }
+
+/// The manual's tables say what the code allows.
+#[test]
+fn the_manual_shows_the_machines_and_modes_of_the_tables() {
+    let manual = include_str!("../../docs/CONFIG.md");
+    let machines = format!(
+        "`{}` (m68k), `{}` (ppc)",
+        Arch::M68k.machine(),
+        Arch::Ppc.machine()
+    );
+    assert!(manual.contains(&machines), "{machines}");
+    for (sizes, depths) in M68K_MODES {
+        for size in *sizes {
+            let row = format!("| {size} | {} |", depths.join(", "));
+            assert!(manual.contains(&row), "{row}");
+        }
+    }
+    let depths = format!("ppc depths: {}", choices(PPC_DEPTHS));
+    assert!(manual.contains(&depths), "{depths}");
+}

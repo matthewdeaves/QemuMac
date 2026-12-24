@@ -1,6 +1,7 @@
 //! The command line. Parsing is pure; `list` is here because it is only output.
 
 use crate::fail::{Fail, Result};
+use crate::host::mount_point;
 use crate::{download, install, new, run};
 use std::io::Write;
 
@@ -65,7 +66,8 @@ Without KEY, menus ask. 'qemumac list software' shows the keys.
       --disk <file>  the shared disk to use
 ";
 
-const SHARED: &str = "\
+const SHARED: &str = concat!(
+    "\
 Usage: qemumac shared <list|put FILE|get NAME|mount|release> [options]
 
   list        the files on the shared disk
@@ -79,8 +81,11 @@ Usage: qemumac shared <list|put FILE|get NAME|mount|release> [options]
   -y, --yes          answer yes to questions (never replaces a file)
 
 It is refused while a VM has the disk open. A name that starts with '-' goes
-after '--'. Linux mounts it at /tmp/qemu-shared (QEMUMAC_MOUNT_POINT).
-";
+after '--'. Linux mounts it at ",
+    mount_point!(),
+    " (QEMUMAC_MOUNT_POINT).
+"
+);
 
 const INSTALL: &str = "\
 Usage: qemumac install [options]

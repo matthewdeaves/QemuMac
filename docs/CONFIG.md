@@ -33,7 +33,7 @@ is made, with a message naming the file and the setting.
 | `DESCRIPTION` | none | Shown in the VM menu |
 | `SHARED_DISK` | `shared/shared-disk.img` | A shared disk for this VM alone |
 | `SHARED_DISK_SIZE` | `512M` | Size when it is made: a number, then `K`, `M` or `G` |
-| `DISPLAY_RES` | `1152x870x8` (m68k), `1024x768x32` (ppc) | Width x height x colour depth; width and height up to 8192 (ppc depths: 8, 16, 32) |
+| `DISPLAY_RES` | `1152x870x8` (m68k), `1024x768x32` (ppc) | Width x height x colour depth; width and height up to 8192 (ppc depths: 1, 2, 4, 8, 15, 16, 24 or 32) |
 | `DISPLAY_ZOOM` | `true` | `true` or `false`. Resizable window that scales the guest (macOS) |
 | `DISPLAY_SMOOTH` | `false` | Smooth scaling (macOS, QEMU 9.0 or later) |
 | `DISPLAY_FULLSCREEN` | `false` | Start full screen |

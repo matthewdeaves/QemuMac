@@ -10,6 +10,7 @@ use crate::host::Host;
 use crate::inuse::{disk_use, Use};
 use crate::lock::DiskLock;
 use crate::proc::{self, capture, which};
+use crate::qemu::Version;
 use crate::shared::command_for;
 use crate::ui::{self, Choice};
 use crate::{catalog, fetch, pram, qemu};
@@ -134,19 +135,25 @@ fn probe(bin: &str, args: &[&str]) -> String {
 /// Refuse a QEMU older than the floor with a message that says what to do; its
 /// own complaint about an unknown property gives no hint.
 fn require_version(bin: &str) -> Result<()> {
+    match qemu_version(bin) {
+        Version::Unreadable => ui::info(&format!(
+            "Could not read the QEMU version from '{bin}' - continuing anyway"
+        )),
+        Version::TooOld(v) => crate::fail!(
+            "{}. Build a current one with:\n  {} install --method stable --location local",
+            qemu::too_old(&v),
+            ui::me()
+        ),
+        Version::Fits(_) => {}
+    }
+    Ok(())
+}
+
+pub fn qemu_version(bin: &str) -> Version {
     let banner = capture(bin, ["--version"])
         .map(|o| o.stdout)
         .unwrap_or_default();
-    let (major, minor) = qemu::MIN_VERSION;
-    match qemu::version_of(&banner) {
-        None => ui::info(&format!("Could not read the QEMU version from '{bin}' - continuing anyway")),
-        Some(v) if !qemu::version_supported(&v) => crate::fail!(
-            "QEMU {v} is too old - QemuMac needs {major}.{minor} or later. Build a current one with:\n  {} install --method stable --location local",
-            ui::me()
-        ),
-        Some(_) => {}
-    }
-    Ok(())
+    qemu::version(&banner)
 }
 
 /// The card's firmware, put in place if this folder does not have it yet.

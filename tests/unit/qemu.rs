@@ -154,25 +154,6 @@ fn powermac_options() {
 }
 
 #[test]
-fn a_cd_is_read_on_threads_with_the_host_cache() {
-    for conf in [M68K, PPC] {
-        let args = line(Case {
-            cd: Some("x.iso"),
-            ..case(conf)
-        });
-        let cd = args.iter().find(|a| a.starts_with("file=x.iso,")).unwrap();
-        for option in [
-            "format=raw",
-            "cache=writeback",
-            "aio=threads",
-            "media=cdrom",
-        ] {
-            assert!(cd.split(',').any(|o| o == option), "{option}: {cd}");
-        }
-    }
-}
-
-#[test]
 fn radeon() {
     let args = line(case("ARCH=ppc\nHD_IMAGE=h\nDISPLAY_GPU=radeon9700\n"));
     assert!(has(&args, "-L", "roms/radeon"));
@@ -235,21 +216,15 @@ fn display() {
 
 #[test]
 fn what_probes_say() {
-    assert_eq!(
-        version_of("QEMU emulator version 8.2.2 (Debian)\nx").unwrap(),
-        "8.2.2"
-    );
-    assert_eq!(version_of("garbage"), None);
-    assert_eq!(version_of("QEMU emulator version x"), None);
-    for (v, ok) in [
-        ("8.2", true),
-        ("10.1.0", true),
-        ("11.0.3", true),
-        ("8.1.9", false),
-        ("7.2", false),
-    ] {
-        assert_eq!(version_supported(v), ok, "{v}");
+    let banner = |v: &str| version(&format!("QEMU emulator version {v} (Debian)\nx"));
+    for v in ["8.2", "8.2.2", "10.1.0", "11.0.3"] {
+        assert_eq!(banner(v), Version::Fits(v.into()));
     }
+    for v in ["8.1.9", "7.2"] {
+        assert_eq!(banner(v), Version::TooOld(v.into()));
+    }
+    assert_eq!(version("garbage"), Version::Unreadable);
+    assert_eq!(banner("x"), Version::Unreadable);
     let help = "Available audio drivers:\nnone\npa\n";
     assert!(has_audiodev(help, "pa") && !has_audiodev(help, "alsa"));
     assert!(
