@@ -153,6 +153,29 @@ fn doctor_reports_and_changes_nothing() {
 }
 
 #[test]
+fn doctor_names_the_package_when_lsof_and_fuser_are_missing() {
+    for s in [Sandbox::new(), Sandbox::macos()] {
+        let _ = fs::remove_file(s.path("bin/lsof"));
+        let doctor = || {
+            let mut c = s.command(&["doctor"]);
+            let out = c.env("PATH", s.path("bin")).output().unwrap();
+            String::from_utf8_lossy(&out.stderr).into_owned()
+                + &String::from_utf8_lossy(&out.stdout)
+        };
+        let said = doctor();
+        assert!(
+            said.contains("missing lsof or fuser")
+                && said.contains("sudo apt install lsof")
+                && said.contains("psmisc"),
+            "{said}"
+        );
+        s.stub("fuser", "#!/bin/sh\nexit 1\n");
+        let said = doctor();
+        assert!(said.contains("ok      lsof or fuser"), "{said}");
+    }
+}
+
+#[test]
 fn the_shipped_radeon_firmware_is_what_its_list_says() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/roms/radeon");
     let check = |tool: &str, args: &[&str]| {

@@ -261,7 +261,9 @@ fn every_start_asks_who_has_the_hard_disk() {
                 .unwrap();
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(
-                !out.status.success() && err.contains("Install lsof"),
+                !out.status.success()
+                    && err.contains("sudo apt install lsof")
+                    && err.contains("psmisc"),
                 "{err}"
             );
         }

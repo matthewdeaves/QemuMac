@@ -55,12 +55,12 @@ pub fn doctor(host: &Host) -> Result<()> {
     for tool in tools {
         say(which(tool).is_some(), tool.to_string());
     }
-    if !host.macos {
-        say(
-            which("lsof").is_some() || which("fuser").is_some(),
-            "lsof or fuser (to tell whether a disk is in use)".into(),
-        );
+    let found = which("lsof").is_some() || which("fuser").is_some();
+    let mut line = "lsof or fuser (to tell whether a disk is in use)".to_string();
+    if !found {
+        line = format!("{line}. {}.", crate::inuse::NEEDS_LSOF);
     }
+    say(found, line);
     for (name, path) in run::vms() {
         match run::load_config(&path.to_string_lossy()) {
             Ok(_) => say(true, format!("VM {name}")),

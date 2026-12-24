@@ -16,8 +16,11 @@ pub enum Use {
     Unknown(String),
 }
 
+/// What to install when neither lsof nor fuser is there.
+pub const NEEDS_LSOF: &str = "Install the lsof package (sudo apt install lsof; psmisc has fuser)";
+
 fn lsof_hint() -> String {
-    "Install lsof, then retry.".into()
+    format!("{NEEDS_LSOF}, then retry.")
 }
 
 /// lsof ships with macOS; on Linux either tool may be absent. Both exit 1 for
