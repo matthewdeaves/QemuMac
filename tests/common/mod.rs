@@ -89,9 +89,17 @@ fn find(tool: &str) -> Option<PathBuf> {
 }
 
 fn link_tools(into: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
     for tool in TOOLS.iter().chain(&NEEDED).chain(&OPTIONAL) {
         match find(tool) {
-            // macOS's shasum is a wrapper that looks beside its own name.
+            // macOS's shasum is a script that looks for its other half beside
+            // the name it was run by, so it is run by its own, not by a link's.
+            Some(real) if *tool == "shasum" => {
+                let script = format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display());
+                let wrapper = into.join(tool);
+                std::fs::write(&wrapper, script).unwrap();
+                std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
             Some(real) => std::os::unix::fs::symlink(real, into.join(tool)).unwrap(),
             None => assert!(
                 OPTIONAL.contains(tool),
