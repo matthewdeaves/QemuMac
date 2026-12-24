@@ -364,10 +364,18 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
             }
         }
     }
-    let ppc = bin("qemu-system-ppc");
-    let m68k = bin("qemu-system-m68k");
+    complete &= verify_qemu(&bin("qemu-system-m68k"), &bin("qemu-system-ppc"), method);
+    if !complete {
+        crate::fail!("Installation is incomplete - see the errors above");
+    }
+    Ok(())
+}
+
+/// Whether the QEMU that is there is one QemuMac can use.
+fn verify_qemu(m68k: &str, ppc: &str, method: Method) -> bool {
     let probe = |b: &str, a: &[&str]| capture(b, a).map(|o| o.all()).unwrap_or_default();
-    let version = qemu::version_of(&probe(&ppc, &["--version"]));
+    let mut complete = true;
+    let version = qemu::version_of(&probe(ppc, &["--version"]));
     if version.is_none() {
         ui::info(&format!("Could not read the QEMU version from '{ppc}'"));
     }
@@ -382,7 +390,7 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
         ));
     }
     if probe(
-        &m68k,
+        m68k,
         &[
             "-M",
             "q800",
@@ -399,7 +407,7 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
         ui::error("This QEMU does not know the display modes QemuMac uses");
     }
     if method == Method::Radeon {
-        if qemu::has_radeon(&probe(&ppc, &["-device", "help"])) {
+        if qemu::has_radeon(&probe(ppc, &["-device", "help"])) {
             ui::success(&format!("Found the {} device", qemu::RADEON_DEVICE));
         } else {
             complete = false;
@@ -409,10 +417,7 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
             ));
         }
     }
-    if !complete {
-        crate::fail!("Installation is incomplete - see the errors above");
-    }
-    Ok(())
+    complete
 }
 
 fn choose(host: &Host, o: &Options) -> Result<(Method, bool)> {

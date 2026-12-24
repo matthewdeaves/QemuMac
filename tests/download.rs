@@ -77,7 +77,9 @@ fn no_checksum_is_said_aloud() {
 fn a_download_that_fails_or_is_interrupted_leaves_nothing() {
     let s = Sandbox::new();
     item(&s, "absent", "t.iso", GOOD);
-    s.run(&["download", "t", "-y"]).failed("Download failed");
+    s.run(&["download", "t", "-y"])
+        .failed("Download failed")
+        .says("run the command again");
     assert!(isos(&s).is_empty());
     // curl writes half the file, then Ctrl-C reaches QemuMac.
     s.stub(

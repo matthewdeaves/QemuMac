@@ -256,7 +256,12 @@ VM down, or run `./qemumac shared release`.
 **"Cannot tell whether ... is in use".** The rest of the message says why; often `lsof`
 is missing. `./qemumac doctor` checks. Nothing is written until it can tell.
 
-**"The shared disk is not formatted yet".** Start a VM and initialise it as Mac OS Standard.
+**"The shared disk is not formatted yet".** It holds only zeros. Start a VM and initialise
+it as Mac OS Standard. "Could not read the shared disk" and "holds data but no Mac OS
+volume" are different: do not initialise the disk then, the message says what to do.
+
+**"Port ... cannot be used".** Another VM or program has that port. Change `SSH_PORT` in the
+VM's config, or remove the line.
 
 **"... is already running".** Shut that VM down first. If the message names a lock file
 and you are sure nothing uses the disk, delete that file.

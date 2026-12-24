@@ -123,6 +123,32 @@ of the scripts; the same behaviour is now tested in Rust. "unit x" is
 | create_config, config_contents | commands: new_makes_a_config_and_no_disk, new_from_the_menus_has_a_way_back, new_refuses_before_making_anything, a_new_config_holds_what_its_machine_has |
 | menus, help_and_noninteractive, unknown_options | unit cli; commands: help_and_mistakes, a_closed_pipe_is_not_a_fault, list_says_which_config_is_broken; start: menus; download: menus; install: nothing_happens_when_the_answer_is_no_one. Menu entries are chosen by number, so a name that begins with "Back" cannot be mistaken for it |
 | missing_tools | start: a_missing_qemu_says_how_to_get_one; install: homebrew_is_asked_for_when_missing; commands: doctor_reports_and_changes_nothing. The `jq` and `unzip` checks went with those tools |
-| install_old_qemu, installer_versions, installer_packages, installer_source_builds, installer_checks | install: all tests. Not covered: refusing to write `BUILD_INFO` when the commit cannot be read |
+| install_old_qemu, installer_versions, installer_packages, installer_source_builds, installer_checks | install: all tests., fetching into a temporary folder; no_build_info_is_written_when_the_commit_cannot_be_read |
 | helpers, md5_fallbacks | download: a_wrong_checksum_keeps_nothing; locks. The `md5sum`/`md5` fallbacks are dropped: MD5 is computed in the program |
 | script_hygiene, shell_file_list, shellcheck, gnu_bsd_portability | Dropped with the scripts (`cargo fmt` and `clippy` replace them; CI still runs ShellCheck on `tests/ci/`) |
+
+## The shell version's last faults
+
+The councils' last round on the shell version, and what proves each gone. Faults
+already covered by the design are listed with the test that shows it.
+
+| Fault | What it was | Test (`tests/`) |
+|---|---|---|
+| E1.4 | A renamed computer, or a failed fetch, blocks the next run | locks: a_vm_the_shell_version_started_keeps_its_disk (says both names and what to do); install: a_fetch_that_fails_or_is_interrupted_is_simply_run_again, an_earlier_source_folder_stays_until_the_new_one_has_arrived. Nothing this program writes is read by computer name: its lock is `flock` |
+| E2.1 | An unreadable disk called unformatted | shared: a_disk_that_cannot_be_read_is_never_called_unformatted, a_disk_that_holds_something_else_is_not_to_be_initialised, a_blank_disk_is_the_only_one_to_be_initialised |
+| E2.2 | The VM menu ran values in a config | unit config: what_a_shell_would_run_is_refused_with_file_and_line; start: settings_are_never_run_and_do_not_leak_between_vms, menus |
+| E2.4 | A mount point with a space; a translated mount error | shared: linux_a_mount_point_with_a_space_is_recognised, linux_mount_is_asked_for_untranslated_messages |
+| E2.5 | A disk size that fails after files were made | start: a_disk_size_that_cannot_be_made_is_named_and_leaves_nothing |
+| E3.2 | Checks, tool list and download question written twice | One `require_volume`, one `HFS_TOOLS`, one `confirm_cd` |
+| E3.4 | False and misplaced comments, stale page | `docs/vm-tiger3d.md` rewritten; the comments went with the scripts |
+| E4.1 | Guards that could all be broken with every test passing | start: a_radeon_vm_says_what_each_system_can_do_about_it, a_radeon_vm_needs_every_firmware_file, menus (CD beside the disk, and booting from it); unit qemu: a_cd_is_read_on_threads_with_the_host_cache, powermac, powermac_options; shared: hfs_a_write_protected_disk_is_not_written_to, hfs_a_folder_of_that_name_is_in_the_way, hfs_each_step_of_a_replacement_can_fail_without_loss, hfs_never_replaces_without_being_told |
+| E4.4 | A fixed wait in the integration script | `tests/ci/linux-integration.sh` waits for the socket |
+| P2.3 | The Linux menu offered the Radeon | commands: the_radeon_card_is_not_offered_on_linux |
+| P3.1 | A failed `get` said it copied; a raw port error; a bare download failure | shared: linux_get_keeps_the_copy_when_the_release_fails, hfs_put_list_get (nothing was copied); start: a_taken_ssh_port_is_named_with_the_setting_before_any_disk; download: a_download_that_fails_or_is_interrupted_leaves_nothing |
+| P3.3 | `--put` printed eight lines | shared: a_copy_onto_the_disk_says_one_or_two_lines |
+
+A VM that the old script started while this program is installed holds no lock
+this program knows (the released script locks nothing). Every start therefore
+asks `lsof` or `fuser`, on both systems, and refuses when they cannot say:
+locks: every_start_asks_who_has_the_hard_disk. Without root these tools see only
+your own processes; QEMU's own image locking is the guard against another user's.
