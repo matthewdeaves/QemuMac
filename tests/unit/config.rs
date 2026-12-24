@@ -283,6 +283,44 @@ fn the_manual_shows_the_machines_and_modes_of_the_tables() {
     assert!(manual.contains(&depths), "{depths}");
 }
 
+/// Every setting has a row, no row is of a setting that is not one, and each
+/// row gives the defaults and size limits of the code.
+#[test]
+fn the_manual_shows_every_setting_and_its_default() {
+    let manual = include_str!("../../docs/CONFIG.md");
+    let table = manual.split("## Settings").nth(1).unwrap();
+    let rows: Vec<Vec<&str>> = table
+        .lines()
+        .skip_while(|l| !l.starts_with("| `"))
+        .take_while(|l| l.starts_with('|'))
+        .map(|l| l.split('|').map(str::trim).collect())
+        .collect();
+    let mut shown: Vec<&str> = rows.iter().map(|r| r[1].trim_matches('`')).collect();
+    let mut known: Vec<&str> = SETTINGS.iter().map(|s| s.0).collect();
+    shown.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(shown, known);
+    for &(name, m68k, ppc, ..) in SETTINGS {
+        let row = rows.iter().find(|r| r[1] == format!("`{name}`")).unwrap();
+        let default = match (m68k, ppc) {
+            ("", "") if name == "SHARED_DISK" => format!("`{DEFAULT_SHARED_DISK}`"),
+            // No value of its own: the cell says what happens instead.
+            ("", "") => {
+                assert!(!row[2].contains('`'), "{name}: {}", row[2]);
+                continue;
+            }
+            (a, "") => format!("`{a}` (m68k), none (ppc)"),
+            (a, b) if a == b => format!("`{a}`"),
+            (a, b) => format!("`{a}` (m68k), `{b}` (ppc)"),
+        };
+        assert_eq!(row[2], default, "{name}");
+    }
+    for name in ["HD_SIZE", "SHARED_DISK_SIZE"] {
+        let row = rows.iter().find(|r| r[1] == format!("`{name}`")).unwrap();
+        assert!(row[3].contains("1M to 2T"), "{name}: {}", row[3]);
+    }
+}
+
 #[test]
 fn the_refusal_of_a_mode_lists_the_modes() {
     let m68k = "ARCH=m68k\nHD_IMAGE=a\nDISPLAY_RES=1152x870x24";
