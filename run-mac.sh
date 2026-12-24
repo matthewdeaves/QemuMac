@@ -127,6 +127,7 @@ generate_config() {
             die "A VM name may use letters, digits, space, '.', '_' and '-', and may not start with '.' or '-'" ;;
     esac
     dir_exists "$vm_dir" && die "VM '${vm_name}' already exists at '${vm_dir}'."
+    [[ "$NEW_DESCRIPTION" != *[[:cntrl:]]* ]] || die "--description must be one line"
     # A broken custom list is reported before anything is asked or made.
     load_software_db >/dev/null || exit 1
 

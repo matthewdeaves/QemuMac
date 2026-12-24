@@ -12,6 +12,7 @@ source "$(dirname "$0")/lib/common.sh"
 # --- Configuration ---
 QEMU_GIT_URL="https://gitlab.com/qemu-project/qemu.git"
 QEMU_SOURCE_DIR="qemu-source"
+REPLACE_SOURCE=false
 # The release the stable source build uses, and the commit its tag names.
 # Change both to move on; see docs/QEMU-BUILDS.md.
 QEMU_STABLE_RELEASE="v11.2.0"
@@ -21,12 +22,11 @@ QEMU_STABLE_TAG="${QEMU_STABLE_TAG:-$QEMU_STABLE_RELEASE}"
 # QEMU_MIN_VERSION comes from lib/common.sh - run-mac.sh enforces the same
 # floor at launch, so the two must not drift apart.
 
-# Assembled by build_and_install_qemu and add_if_available
+# Assembled by set_configure_args and add_if_available
 CONFIGURE_ARGS=()
 
-# Homebrew reads stdin while it builds and upgrades, so without </dev/null it
-# swallows the answers queued for the menus that follow: `printf '3\n1\n' |
-# ./install-deps.sh` reached the second menu with nothing left and quit.
+# Homebrew reads stdin while it builds and upgrades. It gets none, so that
+# answers queued for the menus that follow stay queued.
 require_brew() {
     command_exists brew && return 0
     error "Homebrew is not installed. Install it first:"
@@ -155,6 +155,17 @@ install_build_dependencies() {
 # Source build
 # ============================================================================
 
+# Only --replace, or a yes at the prompt, deletes a source tree.
+remove_old_source() {
+    local kept="Kept ${QEMU_SOURCE_DIR}/. Move it away, or pass --replace to replace it."
+    info "${QEMU_SOURCE_DIR}/ is from an earlier build. It will be deleted, with any changes made in it."
+    if [[ "$REPLACE_SOURCE" != true ]]; then
+        [[ "$ASSUME_YES" != true ]] || die "$kept"
+        confirm "Delete ${QEMU_SOURCE_DIR}/ and download again?" no || die "$kept"
+    fi
+    rm -rf "$QEMU_SOURCE_DIR"
+}
+
 # $1 = "stable" for the QEMU release, or "radeon" for the fork that carries the
 # ATI Radeon 9700. Either way the commit is checked, unless the caller chose
 # another tag or branch.
@@ -174,10 +185,7 @@ clone_qemu_source() {
     fi
 
     if dir_exists "$QEMU_SOURCE_DIR"; then
-        info "${QEMU_SOURCE_DIR}/ is from an earlier build. It will be deleted, with any changes made in it."
-        confirm "Delete ${QEMU_SOURCE_DIR}/ and download again?" no \
-            || die "Kept ${QEMU_SOURCE_DIR}/. Move it away, or pass --yes to replace it."
-        rm -rf "$QEMU_SOURCE_DIR"
+        remove_old_source
     fi
 
     # Shallow: a full QEMU history is over 1GB
@@ -250,7 +258,8 @@ build_and_install_qemu() {
     local install_prefix
     if [[ "$install_type" == "local" ]]; then
         ensure_directory "$LOCAL_QEMU_DIR" "Creating local installation directory"
-        install_prefix="$(cd "$LOCAL_QEMU_DIR" && pwd)"
+        install_prefix="$(CDPATH='' cd "$LOCAL_QEMU_DIR" && pwd)" \
+            || die "Could not open ${LOCAL_QEMU_DIR}"
     else
         install_prefix="/usr/local"
     fi
@@ -431,11 +440,7 @@ verify_installation() {
         fi
     done
 
-    # qemu-img is built alongside the emulators, so for a local install it
-    # lives under the prefix too. Checking the bare name made every local
-    # source build report "Installation is incomplete" unless the machine
-    # happened to have a system qemu-img - even though run-mac.sh resolves it
-    # correctly from ./qemu-install/bin.
+    # A local build has its own qemu-img under the prefix.
     if command_exists "${prefix}qemu-img"; then
         success "✓ qemu-img"
     else
@@ -489,7 +494,8 @@ Options:
              radeon:   build with the ATI Radeon 9700 (macOS)
   --location <local|global>
              where a source build goes: ./${LOCAL_QEMU_DIR}/ or /usr/local
-  -y, --yes  do not ask before a long build or replacing ${QEMU_SOURCE_DIR}/
+  -y, --yes  answer yes to prompts (never deletes ${QEMU_SOURCE_DIR}/)
+  --replace  delete an earlier ${QEMU_SOURCE_DIR}/ and download again
   -h, --help show this help message
 EOF
 }
@@ -543,6 +549,7 @@ parse_args() {
         case "$1" in
             -h|--help) usage; exit 0 ;;
             -y|--yes) ASSUME_YES=true; shift ;;
+            --replace) REPLACE_SOURCE=true; shift ;;
             --method)
                 case "${2:-}" in
                     packages|stable|radeon) METHOD="$2" ;;

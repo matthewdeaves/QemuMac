@@ -9,12 +9,12 @@ settings_table() {
     cat << 'EOL'
 ARCH                  -                  -            ^(m68k|ppc)$
 MACHINE_TYPE          q800               mac99        ^(q800|mac99)$
-RAM_SIZE              128M               512M         ^[1-9][0-9]*[MGmg]?$
+RAM_SIZE              128M               512M         ^[1-9][0-9]*[MGmg]$
 HD_IMAGE              -                  -            .
-HD_SIZE               2G                 10G          ^(0*[1-9][0-9]*(\.[0-9]+)?|0+\.[0-9]*[1-9][0-9]*)[KMGTkmgt]?$
+HD_SIZE               2G                 10G          ^(0*[1-9][0-9]*(\.[0-9]+)?|0+\.[0-9]*[1-9][0-9]*)[KMGTkmgt]$
 PRAM_FILE             -                  -            .
 SHARED_DISK           -                  -            .
-SHARED_DISK_SIZE      512M               512M         ^[1-9][0-9]*[KMGkmg]?$
+SHARED_DISK_SIZE      512M               512M         ^[1-9][0-9]*[KMGkmg]$
 MAC_ADDRESS           08:00:07:12:34:56  -            ^[0-9A-Fa-f][02468ACEace](:[0-9A-Fa-f]{2}){5}$
 HD_SCSI_ID            6                  6            ^[0-6]$
 CD_SCSI_ID            3                  3            ^[0-6]$
@@ -45,25 +45,47 @@ setting_default() {
     done < <(settings_table)
 }
 
-# Read a VM config, fill in the defaults and reject what cannot work.
-load_config() {
-    local conf="$1" name m68k ppc pattern value
-    require_file "$conf" "Config file not found"
+# A config is read by bash, which runs what it cannot take as a setting and
+# goes on. So every line must be blank, a comment or one NAME=value of a known
+# name, before any of it is read.
+check_config_lines() {
+    local conf="$1" line n=0 known name m68k ppc pattern
+    # A value: quoted strings, escapes and words with no spaces or operators.
+    local value="(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\\.|[^]\"'\\\\[:space:];&|<>()[])*"
+    local setting="^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=${value}[[:space:]]*(;[[:space:]]*)?([[:space:]]#.*)?\$"
+    local nothing='^[[:space:]]*(#.*)?$' cr=$'\r'
 
-    # Nothing comes from the environment or from a previously chosen config.
+    known=" "
+    while read -r name m68k ppc pattern; do
+        known+="${name} "
+    done < <(settings_table)
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        n=$((n + 1))
+        [[ "$line" != *"$cr" ]] \
+            || die "Config '${conf}' line ${n} ends as Windows lines do. Save the file with Unix line endings."
+        [[ ! "$line" =~ $nothing ]] || continue
+        [[ "$line" =~ $setting ]] \
+            || die "Config '${conf}' line ${n} is not NAME=\"value\": ${line}"
+        name=${BASH_REMATCH[2]}
+        [[ "$known" == *" ${name} "* ]] \
+            || die "Config '${conf}' line ${n}: unknown setting ${name} (the settings are listed in docs/CONFIG.md)"
+    done < "$conf"
+}
+
+# Nothing comes from the environment or from a previously chosen config.
+read_config() {
+    local name m68k ppc pattern
     while read -r name m68k ppc pattern; do
         unset "$name"
     done < <(settings_table)
     # shellcheck source=/dev/null  # VM configs are user files
-    source "$conf" || die "Could not read ${conf}"
+    source "$1" || die "Could not read ${1}"
+}
 
-    case "${ARCH:-}" in
-        m68k|ppc) ;;
-        "") die "Config '${conf}' does not set ARCH (expected \"m68k\" or \"ppc\")" ;;
-        *) die "Config '${conf}' has unsupported ARCH=\"${ARCH}\" (expected \"m68k\" or \"ppc\")" ;;
-    esac
-    [[ -n "${HD_IMAGE:-}" ]] || die "Config '${conf}' does not set HD_IMAGE (the hard disk file)"
-
+# Give each setting left out its default, and check the form of the others.
+apply_settings_table() {
+    local conf="$1" name m68k ppc pattern value
     while read -r name m68k ppc pattern; do
         if [[ -z "${!name:-}" ]]; then
             if [[ "$ARCH" == "m68k" ]]; then value=$m68k; else value=$ppc; fi
@@ -73,14 +95,14 @@ load_config() {
             die "Config '${conf}': ${name}=\"${!name}\" is not a valid value (see docs/CONFIG.md)"
         fi
     done < <(settings_table)
+}
 
-    [[ -n "$PRAM_FILE" ]] || PRAM_FILE="$(dirname "$HD_IMAGE")/pram.img"
-    SHARED_DISK=$(shared_disk_path)
-
+# The settings that depend on one another.
+check_settings_agree() {
+    local conf="$1"
     if [[ "$ARCH" == "m68k" ]] && ! [[ "$DISPLAY_RES" =~ $M68K_DISPLAY_MODES ]]; then
         die "Config '${conf}': DISPLAY_RES=\"${DISPLAY_RES}\" is not a mode the Quadra has (see docs/CONFIG.md)"
     fi
-    check_machine_limits "$conf"
     if [[ -n "$SSH_PORT" && "$SSH_PORT" -gt 65535 ]]; then
         die "Config '${conf}': SSH_PORT=\"${SSH_PORT}\" is not a valid value (1 to 65535)"
     fi
@@ -89,14 +111,39 @@ load_config() {
         || die "Config '${conf}': HD_SCSI_ID, CD_SCSI_ID and SHARED_SCSI_ID must differ"
     [[ "$DISPLAY_GPU" != "radeon9700" || "$ARCH" == "ppc" ]] \
         || die "Config '${conf}' sets DISPLAY_GPU=\"radeon9700\", a PowerMac G4 card, on ARCH=\"${ARCH}\""
-    # The PRAM file is written to and two disks cannot be one file.
-    same_file "$HD_IMAGE" "$SHARED_DISK" \
-        && die "Config '${conf}': HD_IMAGE and SHARED_DISK are the same file"
-    same_file "$PRAM_FILE" "$HD_IMAGE" \
-        && die "Config '${conf}': PRAM_FILE and HD_IMAGE are the same file"
-    same_file "$PRAM_FILE" "$SHARED_DISK" \
-        && die "Config '${conf}': PRAM_FILE and SHARED_DISK are the same file"
-    return 0
+}
+
+# The PRAM file is written to and two disks cannot be one file.
+check_files_differ() {
+    local conf="$1"
+    ! same_file "$HD_IMAGE" "$SHARED_DISK" \
+        || die "Config '${conf}': HD_IMAGE and SHARED_DISK are the same file"
+    ! same_file "$PRAM_FILE" "$HD_IMAGE" \
+        || die "Config '${conf}': PRAM_FILE and HD_IMAGE are the same file"
+    ! same_file "$PRAM_FILE" "$SHARED_DISK" \
+        || die "Config '${conf}': PRAM_FILE and SHARED_DISK are the same file"
+}
+
+# Read a VM config, fill in the defaults and reject what cannot work.
+load_config() {
+    local conf="$1"
+    require_file "$conf" "Config file not found"
+    check_config_lines "$conf"
+    read_config "$conf"
+
+    case "${ARCH:-}" in
+        m68k|ppc) ;;
+        "") die "Config '${conf}' does not set ARCH (expected \"m68k\" or \"ppc\")" ;;
+        *) die "Config '${conf}' has unsupported ARCH=\"${ARCH}\" (expected \"m68k\" or \"ppc\")" ;;
+    esac
+    [[ -n "${HD_IMAGE:-}" ]] || die "Config '${conf}' does not set HD_IMAGE (the hard disk file)"
+    apply_settings_table "$conf"
+    [[ -n "$PRAM_FILE" ]] || PRAM_FILE="$(dirname "$HD_IMAGE")/pram.img"
+    SHARED_DISK=$(shared_disk_path)
+
+    check_machine_limits "$conf"
+    check_settings_agree "$conf"
+    check_files_differ "$conf"
 }
 
 # What QEMU would refuse, by which time the disks have been made.

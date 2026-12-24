@@ -876,6 +876,36 @@ test_install_old_qemu() {
     rm -rf "$box"
 }
 
+test_config_lines() {
+    suite "a config line that cannot be a setting is refused" || return 0
+
+    local conf out line
+    for line in 'HD_SIZE = "40G"' 'HD_SIZ="40G"' 'HD_SIZE="40G" RAM_SIZE="1G"' 'DESCRIPTION=Mac OS' \
+        'DESCRIPTION="open' 'HD_SIZE="40G"; rm -rf /nowhere' 'echo hello' 'HD_SIZE="20"' 'SHARED_DISK_SIZE="512"' \
+        'RAM_SIZE="128"'; do
+        conf=$(make_vm line 'ARCH="ppc"' 'HD_IMAGE="vms/_test_line/hdd.qcow2"' "$line")
+        out=$(run_mac_stderr --config "$conf")
+        case "$line" in
+            'HD_SIZE="20"'|SHARED*|'RAM_SIZE="128"') assert_contains "$out" "is not a valid value" "a size needs a unit: $line" ;;
+            HD_SIZ=*) assert_contains "$out" "line 3: unknown setting HD_SIZ " "refused with its line: $line" ;;
+            *) assert_contains "$out" "line 3 is not NAME" "refused with its line: $line" ;;
+        esac
+        assert_file_missing vms/_test_line/hdd.qcow2 "and no disk is made"
+    done
+    printf 'ARCH="ppc"\r\n' > "$conf"
+    assert_contains "$(run_mac_stderr --config "$conf")" "line 1 ends as Windows lines do" "Windows line endings are named"
+
+    conf=$(make_vm line '# a comment' '' '  export ARCH=ppc  # trailing' 'HD_IMAGE=vms/_test_line/hdd.qcow2;' \
+        "DESCRIPTION='It'\\''s \"here\" \$x'" 'MAC_ADDRESS="08:00:07:00:00:01" # note' 'SSH_PORT=')
+    out=$(run_mac_stderr --config "$conf")
+    assert_contains "$out" "Starting QEMU" "the ordinary ways of writing a setting are taken"
+    rm -rf vms/_test_line
+
+    out=$(run_mac_stderr --create-config two-lines --arch ppc --description $'one\ntwo')
+    assert_contains "$out" "must be one line" "a description cannot write a second config line"
+    assert_file_missing vms/two-lines "and no VM is made"
+}
+
 test_minimal_config() {
     suite "a config with only ARCH and HD_IMAGE" || return 0
 
@@ -1806,7 +1836,7 @@ clone_qemu_source radeon" 2>&1)
 $git_stub
 HEAD_IS=\$QEMU_STABLE_COMMIT
 clone_qemu_source stable" 2>&1)
-    assert_contains "$out" "--branch v11.2.0 https://gitlab.com/qemu-project/qemu.git" \
+    assert_contains "$out" "--branch $(sed -n 's/^QEMU_STABLE_RELEASE="\(.*\)"$/\1/p' install-deps.sh) https://gitlab.com/qemu-project/qemu.git" \
         "the plain source build clones the pinned release"
     out=$(bash -c "$loader
 $git_stub
@@ -1821,16 +1851,25 @@ clone_qemu_source stable; echo CONTINUED" 2>&1)
 git() { echo \"git \$*\"; }
 QEMU_SOURCE_DIR='$tree'
 clone_qemu_source stable" </dev/null 2>&1)
-    assert_contains "$out" "Kept" "an existing source tree is kept without a terminal or --yes"
+    assert_contains "$out" "Kept" "an existing source tree is kept without a terminal"
     TESTS_RUN=$((TESTS_RUN + 1))
     if [[ -f "$tree/my-change" ]]; then pass "nothing in the source tree is deleted"
     else fail "nothing in the source tree is deleted"; fi
-    bash -c "source '$lib'
+    out=$(bash -c "source '$lib'
 git() { :; }
 ASSUME_YES=true
 QEMU_SOURCE_DIR='$tree'
+clone_qemu_source stable" </dev/null 2>&1)
+    assert_contains "$out" "pass --replace" "--yes does not delete it either"
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [[ -f "$tree/my-change" ]]; then pass "so it is still there"
+    else fail "so it is still there"; fi
+    bash -c "source '$lib'
+git() { :; }
+QEMU_SOURCE_DIR='$tree'
+parse_args --replace
 clone_qemu_source stable" </dev/null >/dev/null 2>&1
-    assert_file_missing "$tree/my-change" "--yes replaces the source tree"
+    assert_file_missing "$tree/my-change" "--replace does"
     rm -rf "$tree"
 
     # Every optional library present must still configure: forcing VDE or
@@ -2142,7 +2181,7 @@ test_machine_limits() {
             fail "$case is refused, naming file and setting" "$(tail -n 3 <<<"$out")"
         fi
     done
-    for case in 'm68k RAM_SIZE="1024M"' 'm68k RAM_SIZE=1G' 'ppc RAM_SIZE="2048"' 'ppc DISPLAY_RES="800x600x15"'; do
+    for case in 'm68k RAM_SIZE="1024M"' 'm68k RAM_SIZE=1G' 'ppc RAM_SIZE="2048M"' 'ppc DISPLAY_RES="800x600x15"'; do
         arch=${case%% *} setting=${case#* }
         conf=$(make_vm limits "ARCH=\"$arch\"" "HD_IMAGE=\"$dir/hdd.qcow2\"" "$setting")
         assert_contains "$(run_mac --config "$conf")" "file=$dir/hdd.qcow2" "$case is accepted"
@@ -2985,6 +3024,7 @@ main() {
     test_first_boot_help
     test_printed_commands
     test_install_old_qemu
+    test_config_lines
     test_minimal_config
     test_create_config
     test_download_verification
