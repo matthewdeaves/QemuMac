@@ -79,3 +79,7 @@ fn holder(text: &str, path: &Path) -> String {
         Err(_) => format!("Something else has it (lock {}).", path.display()),
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/lock.rs"]
+mod tests;
