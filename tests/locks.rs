@@ -85,6 +85,9 @@ fn twenty_at_once(s: &Sandbox, round: usize) {
     assert_eq!((started, running, refused), (1, 1, 19), "round {round}");
 }
 
+/// Not the "Cannot tell whether this VM is already running" of an unknown.
+const RUNNING: &str = "This VM is already running";
+
 #[test]
 fn twenty_starts_at_once_give_one_winner() {
     let s = Sandbox::new();
@@ -162,7 +165,7 @@ fn a_disk_that_a_process_has_open_is_not_touched() {
     let s = Sandbox::new();
     s.installed("p", &[PPC]);
     let open = hold_open(&s.path("home/vms/p/hdd.qcow2"));
-    s.run(&["run", "p"]).failed("already running");
+    s.run(&["run", "p"]).failed(RUNNING);
     drop(open);
     s.file(SHARED, "BD");
     let open = hold_open(&s.path(SHARED));
@@ -178,7 +181,18 @@ fn a_disk_attached_to_a_loop_device_is_not_free() {
         "sys/loop3/loop/backing_file",
         format!("{}\n", s.text("home/vms/p/hdd.qcow2")),
     );
-    s.run(&["run", "p"]).failed("already running");
+    s.run(&["run", "p"]).failed(RUNNING);
+}
+
+#[test]
+fn a_loop_device_with_nothing_attached_is_no_obstacle_one_unreadable_is() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    fs::create_dir_all(s.path("sys/loop1/loop")).unwrap();
+    s.run(&["run", "p"]).ok();
+    fs::create_dir(s.path("sys/loop1/loop/backing_file")).unwrap();
+    s.run(&["run", "p"])
+        .failed("Cannot tell whether this VM is already running");
 }
 
 #[test]
@@ -208,7 +222,7 @@ fn macos_attachments_count() {
         "hdiutil",
         &format!("#!/bin/sh\necho 'image-path      : {disk}'\n"),
     );
-    s.run(&["run", "p"]).failed("already running");
+    s.run(&["run", "p"]).failed(RUNNING);
     s.stub("hdiutil", "#!/bin/sh\nexit 1\n");
     s.run(&["run", "p"]).failed("Cannot tell");
     s.stub("hdiutil", "#!/bin/sh\nexit 0\n");
@@ -216,7 +230,7 @@ fn macos_attachments_count() {
         "user/.hcwd",
         "0\nA\t1\t{disk}\t0\t:\n".replace("{disk}", &disk),
     );
-    s.run(&["run", "p"]).failed("already running");
+    s.run(&["run", "p"]).failed(RUNNING);
     s.file("user/.hcwd", "not what hfsutils writes\n");
     s.run(&["run", "p"]).failed("Cannot tell");
 }
@@ -236,10 +250,10 @@ fn every_start_asks_who_has_the_hard_disk() {
             };
             // The real lsof sees the file another process has open.
             let open = hold_open(&s.path(&format!("home/vms/{name}/hdd.qcow2")));
-            refused("already running");
+            refused(RUNNING);
             drop(open);
             for (stub, why) in [
-                ("exit 0", "already running"),
+                ("exit 0", RUNNING),
                 ("exit 2", "Cannot tell whether"),
                 ("echo trouble >&2; exit 1", "Cannot tell whether"),
                 ("kill -9 $$", "Cannot tell whether"),
@@ -297,7 +311,7 @@ fn fuser_answers_when_there_is_no_lsof() {
     fs::remove_file(s.path("bin/lsof")).ok();
     assert!(only_stubs(&s).contains("Cannot tell"), "neither tool");
     s.stub("fuser", "#!/bin/sh\necho \"$1:\" >&2; exit 0\n");
-    assert!(only_stubs(&s).contains("already running"));
+    assert!(only_stubs(&s).contains(RUNNING));
     s.stub("fuser", "#!/bin/sh\necho 'cannot stat' >&2; exit 1\n");
     assert!(only_stubs(&s).contains("Cannot tell"));
 }
