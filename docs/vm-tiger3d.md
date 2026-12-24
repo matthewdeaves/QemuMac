@@ -29,7 +29,7 @@ copy. Claim `qemu-tiger3d` first with
 `--release qemu-tiger3d` when done.
 
 The `qemu-install/` build these numbers come from (`6f0f80cd`, not the current pin; QEMU 11.1.1,
-built by `install-deps.sh` option 3, CI green on that commit; includes the
+built by `qemumac install --method radeon`, CI green on that commit; includes the
 qemu#1 fix, qemu#24 GPU vertex programs and qemu#26 AltiVec on NEON; BUILD_INFO
 records commit and sha):
 
@@ -38,7 +38,7 @@ qemu-system-ppc  sha256=4c39fd42994f68075d29e27a3172da82dac0838f9045a83b35fa2a6c
 qemu-system-m68k sha256=ddc20f06fca6c1fab1529914508127982442c78b00b2c7dad63fcfc6b744ddb0
 ```
 
-`install-deps.sh` replaces `qemu-source/` with a fresh shallow clone: to keep
+`qemumac install` replaces `qemu-source/` with a fresh shallow clone: to keep
 local branches there, run it in a scratch clone of QemuMac and rsync its
 `qemu-install/` over the real one (under a claim, VM down first).
 

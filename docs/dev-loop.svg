@@ -40,8 +40,8 @@
     <text x="380" y="211" text-anchor="middle" font-size="12" fill="#8250df">screenshots, crash logs, saved files come back the same way</text>
 
     <!-- Commands -->
-    <text x="122" y="180" text-anchor="middle" font-size="11.5" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">./mount-shared.sh</text>
-    <text x="638" y="180" text-anchor="middle" font-size="11.5" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">./run-mac.sh</text>
+    <text x="122" y="180" text-anchor="middle" font-size="11.5" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">qemumac shared</text>
+    <text x="638" y="180" text-anchor="middle" font-size="11.5" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">qemumac run</text>
 
     <text x="380" y="238" text-anchor="middle" font-size="11.5" fill="#57606a">Shut the VM down before mounting on the host — HFS has no shared-write support.</text>
   </g>

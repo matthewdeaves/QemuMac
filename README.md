@@ -1,7 +1,17 @@
 # QemuMac
 
-Run classic Macintosh VMs under QEMU on macOS or Ubuntu: a 68k Quadra 800 and a PowerPC
-Power Mac G4, with a shared disk for moving files between your computer and the VM.
+One program, `qemumac`, that runs classic Macs in QEMU on macOS or Ubuntu: a 68k Quadra 800
+and a PowerPC Power Mac G4, with a shared disk for moving files between your computer and
+the Mac. Three commands to a running Mac:
+
+```bash
+mkdir ~/QemuMac && cd ~/QemuMac && curl -L https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-macos-universal.tar.gz | tar xz
+./qemumac install     # choose "Package manager"
+./qemumac             # choose 68k_quadra_800
+```
+
+On Ubuntu the file is `qemumac-linux-x86_64.tar.gz` or `qemumac-linux-aarch64.tar.gz`.
+Each release lists checksums in `SHA256SUMS`.
 
 Use it to run old software, or for classic Mac development: build on your own computer with
 modern tools, put the result on the shared disk, and run it under Mac OS 7, 8, 9 or X.
@@ -16,25 +26,24 @@ modern tools, put the result on the shared disk, and run it under Mac OS 7, 8, 9
 
 - macOS with [Homebrew](https://brew.sh) installed, or Ubuntu 24.04 / Debian 13 or later with
   `sudo`. Older releases ship a QEMU older than the 8.2 this needs.
-- `git`. On macOS, `xcode-select --install` provides it.
 - A desktop session: QEMU opens a window.
 - About 5 GB of free disk for the first VM. The download is about 600 MB.
 - About half an hour, mostly downloading and the Mac OS installer. A slow connection
   takes longer.
 
-**Get it and install the tools**
+**Get it.** The three commands above put everything in `~/QemuMac`: the one program, and
+beside it, as you use it, your VMs, disks and downloads. To build it yourself instead, clone
+this repository and run `cargo build --release`; the program is then
+`target/release/qemumac` and uses the folder you cloned.
 
-```bash
-git clone https://github.com/matthewdeaves/QemuMac.git
-cd QemuMac
-./install-deps.sh     # choose "Package manager"
-```
+**Install the tools.** `./qemumac install` shows each command before it runs and asks before
+it uses `sudo`.
 
 **Start your first VM.** Start with `68k_quadra_800` (Mac OS 7.6.1). It is the smallest to
 set up, has sound and runs on the packaged QEMU on both systems.
 
 ```bash
-./run-mac.sh          # choose 68k_quadra_800
+./qemumac             # menus; or: ./qemumac run 68k_quadra_800
 ```
 
 The first run downloads the ROM and the installer CD, creates a 2 GB hard disk and the
@@ -48,7 +57,7 @@ shared disk, and boots from the CD.
    can read.
 3. Run the installer and choose the hard disk.
 4. Shut down from the Finder's Special menu.
-5. Run `./run-mac.sh` again, choose the VM, then **None (Boot from hard disk)**.
+5. Run `./qemumac` again, choose the VM, then **None (Boot from hard disk)**.
 
 If you stop before initialising the hard disk, run again and the installer starts by itself.
 After that, choose the installer in the ISO list and boot from it.
@@ -73,10 +82,10 @@ The last column is the size the hard disk can grow to. It starts small.
 
 ### First boot of the other VMs
 
-`run-mac.sh` prints these steps too, when it starts a VM with an empty hard disk.
+`qemumac` prints these steps too, when it starts a VM with an empty hard disk.
 
 - **Mac OS 7.5.3.** The database has no 7.5.3 CD, so this VM downloads no installer. With
-  your own CD image: `./run-mac.sh --config vms/68k_quadra_800_os753/68k_quadra_800_os753.conf --iso <your CD> --boot-from-cd`.
+  your own CD image: `./qemumac run 68k_quadra_800_os753 --iso <your CD> --boot-from-cd`.
   Then follow the steps above.
 - **Mac OS 9.2.2.** Initialise the hard disk with Drive Setup, install, shut down, and run
   again from the hard disk.
@@ -96,7 +105,7 @@ The last column is the size the hard disk can grow to. It starts small.
 - **HFS**: the classic Mac file system. Mac OS calls it Mac OS Standard.
 - **ROM**: a copy of the Mac's built-in start-up chip. The Quadra needs one.
 - **PRAM**: the small memory a Mac keeps settings in while switched off. For the Quadra,
-  `run-mac.sh` writes into it which disk to boot.
+  `qemumac` writes into it which disk to boot.
 - **ISO**: an image of a CD.
 - **qcow2**: QEMU's disk image format. The file grows as the guest writes.
 
@@ -114,11 +123,11 @@ The last column is the size the hard disk can grow to. It starts small.
 
 ## What gets installed
 
-`./install-deps.sh` installs QEMU, `jq`, `curl`, `unzip`, a tool to reach the shared disk
-(`hfsutils`, on macOS only; Ubuntu mounts it with its kernel) and, on Ubuntu, `lsof` to tell
-whether a disk is in use. It offers your package manager, a source build of a
-fixed QEMU release, and on macOS a build with the Radeon card. See
-[QEMU builds](docs/QEMU-BUILDS.md).
+`qemumac install` adds QEMU 8.2 or later, `curl`, on Ubuntu `lsof` (to tell whether a disk is
+in use) and on macOS `hfsutils` (to reach the shared disk; Ubuntu mounts it with its kernel).
+It offers your package manager, a source build of a fixed QEMU release, and on macOS a build
+with the Radeon card. See [QEMU builds](docs/QEMU-BUILDS.md). `qemumac doctor` says what is
+there and what is missing, and changes nothing.
 
 ## The shared disk
 
@@ -126,17 +135,18 @@ Every VM sees the shared disk. It is made blank; initialise it once inside a VM 
 Standard (Drive Setup, or Disk Utility on Mac OS X). Then, with the VM shut down:
 
 ```bash
-./mount-shared.sh --put MyApp.sit    # host to shared disk
-./mount-shared.sh --get Saved.txt    # shared disk to the current folder
+./qemumac shared put MyApp.sit    # host to shared disk
+./qemumac shared get Saved.txt    # shared disk to the current folder
+./qemumac shared list             # what is on it
 ```
 
 Both work the same on macOS and Ubuntu (where they ask for `sudo`), release the disk when
 done, and do not replace a different file of the same name unless you pass `--replace` with
-`--put`. `--get` never replaces. Names are at most 31 characters.
+`put`. `get` never replaces. Names are at most 31 characters.
 
-To work on several files, mount it: `./mount-shared.sh` mounts it at `/tmp/qemu-shared`
+To work on several files, mount it: `./qemumac shared mount` mounts it at `/tmp/qemu-shared`
 on Ubuntu. macOS cannot mount HFS for writing, so there it opens the disk with
-`hfsutils` (`hls`, `hcopy`). Either way, `./mount-shared.sh -u` releases it.
+`hfsutils` (`hls`, `hcopy`). Either way, `./qemumac shared release` releases it.
 
 The shared disk is also the way to move files between VMs.
 
@@ -147,7 +157,7 @@ takes only the data, so an application arrives broken. Pack it first, as a `.sit
 MacBinary (`.bin`) file. Plain data files (text, source, pictures) copy as they are.
 
 To unpack inside the guest you need StuffIt Expander. With the VM shut down, run
-`./iso-downloader.sh --get stuffit_expander_55_img`: it lands on the shared disk as
+`./qemumac download stuffit_expander_55_img`: it lands on the shared disk as
 `stuffit_expander_5.5.img`. On Mac OS 7 to 9, open that image with Disk Copy (Mac OS 9 has
 it; for the Quadra it is on the Apple Legacy Software Recovery CD (Mac OS 7.6.1)) and run the installer in it.
 
@@ -155,19 +165,19 @@ it; for the Quadra it is on the Apple Legacy Software Recovery CD (Mac OS 7.6.1)
 
 HFS cannot be written by two systems at once: the guest keeps a copy of the disk's
 index in memory, so a write from the host underneath it corrupts the disk.
-`mount-shared.sh` refuses a disk that a VM has open, and `run-mac.sh` starts without the
-shared disk if a VM or the host has it. If either cannot tell, it leaves the disk alone.
-`run-mac.sh` also refuses to start a VM that is already running.
+`qemumac shared` refuses a disk that a VM has open, and `qemumac run` starts without the
+shared disk if a VM or the host has it. If it cannot tell, it leaves the disk alone.
+It also refuses to start a VM that is already running.
 
-While a disk is in use a `<disk>.lock.<numbers>` file sits beside it. One left by a VM
-that has ended is ignored and removed at the next start.
+A `<disk>.qemumac.lock` file sits beside each disk that has been used. The lock is the
+operating system's and ends with the VM, however it ends; the empty file stays.
 
 ## Downloading software
 
 ```bash
-./iso-downloader.sh                  # menus
-./iso-downloader.sh --list           # every item and its key
-./iso-downloader.sh --get macos922   # one item, no menus
+./qemumac download              # menus
+./qemumac list software         # every item and its key
+./qemumac download macos922     # one item, no menus
 ```
 
 Installers, ROMs and applications from a curated database. Each download is checked
@@ -178,17 +188,17 @@ shared disk. Add your own sources in `iso/custom-software.json` (same layout as
 ## Creating a VM
 
 ```bash
-./run-mac.sh --create-config my_mac        # asks, with Back in each menu
-./run-mac.sh --create-config my_mac --arch ppc --installer macos922 --description "OS 9"
+./qemumac new my_mac        # asks, with Back in each menu
+./qemumac new my_mac --arch ppc --installer macos922 --description "OS 9"
 ```
 
 This writes `vms/my_mac/my_mac.conf` with its own MAC address. A name may use letters,
 digits, spaces, `.`, `_` and `-`. `--gpu radeon9700` picks the Radeon card. `--installer`
 defaults to `none`.
 
-To start a VM without menus: `./run-mac.sh --config my_mac` (a name or a config file). Add `--yes`
-to download without being asked. In every script `--yes` answers prompts and never
-replaces a file; `--replace` does that. `--help` lists every option.
+To start a VM without menus: `./qemumac run my_mac` (a name or a config file). Add `--yes`
+to download without being asked. `--yes` answers prompts and never replaces a file;
+`--replace` does that. `qemumac <command> --help` lists every option.
 
 A VM's settings are in that file. They are listed in the
 [config reference](docs/CONFIG.md), with display modes and sound.
@@ -200,18 +210,38 @@ plain VGA. Mac OS X's own drivers run it, so OpenGL games, Quartz Extreme and Co
 work.
 
 ```bash
-./install-deps.sh     # choose the Radeon 9700 build, then Local
-./run-mac.sh          # choose power_mac_g4_tiger_3d
+./qemumac install     # choose the Radeon 9700 build, then Local
+./qemumac             # choose power_mac_g4_tiger_3d
 ```
 
-It needs a [source build](docs/QEMU-BUILDS.md). `run-mac.sh` will not start a Radeon VM
+It needs a [source build](docs/QEMU-BUILDS.md). `qemumac` will not start a Radeon VM
 on a QEMU without the card.
+
+## Moving from the scripts
+
+Versions before 1.0 were shell scripts. Your `vms/` folder, disks, shared disk, downloads and
+`qemu-install/` are used as they are. Put `qemumac` in the folder you cloned (or build it
+there), or set `QEMUMAC_HOME` to that folder. Shut down VMs the scripts started first.
+
+| Script | Now |
+|---|---|
+| `./run-mac.sh` | `./qemumac` |
+| `./run-mac.sh --config C [--iso F] [--boot-from-cd] [--yes]` | `./qemumac run C [--iso F] [--boot-from-cd] [--yes]` |
+| `./run-mac.sh --create-config NAME` | `./qemumac new NAME` |
+| `./iso-downloader.sh` | `./qemumac download` |
+| `./iso-downloader.sh --list` | `./qemumac list software` |
+| `./iso-downloader.sh --get KEY` | `./qemumac download KEY` |
+| `./mount-shared.sh`, `-u` | `./qemumac shared mount`, `shared release` |
+| `./mount-shared.sh --list`, `--put F`, `--get N` | `./qemumac shared list`, `put F`, `get N` |
+| `./install-deps.sh` | `./qemumac install` |
+
+A config is now read, never run. It may use quotes, comments, `export`, `$HOME` and a
+leading `~/`; anything else a shell would act on is refused with the file and line.
 
 ## Tests
 
 ```bash
-./tests/run-tests.sh            # everything, no network
-./tests/run-tests.sh display    # filter by suite name
+cargo test      # everything, no network
 ```
 
 See [docs/TESTING.md](docs/TESTING.md).
@@ -221,9 +251,10 @@ See [docs/TESTING.md](docs/TESTING.md).
 **Mouse is trapped (Linux).** Right-Ctrl + G.
 
 **"The shared disk is in use".** A VM has it, or it is mounted on the host. Shut the
-VM down, or run `./mount-shared.sh -u`.
+VM down, or run `./qemumac shared release`.
 
-**"Cannot tell whether ... is in use".** Install `lsof`.
+**"Cannot tell whether ... is in use".** The rest of the message says why; often `lsof`
+is missing. `./qemumac doctor` checks. Nothing is written until it can tell.
 
 **"The shared disk is not formatted yet".** Start a VM and initialise it as Mac OS Standard.
 
@@ -233,7 +264,7 @@ and you are sure nothing uses the disk, delete that file.
 **The VM boots to a flashing question mark.** The system is not installed yet. Start it
 again, choose the installer and boot from it.
 
-**"needs a QEMU with the ati-radeon-9700 device".** Run `./install-deps.sh` and choose the
+**"needs a QEMU with the ati-radeon-9700 device".** Run `./qemumac install` and choose the
 Radeon build (Local), or set `DISPLAY_GPU="std"`.
 
 **Checksum mismatch.** The download is damaged or the file at the source has changed. Try
@@ -242,12 +273,8 @@ again. If it persists, do not use the file until you have checked where it comes
 ## Layout
 
 ```
-run-mac.sh          launcher and VM runner
-iso-downloader.sh   software/ROM downloader
-mount-shared.sh     host access to the shared disk
-install-deps.sh     QEMU and dependency installer
-lib/                shared shell code
-tests/              behavioural test suite
+src/                the program (Rust); docs/rust.md describes it
+tests/              behavioural tests; tests/ci/ runs real QEMU
 vms/                VM configs and disk images
 iso/  roms/         media and ROMs (gitignored); roms/radeon/ is the Radeon firmware
 shared/             the shared disk (gitignored)

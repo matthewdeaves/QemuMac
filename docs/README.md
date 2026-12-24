@@ -18,7 +18,7 @@ History lookup uses a ticket or date in the active ledger, then `docs/archive/`.
 - [BENCH.md](BENCH.md): Profile and benchmark the emulator
 - [HANDOVER-qemumac.md](HANDOVER-qemumac.md): Handover: qemumac fleet agent
 - [RELEASE.md](RELEASE.md): Build handoff
-- [SHELL.md](SHELL.md): Shell portability
+- [rust.md](rust.md): How the program is put together, and where the old tests went
 - [TESTING.md](TESTING.md): QemuMac tests
 - [TICKETS.md](TICKETS.md): Ticket map
 - [VM-EVIDENCE.md](VM-EVIDENCE.md): Tiger VM performance evidence

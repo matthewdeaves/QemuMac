@@ -2,13 +2,16 @@
 
 A VM config is a file at `vms/<name>/<name>.conf`. Each line is blank, a `#` comment or
 one `NAME="value"` of a setting below, with no spaces around `=`. Anything else is
-refused with its line number.
-`./run-mac.sh --create-config <name>` writes one for you.
+refused with its line number. `qemumac new <name>` writes one for you.
+
+The file is read, never run: a value may be in double or single quotes, a line may start
+with `export` or end with a comment, and the only expansions are `$HOME`, `${HOME}` and a
+leading `~/`.
 
 `ARCH` and `HD_IMAGE` are required. Everything else has a default. Relative paths are
-taken from the QemuMac folder, wherever you run the script from.
+taken from the QemuMac folder, wherever you run `qemumac` from.
 
-`run-mac.sh` reads these settings from the config only. A variable of the same name in
+QemuMac reads these settings from the config only. A variable of the same name in
 your environment is ignored. A value QEMU would not accept stops the run before any disk
 is made, with a message naming the file and the setting.
 
@@ -39,11 +42,11 @@ is made, with a message naming the file and the setting.
 | `KEYBOARD_SWAP_OPT_CMD` | `false` | macOS: swap Option and Command, for a PC keyboard |
 | `AUDIO_BACKEND` | chosen for you | `coreaudio` on macOS; PulseAudio or PipeWire, ALSA or `none` on Linux |
 
-A VM with its own `SHARED_DISK` needs the same value for the host tools, which do read it
-from the environment:
+A VM with its own `SHARED_DISK` needs the same value for the host tools, which take it as `--disk` (or from the `SHARED_DISK`
+environment variable):
 
 ```bash
-SHARED_DISK=vms/my_mac/shared.img ./mount-shared.sh
+qemumac shared mount --disk vms/my_mac/shared.img
 ```
 
 ## Display
@@ -68,4 +71,4 @@ nothing there.
 
 ## Sound
 
-`run-mac.sh` picks a sound backend your QEMU has. Set `AUDIO_BACKEND="none"` for silence.
+QemuMac picks a sound backend your QEMU has. Set `AUDIO_BACKEND="none"` for silence.
