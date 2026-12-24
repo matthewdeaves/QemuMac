@@ -659,6 +659,74 @@ fn linux_picks_sound_only_where_there_is_some() {
     let s = Sandbox::new();
     s.installed("p", &[PPC]);
     assert!(s.run(&["run", "p"]).ok().arg("none,id=audio0"));
+    let alsa = |s: &Sandbox| {
+        s.run_env(&[("QEMU_STUB_AUDIO", "alsa")], &["run", "p"])
+            .ok()
+    };
+    // A card, and a QEMU that can play on it: each alone is not enough.
+    s.file("cards", "--- no soundcards ---\n");
+    assert!(alsa(&s).arg("none,id=audio0"));
+    s.file("cards", " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n");
+    assert!(s.run(&["run", "p"]).ok().arg("none,id=audio0"));
+    assert!(alsa(&s).arg("alsa,id=audio0"));
     s.stub("pactl", "#!/bin/sh\nexit 0\n");
     assert!(s.run(&["run", "p"]).ok().arg("pa,id=audio0"));
+}
+
+#[test]
+fn an_audio_backend_matters_only_where_there_is_a_sound_chip() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC, "AUDIO_BACKEND=\"alsa\""]);
+    s.run(&["run", "p"]).failed("AUDIO_BACKEND=\"alsa\"");
+    s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["run", "p"])
+        .ok();
+}
+
+/// Only the PowerMac forwards a port.
+#[test]
+fn a_quadra_takes_no_notice_of_ssh_port() {
+    let s = Sandbox::new();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    s.installed("q", &[M68K, &format!("SSH_PORT=\"{port}\"")]);
+    s.run(&["run", "q"]).ok();
+}
+
+#[test]
+fn a_disk_with_anything_written_on_it_is_not_set_up_again() {
+    let s = Sandbox::new();
+    s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
+    s.file("home/vms/t/hdd.qcow2", "");
+    s.stub(
+        "qemu-img",
+        "#!/bin/sh\n[ \"$1\" = create ] && { : > \"$4\"; exit 0; }\n\
+         [ \"$1\" = map ] && echo '[{\"data\":false},{\"data\":true}]'\nexit 0\n",
+    );
+    s.run(&["run", "t"]).ok().never("First boot");
+}
+
+#[test]
+fn a_socket_path_may_be_as_long_as_the_system_holds() {
+    let s = Sandbox::new();
+    for (name, long) in [("fits", 107), ("over", 108)] {
+        let disk = format!("vms/{name}/{}", "d".repeat(long - "vms/xxxx/.sock".len()));
+        s.vm(name, &[PPC, &format!("HD_IMAGE=\"{disk}\"")]);
+        s.file(&format!("home/{disk}"), "system");
+    }
+    s.run(&["run", "fits"]).ok();
+    s.run(&["run", "over"]).failed("too long");
+}
+
+/// A config is found where the user stands, and $HOME in it is the user's.
+#[test]
+fn a_config_named_by_its_file_is_the_users() {
+    let s = Sandbox::new();
+    s.file("user/disk", "system");
+    s.file("mine", "ARCH=\"ppc\"\nHD_IMAGE=\"$HOME/disk\"\n");
+    let ran = s.run(&["run", "mine"]).ok();
+    assert!(ran.out.contains(&s.text("user/disk")), "{}", ran.out);
+    for named in ["some/where", "there.conf"] {
+        s.run(&["run", named])
+            .failed(&format!("Config file not found ({})", s.text(named)));
+    }
 }

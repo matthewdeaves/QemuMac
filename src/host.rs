@@ -20,6 +20,8 @@ pub struct Host {
     pub macos: bool,
     pub sys_block: PathBuf,
     pub mount_table: PathBuf,
+    /// The kernel's list of sound cards.
+    pub sound_cards: PathBuf,
     pub mount_point: PathBuf,
     pub qemu_install_dir: PathBuf,
     /// Where the system's own tools are (Apple's compiler tools on macOS).
@@ -75,6 +77,8 @@ impl Host {
             macos,
             sys_block: var("QEMUMAC_SYSFS_BLOCK").map_or_else(|| "/sys/block".into(), &absolute),
             mount_table: var("QEMUMAC_MOUNTS").map_or_else(|| "/proc/mounts".into(), &absolute),
+            sound_cards: var("QEMUMAC_SOUND_CARDS")
+                .map_or_else(|| "/proc/asound/cards".into(), &absolute),
             mount_point: var("QEMUMAC_MOUNT_POINT")
                 .map_or_else(|| mount_point!().into(), &absolute),
             qemu_install_dir: var("QEMUMAC_QEMU_INSTALL_DIR")

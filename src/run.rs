@@ -296,7 +296,7 @@ fn audio_backend(host: &Host, c: &Config, bin: &str) -> String {
         return "pa".into();
     }
     // Cards are listed as " 0 [name ...".
-    let card = fs::read_to_string("/proc/asound/cards").is_ok_and(|t| {
+    let card = fs::read_to_string(&host.sound_cards).is_ok_and(|t| {
         t.lines().any(|l| {
             let l = l.trim_start();
             let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());

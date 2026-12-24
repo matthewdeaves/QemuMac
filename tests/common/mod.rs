@@ -30,7 +30,7 @@ for a; do
         [ -n "${QEMU_STUB_NO_RADEON:-}" ] || echo 'name "ati-radeon-9700", bus PCI'
         exit 0 ;;
     "-audiodev help")
-        printf 'Available audio drivers:\nnone\npa\ncoreaudio\n'; exit 0 ;;
+        printf 'Available audio drivers:\nnone\npa\ncoreaudio\n%s\n' "${QEMU_STUB_AUDIO-}"; exit 0 ;;
     esac
     prev=$a
 done
@@ -291,6 +291,7 @@ impl Sandbox {
             .env("QEMUMAC_QEMU_INSTALL_DIR", self.path("no-qemu"))
             .env("QEMUMAC_SYSFS_BLOCK", self.path("sys"))
             .env("QEMUMAC_MOUNTS", self.path("table"))
+            .env("QEMUMAC_SOUND_CARDS", self.path("cards"))
             .env("QEMUMAC_MOUNT_POINT", self.path("mnt"))
             .current_dir(&self.root)
             .stdin(Stdio::null());
