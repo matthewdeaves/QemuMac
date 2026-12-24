@@ -429,14 +429,14 @@ impl Vm<'_> {
                 "DEFAULT_INSTALLER=\"{key}\" in {conf} is not in the software database. Fix or remove that line, or pass --iso."
             );
         };
-        item.require_download_fields()?;
+        let item = item.checked()?;
         let path = item.destination();
         if !Path::new(&path).is_file() {
             ui::info(&format!("'{}' will be downloaded to {path}.", item.name));
             let refused = "Nothing downloaded. Use --iso to supply your own installer.";
             fetch::confirm_cd("Download it now?", self.yes, refused)?;
         }
-        fetch::item_to(&item, Path::new(&path))?;
+        fetch::item_to(item, Path::new(&path))?;
         media.cd = Some(path);
         media.boot_cd = true;
         ui::info("Configured to boot from installer media");
@@ -456,8 +456,7 @@ impl Vm<'_> {
                 qemu::M68K_ROM
             );
         };
-        item.require_download_fields()?;
-        fetch::item_to(&item, path)
+        fetch::item_to(item.checked()?, path)
     }
 
     /// The CD and ROM this start needs, downloading what is missing.

@@ -4,7 +4,7 @@ QemuMac needs QEMU 8.2 or later with the `m68k` and `ppc` targets, and checks th
 it starts a VM. Homebrew's package is usually current. Ubuntu's is older but works. Tested
 on Ubuntu 24.04, 26.04 and macOS.
 
-`qemumac install` offers three routes. Without menus:
+`./qemumac install` offers three routes. Without menus:
 
 ```bash
 ./qemumac install --method packages
@@ -20,7 +20,7 @@ interrupted leaves nothing behind: run the command again. A local build goes to
 on `PATH`. The commit built is printed and written to `qemu-install/BUILD_INFO`.
 
 To build by hand on macOS, keep Apple's tools first: `PATH=/usr/bin:$PATH make`. Another
-Mac toolchain's `Rez` on `PATH` breaks the signing step. `qemumac install` handles this.
+Mac toolchain's `Rez` on `PATH` breaks the signing step. `./qemumac install` handles this.
 
 ## Limits of the packaged and release builds
 

@@ -1,6 +1,6 @@
 //! The downloader: operating systems, games, utilities and the ROM.
 
-use crate::db::{Database, Item, Kind};
+use crate::db::{Checked, Database, Item, Kind};
 use crate::fail::Result;
 use crate::files::Temp;
 use crate::host::Host;
@@ -17,7 +17,7 @@ pub struct Options {
 }
 
 fn fetch_item(host: &Host, o: &Options, item: &Item) -> Result<()> {
-    item.require_download_fields()?;
+    let item = item.checked()?;
     ui::info(&format!("Preparing to download '{}'", item.name));
     if !item.serial.is_empty() {
         ui::info(&format!("Serial number: {}", item.serial));
@@ -38,7 +38,7 @@ fn fetch_item(host: &Host, o: &Options, item: &Item) -> Result<()> {
     Ok(())
 }
 
-fn to_shared_disk(host: &Host, o: &Options, item: &Item) -> Result<()> {
+fn to_shared_disk(host: &Host, o: &Options, item: Checked) -> Result<()> {
     let shared = Shared::new(host, o.disk.as_deref());
     // Before the download: a disk that cannot take the file is known now.
     let size = fetch::size_of(&item.url);
@@ -49,7 +49,7 @@ fn to_shared_disk(host: &Host, o: &Options, item: &Item) -> Result<()> {
     shared.put(&temp.path, &item.filename, o.replace, o.yes)
 }
 
-fn to_folder(o: &Options, item: &Item) -> Result<()> {
+fn to_folder(o: &Options, item: Checked) -> Result<()> {
     let dest = item.destination();
     let dest = Path::new(&dest);
     if item.kind == Kind::Cd && !dest.is_file() {

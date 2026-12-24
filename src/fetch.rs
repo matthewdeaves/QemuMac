@@ -1,7 +1,7 @@
 //! Downloading with the system's curl, checking, unpacking, and putting the
 //! result in place. The destination only ever appears complete.
 
-use crate::db::Item;
+use crate::db::{Checked, Item};
 use crate::fail::{Context, Fail, Result};
 use crate::files::{self, Temp};
 use crate::proc;
@@ -116,11 +116,11 @@ fn check_existing(item: &Item, path: &Path) -> Result<()> {
 }
 
 /// Download an item to its place, unpacking a zip.
-pub fn item_to(item: &Item, dest: &Path) -> Result<()> {
+pub fn item_to(item: Checked, dest: &Path) -> Result<()> {
     let dir = files::parent(dest);
     files::ensure_directory(dir)?;
     if dest.is_file() {
-        return check_existing(item, dest);
+        return check_existing(&item, dest);
     }
     if files::occupied(dest) {
         return Err(Fail::new(format!(

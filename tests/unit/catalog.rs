@@ -32,7 +32,7 @@ fn every_shipped_vm_loads_and_names_an_installer_that_exists() {
         if !key.is_empty() {
             let item = db.find(&key, Kind::Cd);
             assert!(item.is_some(), "{name}: {key}");
-            item.unwrap().require_download_fields().unwrap();
+            item.unwrap().checked().unwrap();
         }
     }
 }

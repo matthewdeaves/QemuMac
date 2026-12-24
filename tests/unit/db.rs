@@ -10,8 +10,7 @@ fn every_shipped_item_can_be_downloaded_and_has_a_safe_place() {
     assert!(items.len() > 10);
     let mut places = std::collections::BTreeSet::new();
     for item in items {
-        item.require_download_fields()
-            .unwrap_or_else(|e| panic!("{e}"));
+        item.checked().unwrap_or_else(|e| panic!("{e}"));
         assert!(
             !item.name.is_empty() && !item.category.is_empty(),
             "{}",
@@ -120,6 +119,6 @@ fn entries_that_could_write_elsewhere_are_refused() {
             .unwrap()
             .find_any("x")
             .unwrap();
-        assert!(item.require_download_fields().is_err(), "{field}={value}");
+        assert!(item.checked().is_err(), "{field}={value}");
     }
 }

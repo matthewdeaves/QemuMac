@@ -134,10 +134,10 @@ The last column is the size the hard disk can grow to. It starts small.
 
 ## What gets installed
 
-`qemumac install` adds QEMU 8.2 or later, `curl`, on Ubuntu `lsof` (to tell whether a disk is
+`./qemumac install` adds QEMU 8.2 or later, `curl`, on Ubuntu `lsof` (to tell whether a disk is
 in use) and on macOS `hfsutils` (to reach the shared disk; Ubuntu mounts it with its kernel).
 It offers your package manager, a source build of a fixed QEMU release, and on macOS a build
-with the Radeon card. See [QEMU builds](docs/QEMU-BUILDS.md). `qemumac doctor` says what is
+with the Radeon card. See [QEMU builds](docs/QEMU-BUILDS.md). `./qemumac doctor` says what is
 there and what is missing, and changes nothing.
 
 ## The shared disk
@@ -176,7 +176,7 @@ it; for the Quadra it is on the Apple Legacy Software Recovery CD (Mac OS 7.6.1)
 
 HFS cannot be written by two systems at once: the guest keeps a copy of the disk's
 index in memory, so a write from the host underneath it corrupts the disk.
-`qemumac shared` refuses a disk that a VM has open, and `qemumac run` starts without the
+`./qemumac shared` refuses a disk that a VM has open, and `./qemumac run` starts without the
 shared disk if a VM or the host has it. If it cannot tell, it leaves the disk alone.
 It also refuses to start a VM that is already running.
 
@@ -210,7 +210,7 @@ defaults to `none`.
 
 To start a VM without menus: `./qemumac run my_mac` (a name or a config file). Add `--yes`
 to download without being asked. `--yes` answers prompts and never replaces a file;
-`--replace` does that. `qemumac <command> --help` lists every option.
+`--replace` does that. `./qemumac <command> --help` lists every option.
 
 A VM's settings are in that file. They are listed in the
 [config reference](docs/CONFIG.md), with display modes and sound.

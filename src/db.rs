@@ -41,8 +41,9 @@ impl Item {
         }
     }
 
-    /// It must say where it comes from and what the file is called.
-    pub fn require_download_fields(&self) -> Result<()> {
+    /// It must say where it comes from and what the file is called. Only an
+    /// item that does can be downloaded.
+    pub fn checked(&self) -> Result<Checked<'_>> {
         let key = &self.key;
         if self.url.is_empty() {
             crate::fail!("Database entry '{key}' has no download URL (\"url\").");
@@ -52,7 +53,19 @@ impl Item {
                 crate::fail!("Database entry '{key}' needs a \"filename\" (and any \"nice_filename\") that is a plain file name.");
             }
         }
-        Ok(())
+        Ok(Checked(self))
+    }
+}
+
+/// An entry with an address and plain file names.
+#[derive(Debug, Clone, Copy)]
+pub struct Checked<'a>(&'a Item);
+
+impl std::ops::Deref for Checked<'_> {
+    type Target = Item;
+
+    fn deref(&self) -> &Item {
+        self.0
     }
 }
 
