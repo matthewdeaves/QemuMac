@@ -712,6 +712,18 @@ test_nothing_left_after_failure() {
     rm -rf "$broken"
 }
 
+test_first_boot_help() {
+    suite "first-boot instructions" || return 0
+
+    local conf out
+    conf=$(make_vm first 'ARCH="ppc"' 'HD_IMAGE="vms/_test_first/hdd.qcow2"')
+    out=$(run_mac_stderr --config "$conf" --iso iso/software-database.json --boot-from-cd)
+    assert_contains "$(tail -n 8 <<<"$out")" "Initialise the hard disk" \
+        "they are printed just before QEMU starts"
+    out=$(run_mac_stderr --config "$conf")
+    assert_not_contains "$out" "new hard disk is empty" "and only on the first boot"
+}
+
 test_minimal_config() {
     suite "a config with only ARCH and HD_IMAGE" || return 0
 
@@ -1836,6 +1848,7 @@ main() {
     test_host_mounted_shared_disk
     test_already_running
     test_nothing_left_after_failure
+    test_first_boot_help
     test_minimal_config
     test_create_config
     test_download_verification

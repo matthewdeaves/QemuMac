@@ -299,7 +299,7 @@ preflight_checks() {
     if [[ "$first_run" == true ]]; then
         info "Hard drive not found. Creating '${HD_IMAGE}' (${HD_SIZE})."
         create_image qcow2 "$HD_IMAGE" "$HD_SIZE"
-        first_boot_help
+        FIRST_BOOT=true
     fi
 }
 
@@ -869,6 +869,8 @@ start_qemu() {
     else
         build_ppc_args
     fi
+    # Last, so that nothing scrolls it away.
+    [[ "$FIRST_BOOT" != true ]] || first_boot_help
     info "Starting QEMU..."
     >&2 echo "---"
     exec "${QEMU_ARGS[@]}"
@@ -923,7 +925,7 @@ parse_args() {
 main() {
     local CONFIG_FILE="" BOOT_TARGET="hd" CD_ISO_FILE="" CREATE_VM_NAME=""
     local NEW_ARCH="" NEW_INSTALLER="" NEW_GPU="" NEW_DESCRIPTION=""
-    local qemu_bin_path="" qemu_img_path=""
+    local qemu_bin_path="" qemu_img_path="" FIRST_BOOT=false
 
     parse_args "$@"
 

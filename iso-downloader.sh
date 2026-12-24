@@ -80,7 +80,7 @@ release_shared_macos() {
 }
 
 delivered_message() {
-    success "Successfully delivered to shared drive:"
+    success "Successfully delivered to shared disk:"
     echo "  ${C_BLUE}${1}${C_RESET}"
 }
 
@@ -94,10 +94,10 @@ _handle_shared_delivery_linux() {
 
     # A disk the user has already mounted is used, and left mounted.
     if mountpoint -q "$SHARED_MOUNT_POINT" 2>/dev/null; then
-        info "The shared drive is already mounted at ${SHARED_MOUNT_POINT}"
+        info "The shared disk is already mounted at ${SHARED_MOUNT_POINT}"
     else
-        info "Mounting shared drive..."
-        "$(dirname "$0")/mount-shared.sh" || die "Failed to mount shared drive"
+        info "Mounting shared disk..."
+        "$(dirname "$0")/mount-shared.sh" || die "Failed to mount shared disk"
         mounted_here=true
         CLEANUP_HOOKS+=(release_shared_linux)
     fi
@@ -110,15 +110,15 @@ _handle_shared_delivery_linux() {
     if file_exists "$dest_path"; then
         info "File already exists, replacing..."
     else
-        info "Copying file to shared drive..."
+        info "Copying file to shared disk..."
     fi
 
     CLEANUP_PATHS+=("$partial")
-    cp "$temp_file" "$partial" || die "Could not copy the file to the shared drive (is it full?)"
-    mv -f "$partial" "$dest_path" || die "Could not copy the file to the shared drive"
+    cp "$temp_file" "$partial" || die "Could not copy the file to the shared disk (is it full?)"
+    mv -f "$partial" "$dest_path" || die "Could not copy the file to the shared disk"
 
     if [[ "$mounted_here" == true ]]; then
-        info "Unmounting shared drive..."
+        info "Unmounting shared disk..."
         CLEANUP_HOOKS=()
         "$(dirname "$0")/mount-shared.sh" -u \
             || die "The file was copied, but the shared disk is still mounted: run ./mount-shared.sh -u"
@@ -147,7 +147,7 @@ _handle_shared_delivery_macos() {
         || die "Failed to mount the shared disk. Is it formatted? Is hfsutils installed (brew install hfsutils)?"
     CLEANUP_HOOKS+=(release_shared_macos)
 
-    info "Copying file to shared drive..."
+    info "Copying file to shared disk..."
     # hcopy uses : prefix for destination on HFS volume
     hcopy "$temp_file" ":${filename}" || die "Failed to copy file to shared disk"
 
