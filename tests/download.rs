@@ -315,3 +315,26 @@ fn shared_disk_options_do_not_go_with_other_downloads() {
         assert!(isos(&s).is_empty(), "{:?}", isos(&s));
     }
 }
+
+/// Without --fail curl saves the server's error page and calls it a success.
+#[test]
+fn an_error_page_is_never_kept_as_the_download() {
+    let s = Sandbox::new();
+    item(&s, "src", "t.iso", "");
+    // A server that answers 404: curl's exit status 22 with --fail.
+    s.stub(
+        "curl",
+        r#"#!/bin/sh
+fail=
+out=
+while [ $# -gt 0 ]; do
+    case $1 in --fail) fail=1 ;; -o) out=$2; shift ;; esac
+    shift
+done
+[ -n "$fail" ] && exit 22
+echo "<html>Not Found</html>" > "$out"
+"#,
+    );
+    s.run(&["download", "t", "-y"]).failed("Download failed");
+    assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+}

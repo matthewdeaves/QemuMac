@@ -100,3 +100,7 @@ impl Host {
             .context(|| format!("Cannot open the QemuMac folder {}", self.home.display()))
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/host.rs"]
+mod tests;
