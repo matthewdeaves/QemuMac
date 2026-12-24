@@ -2,7 +2,8 @@
 
 ## Offline checks
 Run `./tests/run-tests.sh [filter]`. Tests stub QEMU on PATH and check behaviour, not source text. Every discovered bug needs a regression test.
-The suite needs `jq`, `zip`, `unzip`, `curl`, `git` and `lsof` or `fuser`. It runs in a throwaway copy of the repo and stops only processes it started; keep new tests to that. A `curl` stub refuses every address but `file://` and loopback, and the run fails if anything asked for another.
+The suite needs `jq`, `zip`, `unzip`, `curl`, `git` and `lsof` or `fuser`. It runs in a throwaway copy of the repo and stops only processes it started; keep new tests to that.
+The macOS shared disk tests also need `hfsutils` (Ubuntu and Homebrew have it, Debian 13 does not). They run the real tools on a real HFS image, with only `uname` and `hdiutil` stubbed. Without it they print SKIPPED; with `QEMUMAC_REQUIRE_HFSUTILS=1`, as in CI, that is a failure. A stub of an outside tool must copy behaviour seen in a run of that tool, not a guess. A `curl` stub refuses every address but `file://` and loopback, and the run fails if anything asked for another.
 Set `QEMUMAC_QEMU_INSTALL_DIR` to an empty directory in tests: a test once launched real VMs. Platform conventions: `docs/SHELL.md`.
 
 ## CI

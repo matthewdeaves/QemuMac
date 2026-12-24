@@ -355,14 +355,32 @@ shared_disk_path() {
     echo "${SHARED_DISK:-$DEFAULT_SHARED_DISK}"
 }
 
+# A word as it has to be typed, for the commands the scripts print.
+shell_word() {
+    case "$1" in
+        ""|*[!A-Za-z0-9_./-]*) printf "'%s'" "$(printf '%s' "$1" | LC_ALL=C sed "s/'/'\\\\''/g")" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# mount-shared.sh, for the shared disk in use now.
+mount_command() {
+    local disk
+    disk=$(shared_disk_path)
+    [[ "$disk" == "$DEFAULT_SHARED_DISK" ]] || printf 'SHARED_DISK=%s ' "$(shell_word "$disk")"
+    printf './mount-shared.sh'
+}
+
 # Is a disk image in use: open in a process (usually a VM), or attached or
 # mounted on the host?
 #   0 - in use
 #   1 - free
 #   2 - cannot tell
-# 2 must never be treated as free.
+# 2 must never be treated as free; DISK_UNKNOWN_WHY then says what to do.
+DISK_UNKNOWN_WHY=""
 disk_in_use() {
     local disk="$1" open host
+    DISK_UNKNOWN_WHY="Install lsof, then retry."
 
     file_exists "$disk" || return 1
 
@@ -418,14 +436,41 @@ disk_loop_attached() {
     return 1
 }
 
+# hfsutils (hmount) keeps no file open. It lists the volumes it has open in
+# ~/.hcwd: the number of the current one, then a line for each, with
+# "name<tab>date<tab>path<tab>partition<tab>folder".
+# Returns 0 when the image is listed (HFS_PATH is the path as listed, and
+# HFS_IS_CURRENT says whether hfsutils commands act on it now), 1 when it is
+# not, and 2 when the file is not in that form.
+HFS_PATH=""
+HFS_IS_CURRENT=false
+hfs_listed() {
+    local list="${HOME}/.hcwd" tab=$'\t' line volume current="" i=0 status=1
+    HFS_PATH="" HFS_IS_CURRENT=false
+    [[ -e "$list" ]] || return 1
+    [[ -f "$list" && -r "$list" ]] || return 2
+    volume="^[^${tab}]*${tab}-?[0-9]+${tab}([^${tab}]+)${tab}[0-9]+${tab}[^${tab}]*\$"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ -z "$current" ]]; then
+            [[ "$line" =~ ^-?[0-9]+$ ]] || return 2
+            current=$line
+            continue
+        fi
+        [[ "$line" =~ $volume ]] || return 2
+        if [[ "${BASH_REMATCH[1]}" -ef "$1" ]]; then
+            HFS_PATH=${BASH_REMATCH[1]}
+            [[ "$i" != "$current" ]] || HFS_IS_CURRENT=true
+            status=0
+        fi
+        i=$((i + 1))
+    done < "$list"
+    return $status
+}
+
 disk_attached_macos() {
-    local info line
-    # hfsutils (hmount) keeps no file open; it lists its volumes in ~/.hcwd.
-    if [[ -f "${HOME}/.hcwd" ]]; then
-        while IFS= read -r line; do
-            [[ "$line" -ef "$1" ]] && return 0
-        done < "${HOME}/.hcwd"
-    fi
+    local info line listed=0
+    hfs_listed "$1" || listed=$?
+    [[ $listed -ne 0 ]] || return 0
     command_exists hdiutil || return 2
     info=$(hdiutil info 2>/dev/null) || return 2
     while IFS= read -r line; do
@@ -433,6 +478,10 @@ disk_attached_macos() {
             image-path*) [[ "${line#*: }" -ef "$1" ]] && return 0 ;;
         esac
     done <<< "$info"
+    if [[ $listed -eq 2 ]]; then
+        DISK_UNKNOWN_WHY="${HOME}/.hcwd is not as hfsutils writes it. Move it away with: mv ~/.hcwd ~/.hcwd.old"
+        return 2
+    fi
     return 1
 }
 
@@ -442,7 +491,7 @@ shared_disk_is_writable() {
     disk_in_use "$1"
     case $? in
         1) return 0 ;;
-        2) error "Cannot tell whether ${1} is in use. Install lsof, then retry." ;;
+        2) error "Cannot tell whether ${1} is in use. ${DISK_UNKNOWN_WHY}" ;;
     esac
     return 1
 }

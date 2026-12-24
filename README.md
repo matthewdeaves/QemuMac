@@ -123,7 +123,7 @@ Standard (Drive Setup, or Disk Utility on Mac OS X). Then, with the VM shut down
 ```
 
 Both work the same on macOS and Ubuntu (where they ask for `sudo`), release the disk when
-done, and do not replace a different file of the same name unless you pass `--yes` with
+done, and do not replace a different file of the same name unless you pass `--replace` with
 `--put`. `--get` never replaces. Names are at most 31 characters.
 
 To work on several files, mount it: `./mount-shared.sh` mounts it at `/tmp/qemu-shared`

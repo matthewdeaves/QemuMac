@@ -316,11 +316,11 @@ setup_shared_disk() {
     disk_in_use "$SHARED_DISK"
     case $? in
         0)
-            SHARED_DISK_WARNING="The shared disk ${SHARED_DISK} is NOT attached: another VM or the host is using it. Close that (or run ./mount-shared.sh -u) and restart this VM."
+            SHARED_DISK_WARNING="The shared disk ${SHARED_DISK} is NOT attached: another VM or the host is using it. Close that (or run $(mount_command) -u) and restart this VM."
             return 0
             ;;
         2)
-            SHARED_DISK_WARNING="The shared disk ${SHARED_DISK} is NOT attached: cannot tell whether it is in use. Install lsof."
+            SHARED_DISK_WARNING="The shared disk ${SHARED_DISK} is NOT attached: cannot tell whether it is in use. ${DISK_UNKNOWN_WHY}"
             return 0
             ;;
     esac
@@ -737,7 +737,7 @@ refuse_if_running() {
     disk_in_use "$HD_IMAGE"
     case $? in
         0) die "This VM is already running (something has ${HD_IMAGE} open). Shut it down first." ;;
-        2) die "Cannot tell whether this VM is already running. Install lsof, then retry." ;;
+        2) die "Cannot tell whether this VM is already running. ${DISK_UNKNOWN_WHY}" ;;
     esac
 }
 

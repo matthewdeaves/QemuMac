@@ -597,6 +597,7 @@ exit 1
 STUB
     cat > "$STUB_DIR/sudo" <<'STUB'
 #!/bin/sh
+[ "$1" = "-v" ] && exit 0
 exec "$@"
 STUB
     cat > "$STUB_DIR/mount" <<STUB
@@ -685,10 +686,18 @@ test_host_mounted_shared_disk() {
     out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c \
         "source lib/common.sh; disk_in_use '$disk'; echo \$?")
     assert_eq "$out" "1" "an image nothing has attached is free on macOS"
-    printf '%s\n' "$disk" > "$sandbox/.hcwd"
-    out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c \
-        "source lib/common.sh; disk_in_use '$disk'; echo \$?")
+    # ~/.hcwd as hfsutils 3.2.6 writes it: the current volume's number, then
+    # name, date, path, partition and folder, separated by tabs.
+    local held="source lib/common.sh; disk_in_use '$disk'; echo \$?"
+    printf '0\nShared\t1798093893\t%s\t0\t:\n' "$disk" > "$sandbox/.hcwd"
+    out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c "$held")
     assert_eq "$out" "0" "an hmount-ed image is in use"
+    printf -- '-1\nOther\t1798093893\t%s\t0\t:\n' "$sandbox/other.img" > "$sandbox/.hcwd"
+    out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c "$held")
+    assert_eq "$out" "1" "another hfsutils volume does not make it busy"
+    printf '%s\n' "$disk" > "$sandbox/.hcwd"
+    out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c "$held")
+    assert_eq "$out" "2" "a list in an unknown form is unknown, not free"
 
     # An lsof that fails says nothing about the disk.
     printf '#!/bin/sh\necho "lsof: cannot read the process table" >&2\nexit 1\n' > "$sandbox/lsof"
@@ -911,7 +920,7 @@ test_unformatted_shared_disk() {
     local box out
     box=$(mktemp -d)
     dd if=/dev/zero of="$box/shared.img" bs=1024 count=8 2>/dev/null
-    printf '#!/bin/sh\necho "mount: wrong fs type" >&2\nexit 32\n' > "$box/sudo"
+    printf '#!/bin/sh\n[ "$1" = "-v" ] && exit 0\necho "mount: wrong fs type" >&2\nexit 32\n' > "$box/sudo"
     chmod +x "$box/sudo"
     out=$(PATH="$box:$PATH" OSTYPE=linux-gnu SHARED_DISK="$box/shared.img" \
         QEMUMAC_MOUNT_POINT="$box/mnt" ./mount-shared.sh 2>&1)
@@ -2019,23 +2028,218 @@ test_unknown_disk_state() {
     assert_contains "$out" "Cannot tell whether this VM is already running" "nor is the VM started"
     assert_not_contains "$out" "Starting QEMU" "QEMU is not run"
 
-    # macOS: put and get go through hfsutils, which must not touch a busy disk.
-    local tool
-    for tool in hmount hcopy hls humount; do stub "$box/$tool" "echo $tool >> '$box/calls'"; done
-    stub "$box/hcopy" "echo \"hcopy \$1\" >> '$box/calls'"
-    stub "$box/hdiutil" "echo 'image-path      : $disk'"
-    stub "$box/lsof" 'exit 1'
-    printf 'data' > "$box/file"
-    out=$(PATH="$box:$PATH" OSTYPE=darwin HOME="$box" SHARED_DISK="$disk" \
-        ./mount-shared.sh --put "$box/file" 2>&1)
-    assert_contains "$out" "not free" "on macOS a busy disk is refused"
-    assert_file_missing "$box/calls" "and hfsutils never touches it"
-    stub "$box/hdiutil" 'exit 0'
-    stub "$box/hls" 'exit 1'
-    out=$(PATH="$box:$PATH" OSTYPE=darwin HOME="$box" SHARED_DISK="$disk" \
-        ./mount-shared.sh --put "$box/file" 2>&1)
-    assert_eq "$(tr '\n' ' ' < "$box/calls" 2>/dev/null)" "hmount hcopy -r humount " \
-        "a free one is mounted, written and released"
+    rm -rf "$box"
+}
+
+# The macOS side against the real hfsutils and a real HFS image. Only uname and
+# hdiutil are stubbed (hdiutil has nothing attached unless a test says so).
+# Debian 13 has no hfsutils; Ubuntu and Homebrew do, and CI installs it.
+hfsutils_tests_can_run() {
+    command -v hformat >/dev/null 2>&1 && return 0
+    if [[ -n "${QEMUMAC_REQUIRE_HFSUTILS:-}" ]]; then
+        TESTS_RUN=$((TESTS_RUN + 1))
+        fail "hfsutils is installed" "QEMUMAC_REQUIRE_HFSUTILS is set and there is no hformat"
+    else
+        printf '  %s-%s SKIPPED: hfsutils is not installed, so the macOS shared disk is not tested\n' "$Y" "$N"
+    fi
+    return 1
+}
+
+# mac <command...>: run as on a Mac, with a HOME of its own.
+mac() {
+    env PATH="$box/bin:$PATH" HOME="$box/home" OSTYPE=darwin SHARED_DISK="$disk" "$@" </dev/null 2>&1
+}
+
+# new_hfs_image <file> <label>: formatted, and not left open.
+new_hfs_image() {
+    dd if=/dev/zero of="$1" bs=1024 count=4096 2>/dev/null
+    HOME="$box/home" hformat -l "$2" "$1" >/dev/null && HOME="$box/home" humount >/dev/null
+}
+
+# on_disk <hfs command...>: look at or change the test disk directly.
+on_disk() {
+    HOME="$box/home" hmount "$disk" >/dev/null || return 1
+    HOME="$box/home" "$@" 2>&1
+    HOME="$box/home" humount "$disk" >/dev/null
+}
+
+real_hfs_box() {
+    box=$(tool_dir)
+    disk="$box/shared disk.img"
+    mkdir -p "$box/bin" "$box/home" "$box/work" "$box/got"
+    stub "$box/bin/uname" '[ "$1" = "-s" ] && echo Darwin'
+    stub "$box/bin/hdiutil" 'exit 0'
+    new_hfs_image "$disk" Shared
+}
+
+# put <name> <content> [option]
+put() {
+    printf '%s' "$2" > "$box/work/$1"
+    mac "$REPO_ROOT/mount-shared.sh" --put "$box/work/$1" ${3:+"$3"}
+}
+
+# get <name>: into an empty folder; prints what mount-shared.sh says.
+get() {
+    rm -rf "$box/got"
+    mkdir "$box/got"
+    (cd "$box/got" && mac "$REPO_ROOT/mount-shared.sh" --get "$1")
+}
+
+listed() { cat "$box/home/.hcwd" 2>/dev/null; }
+
+test_hfs_put_and_get() {
+    suite "macOS shared disk, real hfsutils: --put and --get" || return 0
+    hfsutils_tests_can_run || return 0
+
+    local box disk out name
+    real_hfs_box
+
+    out=$(put "New.bin" first)
+    assert_contains "$out" "Copied to the shared disk" "a new file is copied"
+    out=$(get "New.bin")
+    assert_eq "$(cat "$box/got/New.bin" 2>/dev/null)" "first" "and comes back as it was"
+    assert_not_contains "$(listed)" "$disk" "the disk is released"
+    out=$(put "New.bin" first)
+    assert_contains "$out" "already on the shared disk" "the same file again succeeds"
+    out=$(put "New.bin" second)
+    assert_contains "$out" "Pass --replace" "a different file is not replaced"
+    put "New.bin" second --replace >/dev/null
+    out=$(get "New.bin")
+    assert_eq "$(cat "$box/got/New.bin" 2>/dev/null)" "second" "--replace replaces it"
+    assert_eq "$(on_disk hls -1a)" "New.bin" "and leaves nothing else on the disk"
+
+    # hfsutils reads some characters as patterns: each name means only itself.
+    put "Game1" one >/dev/null
+    out=$(get "Game?")
+    assert_contains "$out" "Not on the shared disk" "--get Game? does not fetch Game1"
+    assert_eq "$(ls -A "$box/got")" "" "and writes nothing"
+    for name in 'Game?' 'st*r' 'br[1]' 'cur{a}' 'back\slash' '-dash' '$var (x)' "q\"uo'te" 'café'; do
+        put "$name" "of $name" >/dev/null
+        out=$(get "$name")
+        assert_eq "$(cat "$box/got/$name" 2>/dev/null)" "of $name" "round trip: $name"
+    done
+    out=$(get "Game1")
+    assert_eq "$(cat "$box/got/Game1" 2>/dev/null)" "one" "Game1 was not overwritten by Game?"
+
+    on_disk hmkdir ":Folder" >/dev/null
+    out=$(put "Folder" text)
+    assert_contains "$out" "is a folder" "--put onto a folder is refused"
+    assert_eq "$(on_disk hls -1a :Folder)" "" "and nothing goes into it"
+    out=$(get "Folder")
+    assert_contains "$out" "is a folder" "--get of a folder says so"
+
+    # Too big for the 4 MB disk: the old file must survive, and no part stay.
+    put "Game1" one >/dev/null
+    dd if=/dev/zero of="$box/work/Game1" bs=1024 count=6000 2>/dev/null
+    out=$(mac "$REPO_ROOT/mount-shared.sh" --put "$box/work/Game1" --replace)
+    assert_contains "$out" "is it full" "a copy that does not fit fails"
+    out=$(get "Game1")
+    assert_eq "$(cat "$box/got/Game1" 2>/dev/null)" "one" "and keeps the file that was there"
+    assert_not_contains "$(on_disk hls -1a)" "partial" "and leaves no part behind"
+    rm -rf "$box"
+}
+
+test_hfs_never_releases_yours() {
+    suite "macOS shared disk, real hfsutils: what you opened stays" || return 0
+    hfsutils_tests_can_run || return 0
+
+    local box disk out other
+    real_hfs_box
+    other="$box/other.img"
+    new_hfs_image "$other" Other
+
+    HOME="$box/home" hmount "$other" >/dev/null
+    out=$(put "a" text)
+    assert_contains "$out" "a volume of yours open" "--put is refused while you have a volume open"
+    assert_contains "$(HOME="$box/home" hpwd)" "Other:" "and yours is still the current one"
+    mac "$REPO_ROOT/mount-shared.sh" -u >/dev/null
+    assert_contains "$(listed)" "$other" "-u does not release another volume"
+
+    # The command it prints, exactly.
+    out=$(grep -o 'retry: .*$' <<<"$(put "a" text)")
+    assert_eq "$out" "retry: humount" "it says how to release yours"
+    mac bash -c "${out#retry: }" >/dev/null
+    out=$(put "a" text)
+    assert_contains "$out" "Copied to" "after that the copy works"
+
+    out=$(mac "$REPO_ROOT/mount-shared.sh")
+    assert_contains "$out" "mounted via hfsutils" "mount-shared.sh opens the shared disk"
+    out=$(mac "$REPO_ROOT/mount-shared.sh" --list)
+    assert_contains "$out" " a" "--list lists it"
+    out=$(put "b" text)
+    assert_contains "$out" "not free" "--put leaves a disk you opened alone"
+    assert_contains "$(listed)" "$disk" "which stays open"
+
+    HOME="$box/home" hmount "$other" >/dev/null      # ours is no longer current
+    out=$(mac "$REPO_ROOT/mount-shared.sh" --list)
+    assert_contains "$out" "not open" "--list does not list another volume as the shared disk"
+    out=$(put "b" text)
+    assert_contains "$out" "not free" "an open disk that is not current still counts"
+    out=$(grep -o 'or run .*, and retry' <<<"$out")
+    out=${out#or run }
+    (cd "$REPO_ROOT" && mac bash -c "${out%, and retry}") >/dev/null
+    assert_not_contains "$(listed)" "$disk" "the printed command releases the shared disk"
+    assert_contains "$(HOME="$box/home" hpwd)" "Other:" "and only that"
+    rm -rf "$box"
+}
+
+test_hfs_disks_left_alone() {
+    suite "macOS shared disk, real hfsutils: busy, unknown, unusable" || return 0
+    hfsutils_tests_can_run || return 0
+
+    local box disk out before fix
+    real_hfs_box
+    before=$(cksum < "$disk")
+
+    stub "$box/bin/hdiutil" "echo 'image-path      : $disk'"
+    out=$(put "a" text)
+    assert_contains "$out" "not free" "an attached image is refused"
+    assert_eq "$(cksum < "$disk")" "$before" "and not touched"
+    stub "$box/bin/hdiutil" 'exit 0'
+
+    printf 'something else\n' > "$box/home/.hcwd"
+    out=$(put "a" text)
+    assert_contains "$out" "Cannot tell whether" "an unknown list of volumes means not free"
+    assert_eq "$(cksum < "$disk")" "$before" "and the disk is not touched"
+    fix=$(grep -o 'mv ~/.*$' <<<"$out" | head -n1)
+    mac bash -c "$fix" >/dev/null
+    out=$(put "a" text)
+    assert_contains "$out" "Copied to" "the printed command clears it"
+
+    chmod 444 "$disk"
+    if [[ ! -w "$disk" ]]; then
+        out=$(put "b" text)
+        assert_contains "$out" "can only be read" "a write-protected disk is said to be one"
+        assert_not_contains "$(listed)" "$disk" "and released"
+    fi
+    chmod 644 "$disk"
+
+    dd if=/dev/zero of="$disk" bs=1024 count=4096 2>/dev/null
+    out=$(put "b" text)
+    assert_contains "$out" "not formatted yet" "a blank disk is explained"
+    rm -rf "$box"
+}
+
+test_hfs_downloader() {
+    suite "macOS shared disk, real hfsutils: downloading onto it" || return 0
+    hfsutils_tests_can_run || return 0
+
+    local box disk out
+    real_hfs_box
+    printf 'data' > "$box/source.bin"
+    cat > iso/custom-software.json <<JSON
+{"cds":{},"roms":{"_test_shared":{"name":"Test","filename":"Test.bin","delivery":"shared",
+"url":"file://$box/source.bin","md5":"8d777f385d3dfec8815d20f7496026dc"}}}
+JSON
+    put "Test.bin" mine >/dev/null
+    out=$(mac "$REPO_ROOT/iso-downloader.sh" --get _test_shared --yes)
+    assert_contains "$out" "Pass --replace" "--yes does not replace a file on the shared disk"
+    get "Test.bin" >/dev/null
+    assert_eq "$(cat "$box/got/Test.bin" 2>/dev/null)" "mine" "which is unchanged"
+    mac "$REPO_ROOT/iso-downloader.sh" --get _test_shared --replace >/dev/null
+    get "Test.bin" >/dev/null
+    assert_eq "$(cat "$box/got/Test.bin" 2>/dev/null)" "data" "--replace replaces it"
+    rm -f iso/custom-software.json
     rm -rf "$box"
 }
 
@@ -2049,7 +2253,7 @@ test_put_and_get() {
     mnt="$box/mnt"
     mkdir -p "$box/bin" "$box/work" "$box/sys"
     printf 'BD' > "$box/shared.img"
-    stub "$box/bin/uname" '[ "$1" = "-s" ] && echo Linux'
+    stub "$box/bin/uname" 'if [ "$1" = "-s" ]; then echo Linux; else exec /usr/bin/uname "$@"; fi'
     stub "$box/bin/mountpoint" "[ -e '$box/mounted' ]"
     stub "$box/bin/sudo" "case \"\$1\" in mount) : > '$box/mounted' ;; umount) rm -f '$box/mounted' ;; esac"
     local env="env PATH=$box/bin:$PATH OSTYPE=linux-gnu SHARED_DISK=$box/shared.img"
@@ -2069,6 +2273,48 @@ test_put_and_get() {
     out=$(cd "$box/work" && $env "$REPO_ROOT/mount-shared.sh" --put "My App.bin" --yes 2>&1)
     assert_eq "$(cat "$mnt/My App.bin")" "second" "--yes replaces it"
 
+    mkdir "$mnt/Folder"
+    printf 'text' > "$box/work/Folder"
+    out=$(cd "$box/work" && $env "$REPO_ROOT/mount-shared.sh" --put Folder --replace 2>&1)
+    assert_contains "$out" "is a folder" "--put onto a folder is refused"
+    assert_eq "$(ls -A "$mnt/Folder")" "" "and nothing goes into it"
+
+    # A volume that was not unmounted cleanly is mounted read-only by Linux.
+    printf '/dev/loop0 %s hfsplus ro,relatime 0 0\n' "$(cd "$mnt" && pwd -P)" > "$box/table"
+    out=$($env QEMUMAC_MOUNTS="$box/table" ./mount-shared.sh 2>&1)
+    assert_contains "$out" "READ-ONLY" "a read-only mount is said to be one"
+    assert_not_contains "$out" "read-write" "and not called read-write"
+    rm -f "$box/mounted"
+    out=$(cd "$box/work" && $env QEMUMAC_MOUNTS="$box/table" "$REPO_ROOT/mount-shared.sh" --put Folder 2>&1)
+    assert_contains "$out" "read-only, so nothing was copied" "--put says why it cannot write"
+    rm -f "$box/mounted"
+    printf '/dev/loop0 %s hfsplus rw,relatime 0 0\n' "$(cd "$mnt" && pwd -P)" > "$box/table"
+    out=$($env QEMUMAC_MOUNTS="$box/table" ./mount-shared.sh 2>&1)
+    assert_contains "$out" "(read-write)" "a writable mount is reported as such"
+    rm -f "$box/mounted"
+    out=$($env QEMUMAC_MOUNTS="$box/no-table" ./mount-shared.sh 2>&1)
+    assert_contains "$out" "could not check" "without the table nothing is claimed"
+    assert_not_contains "$out" "read-write" "least of all read-write"
+    rm -f "$box/mounted"
+
+    # A VM starts while sudo waits for the password.
+    stub "$box/bin/sudo" "case \"\$1\" in -v) mkdir -p '$box/sys/loop0/loop'; echo '$box/shared.img' > '$box/sys/loop0/loop/backing_file' ;; mount) : > '$box/mounted' ;; esac"
+    out=$($env ./mount-shared.sh 2>&1)
+    assert_contains "$out" "in use" "the disk is checked again after sudo's prompt"
+    assert_file_missing "$box/mounted" "and not mounted"
+    rm -rf "$box/sys/loop0"
+
+    # The kernel cannot mount it: the advice is a whole command.
+    stub "$box/bin/sudo" "case \"\$1\" in mount) echo \"mount: unknown filesystem type 'hfsplus'.\" >&2; exit 32 ;; apt) echo \"\$*\" > '$box/apt' ;; esac"
+    out=$($env ./mount-shared.sh 2>&1)
+    printf '%s\n' "$out" > "$box/said"
+    out=$(grep -o 'sudo apt install [a-z0-9.+_-]*' "$box/said")
+    $env bash -c "$out" 2>/dev/null
+    assert_eq "$(cat "$box/apt" 2>/dev/null)" "apt install linux-modules-extra-$(uname -r)" \
+        "a kernel without HFS gets the package that has it"
+    stub "$box/bin/sudo" "case \"\$1\" in mount) : > '$box/mounted' ;; umount) rm -f '$box/mounted' ;; esac"
+    rm -f "$box/mounted"
+
     mkdir "$box/got"
     out=$(cd "$box/got" && $env "$REPO_ROOT/mount-shared.sh" --get "My App.bin" 2>&1)
     assert_eq "$(cat "$box/got/My App.bin" 2>/dev/null)" "second" "--get copies it to the current folder"
@@ -2082,7 +2328,7 @@ test_put_and_get() {
     assert_contains "$out" "not a file name on the shared disk" "a path is not a name on the disk"
 
     # A mount that fails is explained even when the folder cannot be removed.
-    stub "$box/bin/sudo" 'echo "mount: wrong fs type" >&2; exit 32'
+    stub "$box/bin/sudo" '[ "$1" = "-v" ] && exit 0; echo "mount: wrong fs type" >&2; exit 32'
     : > "$mnt/left-over"
     out=$($env ./mount-shared.sh 2>&1)
     assert_contains "$out" "Failed to mount the shared disk" "the mount error is shown"
@@ -2284,6 +2530,10 @@ main() {
     test_run_from_another_folder
     test_unknown_disk_state
     test_put_and_get
+    test_hfs_put_and_get
+    test_hfs_never_releases_yours
+    test_hfs_disks_left_alone
+    test_hfs_downloader
     test_downloader_again
     test_menus
     test_missing_tools

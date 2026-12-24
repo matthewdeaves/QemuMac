@@ -130,6 +130,7 @@ Options:
   -l, --list       List every item: key, category, name
   -g, --get <key>  Download one item without the menus
   -y, --yes        Do not ask before downloading
+      --replace    Replace a different file of the same name on the shared disk
   -h, --help       Show this help message
 EOF
 }
@@ -173,6 +174,7 @@ main() {
                 [[ $# -ge 2 && -n "$2" ]] || die "$1 needs an item key (see --list)"
                 action="get"; key="$2"; shift 2 ;;
             -y|--yes) ASSUME_YES=true; shift ;;
+            --replace) REPLACE=true; shift ;;
             *) die "Unknown option: $1 (see --help)" ;;
         esac
     done
