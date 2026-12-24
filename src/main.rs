@@ -14,6 +14,10 @@ fn dispatch() -> Result<()> {
         return Ok(());
     }
     let host = host::Host::detect()?;
+    // Doctor changes nothing, so it does not make the folder.
+    if matches!(command, cli::Command::Doctor) && !host.home.is_dir() {
+        return doctor::doctor(&host, false);
+    }
     qemumac::files::ensure_directory(&host.home)?;
     host.enter()?;
     match command {
@@ -30,14 +34,22 @@ fn dispatch() -> Result<()> {
                 cli::Action::List => disk.list(),
                 cli::Action::Put(file) => {
                     let path = host.caller_dir.join(&file);
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    disk.put(&path, name.as_deref().unwrap_or(&file), o.replace, o.yes)
+                    let name = match path.file_name() {
+                        Some(n) => n.to_str().ok_or_else(|| {
+                            qemumac::fail::Fail::new(format!(
+                                "The file name of {} is not text. Rename it, then run this again.",
+                                path.display()
+                            ))
+                        })?,
+                        None => &file,
+                    };
+                    disk.put(&path, name, o.replace, o.yes)
                 }
                 cli::Action::Get(name) => disk.get(&name, &host.caller_dir),
             }
         }
         cli::Command::Install(o) => install::install(&host, o),
-        cli::Command::Doctor => doctor::doctor(&host),
+        cli::Command::Doctor => doctor::doctor(&host, true),
     }
 }
 

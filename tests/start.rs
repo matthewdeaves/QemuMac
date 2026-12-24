@@ -538,3 +538,57 @@ fn a_running_vm_is_called_running_not_a_port_clash() {
         .never("cannot be used");
     drop(running);
 }
+
+/// "Cannot tell" about the shared disk is never "free".
+#[test]
+fn a_shared_disk_of_unknown_use_is_not_attached() {
+    let s = Sandbox::new();
+    s.installed("p", &["ARCH=\"ppc\""]);
+    s.file("home/shared/shared-disk.img", "volume");
+    s.stub(
+        "lsof",
+        "#!/bin/sh\nfor a; do last=$a; done\ncase $last in *shared*) echo trouble >&2 ;; esac\nexit 1\n",
+    );
+    let ran = s
+        .run(&["run", "p"])
+        .ok()
+        .says("is NOT attached")
+        .says("cannot tell whether it is in use");
+    assert!(ran.started());
+    assert!(!ran.out.contains("id=shared0"), "{}", ran.out);
+}
+
+#[test]
+fn a_disk_name_that_reads_as_an_option_or_a_protocol_is_a_file() {
+    for (given, taken) in [("-x.qcow2", "./-x.qcow2"), ("nbd:x", "./nbd:x")] {
+        let s = Sandbox::new();
+        s.vm("p", &["ARCH=\"ppc\"", &format!("HD_IMAGE=\"{given}\"")]);
+        let ran = s.run(&["run", "p"]).ok();
+        assert!(ran.out.contains(&format!("file={taken},")), "{}", ran.out);
+        assert!(s.exists(&format!("home/{given}")));
+    }
+}
+
+/// Every value is checked before any disk is made.
+#[test]
+fn a_shared_disk_size_that_cannot_be_made_stops_before_any_disk() {
+    let s = Sandbox::new();
+    s.vm("p", &["ARCH=\"ppc\"", "SHARED_DISK_SIZE=\"9999999G\""]);
+    s.run(&["run", "p"])
+        .failed("vms/p/p.conf")
+        .says("SHARED_DISK_SIZE=\"9999999G\"")
+        .says("from 1M to 2048G");
+    assert!(!s.exists("home/vms/p/hdd.qcow2"));
+}
+
+#[test]
+fn a_running_vm_that_has_the_shared_disk_is_named() {
+    let s = Sandbox::new();
+    s.installed("tiger", &["ARCH=\"ppc\""]);
+    s.file("home/shared/shared-disk.img", "volume");
+    let _disk = common::hold_open(&s.path("home/vms/tiger/hdd.qcow2"));
+    let _shared = common::hold_open(&s.path("home/shared/shared-disk.img"));
+    s.run(&["shared", "mount"])
+        .failed("VM 'tiger' is running with it")
+        .says("shut down the Mac in it");
+}

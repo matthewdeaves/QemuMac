@@ -90,7 +90,7 @@ pub fn vms() -> Vec<(String, PathBuf)> {
 }
 
 /// The local source build's tool if there is one, else the one on PATH.
-fn local_or_path(host: &Host, name: &str) -> Option<String> {
+pub fn local_or_path(host: &Host, name: &str) -> Option<String> {
     let local = host.qemu_install_dir.join("bin").join(name);
     let local = local.to_string_lossy();
     if which(&local).is_some() {
@@ -152,6 +152,18 @@ fn require_version(bin: &str) -> Result<()> {
 /// Checked before any disk exists, so a missing build cannot leave a VM looking
 /// installed.
 fn require_radeon(host: &Host, conf: &str, bin: &str) -> Result<()> {
+    require_radeon_card(host, conf, bin)?;
+    catalog::radeon_firmware()?;
+    for name in qemu::RADEON_FILES {
+        let path = format!("{}/{name}", qemu::RADEON_DIR);
+        if !Path::new(&path).is_file() {
+            crate::fail!("Radeon firmware is missing ({path})");
+        }
+    }
+    Ok(())
+}
+
+fn require_radeon_card(host: &Host, conf: &str, bin: &str) -> Result<()> {
     if !qemu::has_radeon(&probe(bin, &["-device", "help"])) {
         let how = if host.macos {
             format!(
@@ -166,14 +178,31 @@ fn require_radeon(host: &Host, conf: &str, bin: &str) -> Result<()> {
             qemu::RADEON_DEVICE
         );
     }
-    catalog::radeon_firmware()?;
-    for name in qemu::RADEON_FILES {
-        let path = format!("{}/{name}", qemu::RADEON_DIR);
-        if !Path::new(&path).is_file() {
-            crate::fail!("Radeon firmware is missing ({path})");
-        }
+    Ok(())
+}
+
+fn require_disk_file(c: &Config) -> Result<()> {
+    let hd = Path::new(&c.hd_image);
+    if files::occupied(hd) && !hd.is_file() {
+        crate::fail!("HD_IMAGE is not a disk image file ({})", c.hd_image);
     }
     Ok(())
+}
+
+/// What would stop a start of this VM and can be seen without changing
+/// anything.
+pub fn start_problem(host: &Host, conf: &str) -> Result<()> {
+    let config = load_config(conf)?;
+    let name = format!("qemu-system-{}", config.arch.name());
+    let Some(bin) = local_or_path(host, &name) else {
+        crate::fail!("needs {name}, which is not installed");
+    };
+    require_version(&bin)?;
+    if config.radeon {
+        require_radeon_card(host, conf, &bin)?;
+    }
+    require_audiodev(conf, &config, &bin)?;
+    require_disk_file(&config)
 }
 
 /// A backend this QEMU was not built with stops it after the disks are made.
@@ -247,7 +276,7 @@ fn needs_install(img: &str, disk: &str) -> bool {
 fn lock_vm(c: &Config) -> Result<DiskLock> {
     DiskLock::take(Path::new(&c.hd_image)).map_err(|r| {
         Fail::new(format!(
-            "This VM is being started or is running already. {}",
+            "This VM is being started or is running already. {} Shut down the Mac in it, then retry.",
             r.why()
         ))
     })
@@ -409,8 +438,9 @@ impl Vm<'_> {
         let disk = temp.path.join("disk");
         let failed = || {
             format!(
-                "Failed to create disk image '{}' of size {size} ({setting} in the config)",
-                path.display()
+                "Failed to create disk image '{}' of size {size} ({setting} in {})",
+                path.display(),
+                self.conf
             )
         };
         let out = Command::new(&self.qemu.img)
@@ -522,10 +552,8 @@ impl Vm<'_> {
         }
         require_audiodev(&self.conf, c, &self.qemu.bin)?;
 
+        require_disk_file(c)?;
         let hd = Path::new(&c.hd_image);
-        if files::occupied(hd) && !hd.is_file() {
-            crate::fail!("HD_IMAGE is not a disk image file ({})", c.hd_image);
-        }
         let lock = lock_vm(c)?;
         refuse_if_running(self.host, c)?;
         require_free_port(&self.conf, c)?;

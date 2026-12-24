@@ -12,7 +12,7 @@ pub fn check_name(name: &str) -> Result<()> {
     {
         crate::fail!("'{name}' is not a file name on the shared disk");
     }
-    if name.chars().count() > 31 {
+    if crate::macroman::composed(name).chars().count() > 31 {
         crate::fail!(
             "'{name}' is longer than the 31 characters Mac OS Standard allows. Rename it."
         );
@@ -20,14 +20,15 @@ pub fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// A name as hfsutils must be given it: it reads * ? [ ] { } and \ as patterns.
-pub fn path_of(name: &str) -> String {
-    let mut out = String::from(":");
-    for c in name.chars() {
-        if "[]*?{}\\".contains(c) {
-            out.push('\\');
+/// A name, as the disk holds it, as hfsutils must be given it: it reads
+/// * ? [ ] { } and \ as patterns.
+pub fn path_of(name: &[u8]) -> Vec<u8> {
+    let mut out = vec![b':'];
+    for &b in name {
+        if b"[]*?{}\\".contains(&b) {
+            out.push(b'\\');
         }
-        out.push(c);
+        out.push(b);
     }
     out
 }
@@ -106,6 +107,9 @@ pub fn free_bytes(start: &[u8]) -> Option<u64> {
     let be16 = |at: usize| u64::from(u16::from_be_bytes([v[at], v[at + 1]]));
     let be32 = |at: usize| u64::from(u32::from_be_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]));
     match &v[0..2] {
+        // An HFS wrapper round an HFS+ volume (drEmbedSigWord): its own free
+        // count says nothing about the room inside.
+        b"BD" if &v[124..126] == b"H+" => None,
         // drAlBlkSiz and drFreeBks of the Master Directory Block.
         b"BD" => Some(be32(20) * be16(34)),
         // blockSize and freeBlocks of the HFS+ volume header.

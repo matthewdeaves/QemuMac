@@ -15,6 +15,7 @@ pub mod host;
 pub mod install;
 pub mod inuse;
 pub mod lock;
+pub mod macroman;
 pub mod new;
 pub mod pram;
 pub mod proc;

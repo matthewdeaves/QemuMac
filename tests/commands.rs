@@ -147,7 +147,7 @@ fn doctor_reports_and_changes_nothing() {
     s.vm("b", &["ARCH=\"pc\""]);
     s.run_env(&[("QEMU_STUB_VERSION", "7.0.0")], &["doctor"])
         .failed("too old")
-        .says("missing VM b");
+        .says("broken  VM b");
     fs::remove_file(s.path("home/roms/800.ROM")).unwrap();
     s.run(&["doctor"]).says("downloaded when");
 }
@@ -238,4 +238,59 @@ fn a_new_config_holds_what_its_machine_has() {
         p.contains("DISPLAY_GPU=") && !q.contains("DISPLAY_GPU="),
         "{q}{p}"
     );
+}
+
+#[test]
+fn doctor_ends_with_a_verdict_and_the_next_step() {
+    let s = Sandbox::new();
+    for tool in ["sudo", "mount", "umount", "mountpoint"] {
+        s.stub(tool, "#!/bin/sh\nexit 0\n");
+    }
+    s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["doctor"])
+        .ok()
+        .says("All is ready. Next: ")
+        .says(" new NAME");
+    s.vm("a", &["ARCH=\"ppc\""]);
+    s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["doctor"])
+        .ok()
+        .says("All is ready. Next: ")
+        .says(" run");
+    // Each of these would stop the start, so none of them is ok.
+    s.vm("r", &["ARCH=\"ppc\"", "DISPLAY_GPU=\"radeon9700\""]);
+    s.vm("s", &["ARCH=\"m68k\"", "AUDIO_BACKEND=\"nosuch\""]);
+    s.vm("t", &["ARCH=\"ppc\"", "HD_IMAGE=\"vms\""]);
+    s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["doctor"])
+        .failed("broken  VM r")
+        .says("broken  VM s")
+        .says("broken  VM t")
+        .says("ok      VM a")
+        .says("3 problems. Next: put right what is said above about VM r");
+}
+
+#[test]
+fn doctor_makes_no_folder() {
+    let s = Sandbox::new();
+    let out = s
+        .command(&["doctor"])
+        .env("QEMUMAC_HOME", s.path("not-yet"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("made by the first run"), "{said}");
+    assert!(!s.exists("not-yet"));
+}
+
+/// The program's name is printed in messages, whatever bytes it holds.
+#[test]
+fn a_name_that_is_not_text_does_not_panic() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::CommandExt;
+    let s = Sandbox::new();
+    let out = s
+        .command(&["run", "absent"])
+        .arg0(std::ffi::OsStr::from_bytes(b"q\xffmac"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("list"));
 }

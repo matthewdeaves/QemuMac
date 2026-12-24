@@ -347,13 +347,14 @@ fn linux_box() -> Sandbox {
 echo "$*" >> '{root}/sudo.log'
 case "$1" in
 mount)
+    [ -e '{root}/hup' ] && kill -HUP $PPID
     [ -e '{root}/mount-fails' ] && {{ cat '{root}/mount-fails' >&2; exit 32; }}
     eval "disk=\${{$(($# - 1))}}"
     case $disk in /*) ;; *) disk=$PWD/$disk ;; esac
     : > '{root}/mounted'
     mkdir -p '{root}/sys/loop0/loop'
     echo "$disk" > '{root}/sys/loop0/loop/backing_file'
-    echo "/dev/loop0 {root}/mnt hfsplus $(cat '{root}/mode' 2>/dev/null || echo rw),relatime 0 0" > '{root}/table' ;;
+    echo "/dev/loop0 {root}/mnt $(cat '{root}/kind' 2>/dev/null || echo hfsplus) $(cat '{root}/mode' 2>/dev/null || echo rw),relatime 0 0" > '{root}/table' ;;
 umount)
     [ -e '{root}/umount-fails' ] && exit 1
     rm -rf '{root}/mounted' '{root}/sys/loop0' '{root}/table' ;;
@@ -587,4 +588,122 @@ fn hfs_each_step_of_a_replacement_can_fail_without_loss() {
         s.run(&["shared", "put", "x", "--replace"]).failed(told);
         assert!(released(&s), "{tool}");
     }
+}
+
+#[test]
+fn hfs_accented_names_are_written_as_the_mac_writes_them() {
+    let Some(s) = hfs_box() else { return };
+    s.file("Café ƒ", "one");
+    s.run(&["shared", "put", "Café ƒ"]).ok();
+    let disk = s.read(DISK);
+    assert!(disk.windows(6).any(|w| w == b"Caf\x8e \xc4"));
+    s.run(&["shared", "list"]).ok().says("Café ƒ");
+    fs::remove_file(s.path("Café ƒ")).unwrap();
+    s.run(&["shared", "get", "Café ƒ"]).ok();
+    assert_eq!(s.read("Café ƒ"), b"one");
+    // The name as macOS may hand it out: letter and accent apart.
+    s.file("Cafe\u{301} ƒ", "one");
+    s.run(&["shared", "put", "Cafe\u{301} ƒ"])
+        .ok()
+        .says("already on the shared disk");
+    s.file("日本", "x");
+    s.run(&["shared", "put", "日本"]).failed("cannot hold");
+    assert!(released(&s));
+}
+
+/// What the listing says when hfsutils already has this disk open.
+#[test]
+fn hfs_a_listing_that_fails_is_a_failure() {
+    let Some(s) = hfs_box() else { return };
+    s.run(&["shared", "mount"]).ok();
+    s.stub("hls", "#!/bin/sh\nexit 1\n");
+    s.run(&["shared", "list"]).failed("Could not list");
+}
+
+#[test]
+fn linux_names_suit_the_volume() {
+    use std::os::unix::ffi::OsStringExt;
+    let s = linux_box();
+    s.file("Café", "x");
+    // HFS+ takes the name as it is.
+    s.run(&["shared", "put", "Café"]).ok();
+    assert_eq!(s.names("mnt"), ["Café"]);
+    fs::remove_file(s.path("mnt/Café")).unwrap();
+    // Mac OS Standard, mounted as it comes, takes Mac OS Roman bytes.
+    s.file("kind", "hfs");
+    s.run(&["shared", "put", "Café"]).ok();
+    let raw = std::ffi::OsString::from_vec(b"Caf\x8e".to_vec());
+    assert_eq!(fs::read(s.path("mnt").join(raw)).unwrap(), b"x");
+    s.run(&["shared", "list"]).ok().says("Café");
+    fs::remove_file(s.path("Café")).unwrap();
+    s.run(&["shared", "get", "Café"]).ok();
+    assert_eq!(s.read("Café"), b"x");
+}
+
+#[test]
+fn a_hangup_ignored_by_nohup_stays_ignored() {
+    use std::os::unix::process::CommandExt;
+    let s = linux_box();
+    s.file("f", "x");
+    s.file("hup", "");
+    s.run(&["shared", "put", "f"]).failed("");
+    assert!(!s.exists("mnt/f") && !s.exists("mounted"));
+    let mut command = s.command(&["shared", "put", "f"]);
+    // SAFETY: only sets a signal to be ignored in the child.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        })
+    };
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(s.read("mnt/f"), b"x");
+}
+
+#[test]
+fn ctrl_c_at_a_question_ends_it_and_releases_the_disk() {
+    use std::io::Read;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let s = linux_box();
+    s.file("f", "old");
+    s.run(&["shared", "put", "f"]).ok();
+    s.file("f", "new");
+    let (mut main, mut side) = (0, 0);
+    // SAFETY: openpty fills in two descriptors, which are then owned here.
+    let (_keyboard, terminal) = unsafe {
+        let none = std::ptr::null_mut();
+        assert_eq!(
+            libc::openpty(&mut main, &mut side, none, none.cast(), none.cast()),
+            0
+        );
+        (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side))
+    };
+    let mut child = s
+        .command(&["shared", "put", "f"])
+        .stdin(terminal)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = child.stderr.take().unwrap();
+    let mut said = Vec::new();
+    while !String::from_utf8_lossy(&said).contains("Replace it?") {
+        let mut byte = [0];
+        errors.read_exact(&mut byte).expect("the question");
+        said.push(byte[0]);
+    }
+    // SAFETY: our own child.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    let mut status = None;
+    for _ in 0..100 {
+        status = child.try_wait().unwrap();
+        if status.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    assert_eq!(status.expect("Ctrl-C was ignored").code(), Some(130));
+    assert_eq!(s.read("mnt/f"), b"old");
+    assert!(!s.exists("mounted"));
 }

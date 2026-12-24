@@ -108,7 +108,8 @@ fn install_packages(host: &Host, o: &Options, method: Method) -> Result<()> {
         return Ok(());
     }
     if which("apt-get").is_none() {
-        crate::fail!("install knows Homebrew and apt. On this system, install QEMU 8.2 or later, curl and lsof yourself.");
+        let (major, minor) = qemu::MIN_VERSION;
+        crate::fail!("install knows Homebrew and apt. On this system, install QEMU {major}.{minor} or later, curl and lsof yourself.");
     }
     ui::info("The next commands need your password (sudo).");
     ui::require_yes("Run them?", true, o.yes, "Nothing installed.")?;

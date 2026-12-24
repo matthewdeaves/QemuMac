@@ -12,8 +12,8 @@ fn names_the_shared_disk_takes() {
 
 #[test]
 fn patterns_are_escaped_for_hfsutils() {
-    assert_eq!(path_of("a b"), ":a b");
-    assert_eq!(path_of("br[1]{a}*?\\"), ":br\\[1\\]\\{a\\}\\*\\?\\\\");
+    assert_eq!(path_of(b"a b"), b":a b");
+    assert_eq!(path_of(b"br[1]{a}*?\\"), b":br\\[1\\]\\{a\\}\\*\\?\\\\");
 }
 
 #[test]
@@ -60,6 +60,9 @@ fn free_space() {
     disk[1044..1048].copy_from_slice(&4096u32.to_be_bytes());
     disk[1058..1060].copy_from_slice(&100u16.to_be_bytes());
     assert_eq!(free_bytes(&disk), Some(409_600));
+    // A wrapper round HFS+ says nothing about what is free inside.
+    disk[1148..1150].copy_from_slice(b"H+");
+    assert_eq!(free_bytes(&disk), None);
     disk[1024..1026].copy_from_slice(b"H+");
     disk[1064..1068].copy_from_slice(&512u32.to_be_bytes());
     disk[1072..1076].copy_from_slice(&3u32.to_be_bytes());
