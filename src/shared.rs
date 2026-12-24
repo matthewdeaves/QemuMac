@@ -75,7 +75,7 @@ impl<'a> Shared<'a> {
             .filter(|(_, conf)| {
                 run::load_config(&conf.to_string_lossy()).is_ok_and(|c| {
                     files::same_file(Path::new(&c.shared_disk), self.path())
-                        && disk_use(self.host, Path::new(&c.hd_image)) == Use::InUse
+                        && disk_use(self.host, Path::new(&c.hd_image)) == Use::Busy
                 })
             })
             .map(|(name, _)| format!("'{name}'"))
@@ -107,7 +107,7 @@ impl<'a> Shared<'a> {
     fn require_free(&self) -> Result<()> {
         match disk_use(self.host, self.path()) {
             Use::Free => return Ok(()),
-            Use::InUse => {}
+            Use::Busy => {}
             Use::Unknown(why) => ui::error(&format!(
                 "Cannot tell whether {} is in use. {why}",
                 self.disk

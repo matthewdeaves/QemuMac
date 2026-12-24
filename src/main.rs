@@ -1,5 +1,33 @@
-use qemumac::fail::Result;
-use qemumac::{catalog, cli, doctor, download, host, install, new, run, shared, ui};
+//! QemuMac: run classic Macs in QEMU. Pure logic (`config`, `db`, `qemu`, `hfs`,
+//! `cli`) is kept apart from the modules that touch files and processes.
+//!
+//! All of it is the one program, with no library beside it, so that the
+//! compiler sees what nothing uses.
+
+mod catalog;
+mod cli;
+mod config;
+mod db;
+mod doctor;
+mod download;
+mod fail;
+mod fetch;
+mod files;
+mod hfs;
+mod host;
+mod install;
+mod inuse;
+mod lock;
+mod macroman;
+mod new;
+mod pram;
+mod proc;
+mod qemu;
+mod run;
+mod shared;
+mod ui;
+
+use crate::fail::Result;
 use std::io::Write;
 
 fn dispatch() -> Result<()> {
@@ -14,7 +42,7 @@ fn dispatch() -> Result<()> {
     if matches!(command, cli::Command::Doctor) && !host.home.is_dir() {
         return doctor::doctor(&host, false);
     }
-    qemumac::files::ensure_directory(&host.home)?;
+    crate::files::ensure_directory(&host.home)?;
     host.enter()?;
     carry_out(&host, command)
 }
@@ -26,7 +54,7 @@ fn arguments() -> Result<Vec<String>> {
         .collect::<std::result::Result<_, _>>()
         .map_err(|a| {
             let shown = a.to_string_lossy();
-            qemumac::fail::Fail::new(format!("This argument is not text: {shown}"))
+            crate::fail::Fail::new(format!("This argument is not text: {shown}"))
         })
 }
 
@@ -53,7 +81,7 @@ fn shared_disk(host: &host::Host, o: cli::SharedOptions) -> Result<()> {
             let path = host.caller_dir.join(&file);
             let name = match path.file_name() {
                 Some(n) => n.to_str().ok_or_else(|| {
-                    qemumac::fail::Fail::new(format!(
+                    crate::fail::Fail::new(format!(
                         "The file name of {} is not text. Rename it, then run this again.",
                         path.display()
                     ))

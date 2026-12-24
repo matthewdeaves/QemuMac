@@ -360,7 +360,7 @@ pub fn terminal() -> (OwnedFd, OwnedFd) {
     unsafe {
         let none = std::ptr::null_mut();
         assert_eq!(
-            libc::openpty(&mut main, &mut side, none, none.cast(), none.cast()),
+            libc::openpty(&raw mut main, &raw mut side, none, none.cast(), none.cast()),
             0
         );
         (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side))
@@ -412,7 +412,7 @@ pub fn full_disk(command: &mut Command) {
                 rlim_cur: 0,
                 rlim_max: 0,
             };
-            libc::setrlimit(libc::RLIMIT_FSIZE, &none);
+            libc::setrlimit(libc::RLIMIT_FSIZE, &raw const none);
             Ok(())
         })
     };

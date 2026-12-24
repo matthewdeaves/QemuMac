@@ -18,13 +18,6 @@ pub enum Refused {
     Unusable(String),
 }
 
-impl Refused {
-    pub fn why(&self) -> &str {
-        let (Refused::Held(why) | Refused::Unusable(why)) = self;
-        why
-    }
-}
-
 #[derive(Debug)]
 pub struct DiskLock {
     file: File,

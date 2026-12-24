@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Use {
-    InUse,
+    Busy,
     Free,
     /// Why, and what to do about it.
     Unknown(String),
@@ -36,7 +36,7 @@ fn open_by_process(disk: &Path) -> Use {
         return Use::Unknown(lsof_hint());
     };
     match out {
-        Some(o) if o.status == Some(0) => Use::InUse,
+        Some(o) if o.status == Some(0) => Use::Busy,
         // fuser prints the file's name on stderr even when it finds users.
         Some(o) if o.status == Some(1) && o.stderr.trim().is_empty() => Use::Free,
         Some(o) => {
@@ -66,7 +66,7 @@ fn loop_attached(host: &Host, disk: &Path) -> Use {
                     return unknown();
                 }
                 if same_file(Path::new(backing), disk) {
-                    return Use::InUse;
+                    return Use::Busy;
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -102,7 +102,7 @@ fn attached_macos(disk: &Path) -> Use {
     let volumes = hfs_volumes();
     if let Ok(v) = &volumes {
         if v.iter().any(|v| same_file(Path::new(&v.path), disk)) {
-            return Use::InUse;
+            return Use::Busy;
         }
     }
     let info = match which("hdiutil").and_then(|_| capture("hdiutil", ["info"])) {
@@ -117,7 +117,7 @@ fn attached_macos(disk: &Path) -> Use {
                 .is_some_and(|(_, p)| same_file(Path::new(p), disk))
         });
     if attached {
-        return Use::InUse;
+        return Use::Busy;
     }
     match volumes {
         Ok(_) => Use::Free,
@@ -139,7 +139,7 @@ pub fn disk_use(host: &Host, disk: &Path) -> Use {
         loop_attached(host, disk)
     };
     match (open, held) {
-        (Use::InUse, _) | (_, Use::InUse) => Use::InUse,
+        (Use::Busy, _) | (_, Use::Busy) => Use::Busy,
         (Use::Unknown(w), _) | (_, Use::Unknown(w)) => Use::Unknown(w),
         _ => Use::Free,
     }

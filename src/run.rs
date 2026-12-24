@@ -360,7 +360,7 @@ fn lock_vm(c: &Config) -> Result<DiskLock> {
 fn refuse_if_running(host: &Host, c: &Config) -> Result<()> {
     match disk_use(host, Path::new(&c.hd_image)) {
         Use::Free => Ok(()),
-        Use::InUse => Err(Fail::new(format!(
+        Use::Busy => Err(Fail::new(format!(
             "This VM is already running (something has {} open). Shut it down first.",
             c.hd_image
         ))),
@@ -583,7 +583,7 @@ impl Vm<'_> {
         };
         match disk_use(self.host, Path::new(disk)) {
             Use::Free => {}
-            Use::InUse => {
+            Use::Busy => {
                 return Ok(Err(format!(
                     "{not} another VM or the host is using it. Close that (or run {}) and restart this VM.",
                     command_for(disk, "release")

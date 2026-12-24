@@ -5,7 +5,10 @@ use crate::files::Temp;
 fn a_second_start_is_told_who_has_the_disk() {
     let dir = Temp::folder(&std::env::temp_dir()).unwrap();
     let disk = dir.path.join("disk");
-    let refused = || DiskLock::take(&disk).err().unwrap().why().to_string();
+    let refused = || match DiskLock::take(&disk) {
+        Err(Refused::Held(who)) => who,
+        _ => panic!("not held"),
+    };
     let held = DiskLock::take(&disk).ok().unwrap();
     let me = std::process::id();
     assert_eq!(refused(), format!("Process {me} has it."));
