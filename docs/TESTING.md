@@ -7,6 +7,12 @@ The macOS shared disk tests run the real `hfsutils` on a real HFS image (Ubuntu 
 ## Mutation testing
 `cargo mutants` changes the program in one place at a time and wants a test to fail. `.cargo/mutants.toml` says which files it covers. Run it before a release (hours on 2 cores) or, for a change, `cargo mutants --in-diff <(git diff main)`; `--iterate` leaves out what an earlier run caught. Run it only in a container without network, with a copy of the repo and an empty `QEMUMAC_QEMU_INSTALL_DIR` mounted and nothing else of the host: a changed disk program may remove whatever it can reach.
 
+The last full run (969 changes) left these uncaught, each because no test can tell the difference:
+- `files.rs` `place_new`, `catalog.rs` `new_folder`: another program makes the file or folder between two calls.
+- `lock.rs` `DiskLock::take`: the flags share no bit, so `^` is `|`. `keep_across_exec`: `fcntl` on the program's own open file does not fail.
+- `fetch.rs` `size_of`: a size of 0 and no size both ask the disk for no room.
+- `config.rs` `read_line_of`: `<=` for `<` differs only for a `#` straight after a value, which is read as part of the value.
+
 ## CI
 `.github/workflows/ci.yml`: `cargo fmt --check`, `cargo health` (clippy with the limits of `Cargo.toml` and `clippy.toml`: complexity, function length, unused code; alias in `.cargo/config.toml`), ShellCheck of the CI scripts (`tests/ci/shellcheck.sh`), and `cargo test` on Ubuntu 24.04, 26.04 and macOS. The scripts in `tests/ci/` use real QEMU and skip on the wrong OS: `linux-integration.sh`, `linux-shared-disk.sh` and `macos-integration.sh`. Offline R300 tests in the QEMU fork are described in `docs/build-test-bench.md`. `git config core.hooksPath .githooks` runs the offline checks before each push.
 
