@@ -144,3 +144,7 @@ pub fn disk_use(host: &Host, disk: &Path) -> Use {
         _ => Use::Free,
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/inuse.rs"]
+mod tests;
