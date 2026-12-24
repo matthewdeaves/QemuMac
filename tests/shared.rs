@@ -162,6 +162,9 @@ fn hfs_volumes_of_yours_are_left_alone() {
     s.run(&["shared", "put", "f"])
         .failed("already has a volume of yours open");
     s.run(&["shared", "release"]).ok().says("left as they are");
+    // Nor is your current volume listed as if it were the shared disk.
+    s.run(&["shared", "list"])
+        .failed("already has a volume of yours open");
     assert_eq!(s.read("user/.hcwd"), before);
 }
 
@@ -448,9 +451,12 @@ fn linux_what_is_mounted_there_must_be_this_disk() {
     ] {
         s.run(args).failed("is not shared/shared-disk.img");
     }
-    s.file("table", "");
-    s.run(&["shared", "release"])
-        .failed("Cannot tell whether what is mounted");
+    // Nothing listed for the mount point, only for another one.
+    for table in ["", "/dev/sdz1 /elsewhere ext4 rw 0 0\n"] {
+        s.file("table", table);
+        s.run(&["shared", "release"])
+            .failed("Cannot tell whether what is mounted");
+    }
     assert_eq!(sudo_log(&s), "");
 }
 
