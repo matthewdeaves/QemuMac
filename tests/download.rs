@@ -259,16 +259,45 @@ fn a_name_the_shared_disk_cannot_hold_is_refused_before_the_download() {
     assert!(!s.exists("user/curl.log"));
 }
 
+/// The user's own list, of entries that all download the file `src`: the
+/// section, the key and what else each says.
+fn custom(s: &Sandbox, entries: &[(&str, &str, &str)]) {
+    let url = format!("file://{}", s.text("src"));
+    let section = |wanted: &str| -> String {
+        let ext = if wanted == "roms" { "rom" } else { "iso" };
+        let of = entries.iter().filter(|e| e.0 == wanted);
+        of.map(|(_, key, more)| {
+            format!(
+                r#""{key}":{{{more}"name":"Test","filename":"{key}.{ext}","url":"{url}","md5":"{GOOD}"}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+    };
+    s.file(
+        "home/iso/custom-software.json",
+        format!(
+            r#"{{"cds":{{{}}},"roms":{{{}}}}}"#,
+            section("cds"),
+            section("roms")
+        ),
+    );
+}
+
 #[test]
 fn a_serial_number_and_a_description_are_shown_when_there_are_any() {
     let s = Sandbox::new();
     s.file("src", "payload");
-    let url = format!("file://{}", s.text("src"));
-    s.file(
-        "home/iso/custom-software.json",
-        format!(
-            r#"{{"cds":{{"t":{{"name":"Test","filename":"t.iso","url":"{url}","md5":"{GOOD}","serial":"SN-42","description":"A test disc."}},"bare":{{"name":"Bare","filename":"b.iso","url":"{url}","md5":"{GOOD}"}}}}}}"#
-        ),
+    custom(
+        &s,
+        &[
+            (
+                "cds",
+                "t",
+                r#""serial":"SN-42","description":"A test disc.","#,
+            ),
+            ("cds", "bare", ""),
+        ],
     );
     s.run(&["download", "t", "-y"])
         .ok()
@@ -286,13 +315,7 @@ fn a_serial_number_and_a_description_are_shown_when_there_are_any() {
 fn only_a_cd_that_is_not_there_is_asked_about() {
     let s = Sandbox::new();
     s.file("src", "payload");
-    let url = format!("file://{}", s.text("src"));
-    s.file(
-        "home/iso/custom-software.json",
-        format!(
-            r#"{{"cds":{{"t":{{"name":"Test","filename":"t.iso","url":"{url}","md5":"{GOOD}"}}}},"roms":{{"r":{{"name":"Rom","filename":"r.rom","url":"{url}","md5":"{GOOD}"}}}}}}"#
-        ),
-    );
+    custom(&s, &[("cds", "t", ""), ("roms", "r", "")]);
     // Without a terminal the question is taken as agreed; its warning shows
     // whether it was put.
     let warning = "CD images range";

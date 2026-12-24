@@ -3,8 +3,8 @@
 
 mod common;
 use common::{mac_disk, Sandbox};
-use qemumac::lock::DiskLock;
 use std::fs::{self, File};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -144,19 +144,21 @@ fn hfs_mount_and_release() {
     assert!(released(&s));
 }
 
+/// Run one of hfsutils' tools as the user of the sandbox, outside QemuMac.
+fn hfs(s: &Sandbox, tool: &str, args: &[&std::ffi::OsStr]) {
+    let done = Command::new(tool)
+        .args(args)
+        .env("HOME", s.path("user"))
+        .output();
+    assert!(done.unwrap().status.success(), "{tool}");
+}
+
 #[test]
 fn hfs_volumes_of_yours_are_left_alone() {
     let Some(s) = hfs_box() else { return };
     let other = s.path("other.img");
     File::create(&other).unwrap().set_len(1 << 20).unwrap();
-    let hfs = |tool: &str, args: &[&std::ffi::OsStr]| {
-        let done = Command::new(tool)
-            .args(args)
-            .env("HOME", s.path("user"))
-            .output();
-        assert!(done.unwrap().status.success(), "{tool}");
-    };
-    hfs("hformat", &[other.as_os_str()]);
+    hfs(&s, "hformat", &[other.as_os_str()]);
     let before = s.read("user/.hcwd");
     s.file("f", "x");
     s.run(&["shared", "put", "f"])
@@ -271,16 +273,9 @@ fn hfs_a_write_protected_disk_is_not_written_to() {
 #[test]
 fn hfs_a_folder_of_that_name_is_in_the_way() {
     let Some(s) = hfs_box() else { return };
-    let hfs = |tool: &str, args: &[&std::ffi::OsStr]| {
-        let done = Command::new(tool)
-            .args(args)
-            .env("HOME", s.path("user"))
-            .output();
-        assert!(done.unwrap().status.success(), "{tool}");
-    };
-    hfs("hmount", &[s.path(DISK).as_os_str()]);
-    hfs("hmkdir", &["games".as_ref()]);
-    hfs("humount", &[]);
+    hfs(&s, "hmount", &[s.path(DISK).as_os_str()]);
+    hfs(&s, "hmkdir", &["games".as_ref()]);
+    hfs(&s, "humount", &[]);
     s.file("games", "x");
     for args in [&["shared", "put", "games"][..], &["shared", "get", "games"]] {
         s.run(args).failed("is a folder");
@@ -722,7 +717,12 @@ fn ctrl_c_at_a_question_ends_it_and_releases_the_disk() {
 /// copy short.
 fn release_waits_its_turn(s: &Sandbox) {
     s.run(&["shared", "mount"]).ok();
-    let copying = DiskLock::take(&s.path(DISK)).ok().expect("free");
+    let copying = File::create(s.path(&format!("{DISK}.qemumac.lock"))).unwrap();
+    // SAFETY: flock on a descriptor that is open here.
+    assert_eq!(
+        unsafe { libc::flock(copying.as_raw_fd(), libc::LOCK_EX) },
+        0
+    );
     s.run(&["shared", "release"])
         .failed("The shared disk is in use");
     drop(copying);

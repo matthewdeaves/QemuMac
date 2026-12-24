@@ -18,24 +18,30 @@ permissions:
 
 jobs:
   lint:
-    name: Format, health (lints and limits), shellcheck
+    name: Format, health (lints, limits, unused and copied code), shellcheck
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - run: cargo fmt --check
-      - run: cargo health
+      - name: jscpd 5.4.4, held to its checksum
+        run: |
+          curl -sSfLo /tmp/jscpd.tgz https://registry.npmjs.org/jscpd-linux-x64-musl/-/jscpd-linux-x64-musl-5.4.4.tgz
+          echo "ef07b354791ca5c47ec466c46a30d83a8ae0e78ea39d53e4db561bc1c987b07a  /tmp/jscpd.tgz" | sha256sum -c
+          tar xzf /tmp/jscpd.tgz -C /tmp && echo /tmp/package/bin >> "$GITHUB_PATH"
+      - name: Lints, limits, unused code and copied code
+        run: ./tests/ci/health.sh
       - run: sudo apt-get update && sudo apt-get install -y shellcheck
       - run: ./tests/ci/shellcheck.sh
 
-  # Ubuntu is pinned rather than 'latest': 24.04 is the oldest release the
-  # README names and 26.04 the newest.
+  # Every system a release binary is made for. Ubuntu is pinned rather than
+  # 'latest': 24.04 is the oldest release the README names and 26.04 the newest.
   test:
     name: Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-26.04, macos-15]
+        os: [ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - run: ./tests/ci/install-test-deps.sh
