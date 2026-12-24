@@ -744,3 +744,26 @@ fn a_first_boot_says_which_disk_is_which() {
         .ok()
         .says("the hard disk is the 7G one, the 3M one is the shared disk");
 }
+
+/// Before the window opens: how to get the mouse back, and where SSH is.
+#[test]
+fn what_to_know_is_said_before_the_window_opens() {
+    let port = || {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let set = format!("SSH_PORT=\"{}\"", port());
+    let s = Sandbox::new();
+    s.installed("p", &[PPC, &set]);
+    s.run(&["run", "p"])
+        .ok()
+        .says("Right-Ctrl + G")
+        .says("SSH: ssh -p");
+    s.installed("q", &[M68K, &set]);
+    s.run(&["run", "q"]).ok().never("SSH: ssh");
+    s.installed("n", &[PPC]);
+    s.run(&["run", "n"]).ok().never("SSH: ssh");
+    let s = Sandbox::macos();
+    s.installed("p", &[PPC]);
+    s.run(&["run", "p"]).ok().never("Right-Ctrl");
+}
