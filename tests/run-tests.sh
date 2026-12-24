@@ -3037,6 +3037,73 @@ test_changes_during_download() {
     rm -rf "$box" "$dir" iso/custom-software.json iso/_test_late.iso src.iso
 }
 
+# Refusals and messages that no other suite reaches.
+test_refusals_and_messages() {
+    suite "refusals and messages" || return 0
+
+    local box out conf dir="vms/_test_say" shared
+    box=$(tool_dir)
+    shared="SHARED_DISK=\"$box/shared.img\""
+
+    for out in '--arch sparc:--arch must be m68k or ppc' '--arch m68k --gpu radeon9700:needs --arch ppc' \
+        '--arch ppc --gpu vga:--gpu must be std or radeon9700' '--installer none:need --arch'; do
+        # shellcheck disable=SC2086  # the words are separate options
+        assert_contains "$(run_mac_stderr --create-config _test_say ${out%%:*})" "${out#*:}" \
+            "--create-config refuses ${out%%:*}"
+    done
+    : > vms/_test_say
+    assert_contains "$(run_mac_stderr --create-config _test_say --arch ppc)" "Could not create" \
+        "a file where the VM's folder goes is reported"
+    rm -f vms/_test_say
+
+    conf=$(make_vm say 'ARCH="ppc"' "HD_IMAGE=\"$dir\"" "$shared")
+    assert_contains "$(run_mac_stderr --config "$conf")" "not a disk image file" "a folder is not a hard disk"
+
+    conf=$(make_vm say 'ARCH="ppc"' "HD_IMAGE=\"$dir/hdd.qcow2\"" "$shared" 'DEFAULT_INSTALLER="_test_say"')
+    local_installer _test_say
+    out=$(run_mac_stderr --config "$conf")
+    assert_contains "$out" "will be downloaded to iso/_test_say.iso" "a download is announced"
+    assert_contains "$out" "the installer starts by itself" "the first boot steps know the default installer"
+    assert_contains "$out" "Two disks are offered" "and tell the two disks apart"
+    printf 'cd' > "$box/other.iso"
+    : > "$dir/hdd.qcow2"
+    out=$(run_mac_stderr --config "$conf" --iso "$box/other.iso")
+    assert_contains "$out" "Using the ISO given" "--iso wins over the default installer"
+    assert_contains "$out" "If you stop before installing" "and its steps are the general ones"
+
+    stub "$box/qemu-img" 'exit 1'
+    cp "$STUB_DIR"/qemu-system-* "$box/"
+    out=$(PATH="$box:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$box/none" ./run-mac.sh --config "$conf" 2>&1)
+    assert_not_contains "$out" "_test_say.iso" "a disk qemu-img cannot read is not installed over"
+    rm -f "$dir/hdd.qcow2"
+    out=$(PATH="$box:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$box/none" ./run-mac.sh --config "$conf" --iso "$box/other.iso" 2>&1)
+    assert_contains "$out" "Failed to create disk image" "a disk that cannot be made is reported"
+    rm -f "$box/qemu-img" "$box"/qemu-system-*
+
+    conf=$(make_vm say 'ARCH="m68k"' "HD_IMAGE=\"$dir/hdd.qcow2\"" "$shared")
+    out=$(run_mac --config "$conf" --iso "$box/other.iso")
+    assert_contains "$out" "scsi-cd,scsi-id=" "the Quadra gets the CD"
+    assert_contains "$out" "drive=shared0" "and the shared disk"
+    out=$(run_mac --config "$conf")
+    assert_not_contains "$out" "scsi-cd" "and no CD drive without one"
+
+    stub "$box/dd" 'exit 1'
+    assert_contains "$(PATH="$box:$PATH" run_mac_stderr --config "$conf")" "Could not set the boot device" \
+        "a PRAM that cannot be written stops the start"
+    rm -f "$dir/pram.img"
+    assert_contains "$(PATH="$box:$PATH" run_mac_stderr --config "$conf")" "Failed to create PRAM" \
+        "and so does one that cannot be made"
+    rm -f "$box/dd"
+
+    stub "$box/pactl" 'exit 0'
+    stub "$box/qemu-system-m68k" 'case "$*" in "-audiodev help") printf "Available audio drivers:\nnone\npa\n" ;; *) exec '"$STUB_DIR"'/qemu-system-m68k "$@" ;; esac'
+    out=$(OSTYPE=linux-gnu PATH="$box:$STUB_DIR:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$box/none" \
+        ./run-mac.sh --config "$conf" 2>/dev/null)
+    assert_contains "$out" "pa,id=audio0" "a Linux host with a sound server uses it"
+
+    rm -rf "$box" "$dir" iso/custom-software.json iso/_test_say.iso src.iso
+}
+
 test_installer_checks() {
     suite "what the installer checks" || return 0
 
@@ -3144,6 +3211,7 @@ main() {
     test_database_url_check
     test_files_guards
     test_changes_during_download
+    test_refusals_and_messages
     test_installer_checks
     test_checks_again_after_download
 
