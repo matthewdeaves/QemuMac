@@ -10,11 +10,6 @@ use std::time::{Duration, Instant};
 const PPC: &str = "ARCH=\"ppc\"";
 const SHARED: &str = "home/shared/shared-disk.img";
 
-fn hostname() -> String {
-    let out = std::process::Command::new("hostname").output().unwrap();
-    String::from_utf8(out.stdout).unwrap().trim().into()
-}
-
 /// A VM that is running: a stub QEMU that stays, holding what it was given.
 struct Running(Child);
 
@@ -270,62 +265,6 @@ fn every_start_asks_who_has_the_hard_disk() {
     }
 }
 
-/// The entry the shell version made: "<disk>.lock.<pid>-<random>".
-fn shell_lock(s: &Sandbox, pid: u32, text: &str) -> String {
-    let rel = format!("home/vms/p/hdd.qcow2.lock.{pid}-12345");
-    s.file(&rel, text);
-    rel
-}
-
-#[test]
-fn a_vm_the_shell_version_started_keeps_its_disk() {
-    let s = Sandbox::new();
-    s.installed("p", &[PPC]);
-    let me = std::process::id();
-    let host = hostname();
-    for text in [
-        format!("{host}\n\nheld\n"),
-        "elsewhere\nx\nheld\n".into(),
-        String::new(),
-    ] {
-        let lock = shell_lock(&s, me, &text);
-        let ran = s.run(&["run", "p"]).failed(&format!("Process {me} "));
-        // A renamed computer is told apart, and what to do is said.
-        if text.starts_with("elsewhere") {
-            ran.says("called 'elsewhere'")
-                .says(&format!("called '{host}'"))
-                .says("delete that file");
-        } else if text.is_empty() {
-            // One that names no computer is not said to be on another.
-            ran.says("If you are sure").never("called");
-        }
-        assert!(s.exists(&lock), "{text:?}");
-        fs::remove_file(s.path(&lock)).unwrap();
-    }
-}
-
-#[test]
-fn what_an_ended_shell_start_left_is_cleared() {
-    let s = Sandbox::new();
-    s.installed("p", &[PPC]);
-    let mut gone = std::process::Command::new("true").spawn().unwrap();
-    let pid = gone.id();
-    gone.wait().unwrap();
-    let lock = shell_lock(&s, pid, &format!("{}\nsomething\nheld\n", hostname()));
-    s.run(&["run", "p"]).ok();
-    assert!(!s.exists(&lock));
-    // The number now belongs to another process (this one).
-    if cfg!(target_os = "linux") {
-        let lock = shell_lock(
-            &s,
-            std::process::id(),
-            &format!("{}\nboot 1\nheld\n", hostname()),
-        );
-        s.run(&["run", "p"]).ok();
-        assert!(!s.exists(&lock));
-    }
-}
-
 #[test]
 fn a_lock_that_cannot_be_made_refuses() {
     let s = Sandbox::new();
@@ -361,21 +300,4 @@ fn fuser_answers_when_there_is_no_lsof() {
     assert!(only_stubs(&s).contains("already running"));
     s.stub("fuser", "#!/bin/sh\necho 'cannot stat' >&2; exit 1\n");
     assert!(only_stubs(&s).contains("Cannot tell"));
-}
-
-#[test]
-fn another_disks_shell_lock_is_not_this_ones() {
-    let s = Sandbox::new();
-    s.installed("p", &[PPC]);
-    let me = std::process::id();
-    let text = format!("{}\n\nheld\n", hostname());
-    let others = [
-        format!("home/vms/p/other.img.lock.{me}-1"),
-        "home/vms/p/hdd.qcow2.lock.notes".to_string(),
-    ];
-    for o in &others {
-        s.file(o, &text);
-    }
-    s.run(&["run", "p"]).ok();
-    assert!(others.iter().all(|o| s.exists(o)));
 }

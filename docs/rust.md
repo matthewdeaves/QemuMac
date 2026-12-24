@@ -57,11 +57,10 @@ descriptor stays open across `exec`, so the lock lasts exactly as long as QEMU
 and the kernel drops it however QEMU ends. The lock is on a separate file, not
 on the image: on macOS `flock` and the `fcntl` locks QEMU puts on an image are
 one mechanism and would refuse each other. The lock file is never removed
-(removing a locked file lets two programs each lock "the" file). Entries left by
-a VM that the shell version started (`<disk>.lock.<pid>-<random>`) are still
-honoured. The lock only keeps QemuMac's own starts apart; whether anything else
-has a disk is still asked of `lsof`/`fuser`, loop devices, `hdiutil` and
-`~/.hcwd`, and "cannot tell" never counts as free.
+(removing a locked file lets two programs each lock "the" file). The lock only
+keeps QemuMac's own starts apart; whether anything else has a disk is still asked
+of `lsof`/`fuser`, loop devices, `hdiutil` and `~/.hcwd`, and "cannot tell" never
+counts as free.
 
 ## Dependencies
 
@@ -80,6 +79,19 @@ and certificates the job of the operating system. HFS disks stay with
 writes HFS. A user needs: QEMU 8.2 or later, `curl`, `lsof` or `fuser`
 (Linux), and `hfsutils` (macOS, for the shared disk). `qemumac install` adds
 them.
+
+## Which module replaces what
+
+| Old | Modules in `src/` |
+|---|---|
+| `run-mac.sh` | `cli`, `run`, `new`, `qemu`, `pram` |
+| `iso-downloader.sh` | `download`, `fetch`, `db` |
+| `mount-shared.sh`, `lib/shared-disk.sh` | `shared`, `hfs` |
+| `install-deps.sh` | `install` |
+| `lib/vm-config.sh` | `config` |
+| `lib/disk-lock.sh` | `lock`, `inuse` |
+| `lib/common.sh` | `ui`, `fail`, `files`, `fetch`, `proc`, `host`, `inuse`, `catalog` |
+| (new) | `doctor`; `main` and `lib` only join the others |
 
 ## Where the old tests went
 
@@ -107,9 +119,9 @@ of the scripts; the same behaviour is now tested in Rust. "unit x" is
 | printed_commands | start: a_printed_command_works_as_printed, a_missing_qemu_says_how_to_get_one; shared: another_disk_is_named_in_the_printed_commands. Other printed commands are now asserted as text, not run |
 | run_from_another_folder | start: a_vm_is_named_by_name_or_by_file_from_where_you_are |
 | already_running | locks: a_running_vm_is_not_started_again_and_the_lock_ends_with_it; start: a_socket_left_by_an_earlier_run_is_removed_and_nothing_else |
-| disk_locks, lock_unwritable | locks: all tests. A shell start "still trying" is now simply believed while its process lives (one refusal more, never one fewer) |
+| disk_locks, lock_unwritable | locks: all tests. The scripts' own lock files never shipped, so the new program does not read them and their cases are dropped |
 | shared_disk_locking, unknown_disk_state, host_mounted_shared_disk | locks: two_vms_do_not_share_the_shared_disk, a_disk_that_a_process_has_open_is_not_touched, a_disk_attached_to_a_loop_device_is_not_free, a_disk_whose_use_cannot_be_told_is_not_free, macos_attachments_count, fuser_answers_when_there_is_no_lsof |
-| library_guards | locks: what_cannot_be_read_about_attachments_is_unknown, another_disks_shell_lock_is_not_this_ones, a_vm_the_shell_version_started_keeps_its_disk, what_an_ended_shell_start_left_is_cleared, a_disk_another_way_of_spelling_it_is_the_same_disk; unit db: entries_that_could_write_elsewhere_are_refused |
+| library_guards | locks: what_cannot_be_read_about_attachments_is_unknown, a_disk_another_way_of_spelling_it_is_the_same_disk; unit db: entries_that_could_write_elsewhere_are_refused |
 | shared_disk_override | unit config: a_written_config_reads_back; shared: another_disk_is_named_in_the_printed_commands |
 | mount_shared_commands, linux_mounting, mount_refusals, shared_disk_refusals, shared_disk_write_guard | shared: linux_mount_and_release, linux_a_disk_you_mounted_stays_mounted, linux_read_only_is_said_and_nothing_is_written, linux_what_is_mounted_there_must_be_this_disk, linux_a_busy_disk_is_refused_before_the_password, linux_a_disk_taken_while_the_password_was_asked_for, linux_failures_are_explained, hfs_mount_and_release, no_shared_disk_yet |
 | unformatted_shared_disk | shared: an_unformatted_disk_is_named_as_such |
@@ -134,7 +146,7 @@ already covered by the design are listed with the test that shows it.
 
 | Fault | What it was | Test (`tests/`) |
 |---|---|---|
-| E1.4 | A renamed computer, or a failed fetch, blocks the next run | locks: a_vm_the_shell_version_started_keeps_its_disk (says both names and what to do); install: a_fetch_that_fails_or_is_interrupted_is_simply_run_again, an_earlier_source_folder_stays_until_the_new_one_has_arrived. Nothing this program writes is read by computer name: its lock is `flock` |
+| E1.4 | A failed fetch blocks the next run | install: a_fetch_that_fails_or_is_interrupted_is_simply_run_again, an_earlier_source_folder_stays_until_the_new_one_has_arrived |
 | E2.1 | An unreadable disk called unformatted | shared: a_disk_that_cannot_be_read_is_never_called_unformatted, a_disk_that_holds_something_else_is_not_to_be_initialised, a_blank_disk_is_the_only_one_to_be_initialised |
 | E2.2 | The VM menu ran values in a config | unit config: what_a_shell_would_run_is_refused_with_file_and_line; start: settings_are_never_run_and_do_not_leak_between_vms, menus |
 | E2.4 | A mount point with a space; a translated mount error | shared: linux_a_mount_point_with_a_space_is_recognised, linux_mount_is_asked_for_untranslated_messages |
@@ -149,6 +161,7 @@ already covered by the design are listed with the test that shows it.
 
 A VM that the old script started while this program is installed holds no lock
 this program knows (the released script locks nothing). Every start therefore
-asks `lsof` or `fuser`, on both systems, and refuses when they cannot say:
+asks `lsof` or `fuser`, on both systems, and refuses when they cannot say
+(naming the package to install, as `doctor` does):
 locks: every_start_asks_who_has_the_hard_disk. Without root these tools see only
 your own processes; QEMU's own image locking is the guard against another user's.

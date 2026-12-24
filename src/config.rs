@@ -456,7 +456,7 @@ fn check_agreement(conf: &str, c: &Config) -> Result<()> {
 }
 
 /// NAME="value" for a config file. Anything a shell would act on goes in single
-/// quotes, so that the shell version could still read the file.
+/// quotes, which the parser takes literally.
 pub fn line(name: &str, value: &str) -> String {
     if value.contains(['"', '$', '`', '\\']) {
         format!("{name}='{}'\n", value.replace('\'', "'\\''"))
