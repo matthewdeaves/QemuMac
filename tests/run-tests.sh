@@ -695,6 +695,9 @@ test_host_mounted_shared_disk() {
     printf '%s\n' "$disk" > "$sandbox/.hcwd"
     out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c "$held")
     assert_eq "$out" "2" "a list in an unknown form is unknown, not free"
+    printf -- '-1\n%s\n' "$disk" > "$sandbox/.hcwd"
+    out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c "$held")
+    assert_eq "$out" "2" "so is a volume line in an unknown form"
 
     # An lsof that fails says nothing about the disk.
     printf '#!/bin/sh\necho "lsof: cannot read the process table" >&2\nexit 1\n' > "$sandbox/lsof"
