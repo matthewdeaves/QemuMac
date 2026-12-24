@@ -14,7 +14,9 @@ on Ubuntu 24.04, 26.04 and macOS.
 
 A source build takes 20 to 40 minutes and several GB. It is downloaded into
 `qemu-source/`; an existing `qemu-source/` is replaced only after you agree, or with
-`--replace`. A local build goes to `qemu-install/`, which QemuMac prefers over the QEMU
+`--replace`, and only once its successor has arrived. A download that fails or is
+interrupted leaves nothing behind: run the command again. A local build goes to
+`qemu-install/`, which QemuMac prefers over the QEMU
 on `PATH`. The commit built is printed and written to `qemu-install/BUILD_INFO`.
 
 To build by hand on macOS, keep Apple's tools first: `PATH=/usr/bin:$PATH make`. Another
