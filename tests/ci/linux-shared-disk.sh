@@ -2,9 +2,9 @@
 #
 # Real HFS+ shared-disk test for Linux.
 #
-# The unit suite covers copying to and from the disk with a stubbed
-# mount-shared.sh. This does the genuine article: formats an HFS+ volume,
-# mounts it through mount-shared.sh, writes a file, unmounts, remounts and
+# The tests cover copying to and from the disk with a stubbed sudo and mount.
+# This does the genuine article: formats an HFS+ volume,
+# mounts it through qemumac, writes a file, unmounts, remounts and
 # checks the file survived. Before that it confirms that a disk another process
 # holds open is refused.
 #
@@ -41,12 +41,12 @@ qemu-img create -f raw "$DISK" 64M >/dev/null
 # access to the image, so a host write underneath a guest corrupts the
 # catalog - this refusal is the only thing preventing that.
 exec 9<>"$DISK"
-out=$(./mount-shared.sh 2>&1 || true)
+out=$("$QEMUMAC" shared mount 2>&1 || true)
 exec 9>&-
 echo "$out" | tail -3
 
-grep -q "in use" <<<"$out" \
-    || fail "mount-shared.sh did not refuse a disk held open by another process"
+grep -q "not free" <<<"$out" \
+    || fail "qemumac did not refuse a disk held open by another process"
 mountpoint -q "$MOUNT_POINT" && fail "it mounted the disk anyway"
 echo "in-use guard held against a real mount"
 
@@ -65,35 +65,36 @@ step "Format a real HFS+ volume"
 mkfs.hfsplus -v QemuMacTest "$DISK" >/dev/null
 echo "formatted ${DISK}"
 
-step "Mount through mount-shared.sh, deliver a file, release"
-./mount-shared.sh
-mountpoint -q "$MOUNT_POINT" || fail "mount-shared.sh did not mount the disk"
+step "Mount through qemumac, deliver a file, release"
+"$QEMUMAC" shared mount
+mountpoint -q "$MOUNT_POINT" || fail "qemumac did not mount the disk"
 
 echo "built-on-the-host" > "${MOUNT_POINT}/MyApp"
 [[ -f "${MOUNT_POINT}/MyApp" ]] || fail "could not write to the mounted volume"
 
-./mount-shared.sh -u
-mountpoint -q "$MOUNT_POINT" && fail "mount-shared.sh -u did not release the disk"
+"$QEMUMAC" shared release
+mountpoint -q "$MOUNT_POINT" && fail "shared release did not release the disk"
 echo "mounted, wrote, released"
 
 step "The file survives a round trip through the HFS+ volume"
-./mount-shared.sh
+"$QEMUMAC" shared mount
 # No process holds the image open; only the loop device shows it is mounted.
-( source lib/common.sh && disk_in_use "$DISK" ) \
+out=$(QEMUMAC_MOUNT_POINT="$CI_REPO_ROOT/mnt2" "$QEMUMAC" shared mount 2>&1 || true)
+grep -q "not free" <<<"$out" \
     || fail "a mounted shared disk was not detected as in use"
 grep -q built-on-the-host "${MOUNT_POINT}/MyApp" \
     || fail "the delivered file did not persist across a remount"
-./mount-shared.sh -u
+"$QEMUMAC" shared release
 echo "round trip OK"
 
-step "--put and --get on the real volume"
+step "shared put and get on the real volume"
 # The whole point of the project: a host-built file onto a disk a classic Mac
 # can read, and back.
 mkdir -p "$CI_REPO_ROOT/out"
 printf 'a-host-built-artifact' > "$CI_REPO_ROOT/MyApp.bin"
-./mount-shared.sh --put MyApp.bin
-mountpoint -q "$MOUNT_POINT" && fail "--put left the disk mounted"
-( cd "$CI_REPO_ROOT/out" && ../mount-shared.sh --get MyApp.bin )
+"$QEMUMAC" shared put MyApp.bin
+mountpoint -q "$MOUNT_POINT" && fail "put left the disk mounted"
+( cd "$CI_REPO_ROOT/out" && "$QEMUMAC" shared get MyApp.bin )
 cmp -s MyApp.bin out/MyApp.bin || fail "the file did not come back unchanged"
 echo "put and got through a real HFS+ volume"
 

@@ -4,7 +4,7 @@
 #
 # Fails only on a definite "gone" (404 or 410). These are third-party archives
 # (archive.org intermittently answers 500), so a timeout or any other answer is
-# a warning. The shape of the database is checked by the unit suite, which does
+# a warning. The shape of the database is checked by `cargo test`, which does
 # not touch the network.
 #
 set -euo pipefail

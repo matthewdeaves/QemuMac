@@ -1,0 +1,178 @@
+name: CI
+
+# Jobs call cargo or one script in tests/ci/, so that each can be run by hand on
+# a matching host.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 1'   # Mondays 04:00 UTC - catches upstream QEMU breakage
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Format, clippy, shellcheck of the CI scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: shellcheck -x tests/sandbox.sh tests/ci/*.sh
+
+  # Ubuntu is pinned rather than 'latest': 24.04 is the oldest release the
+  # README names and 26.04 the newest.
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04, macos-15]
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - run: ./tests/ci/install-test-deps.sh
+      - run: cargo test --locked
+        env:
+          # The shared disk tests need hfsutils: fail rather than skip.
+          QEMUMAC_TEST_NEEDS_HFS: "1"
+
+  # A real 68k and PPC guest is booted under the oldest QEMU the project claims
+  # to support and under a current one.
+  install-linux:
+    name: Linux integration (${{ matrix.os }}, apt install + real boot)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Install xvfb (SDL needs a display) and jq (the test reads the list)
+        run: sudo apt-get update && sudo apt-get install -y xvfb jq
+      - run: cargo build --release --locked
+      - run: ./tests/ci/linux-integration.sh
+
+  linux-shared-disk:
+    name: Shared disk (real HFS+ loop mount)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Install hfsprogs and kernel modules
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y hfsprogs lsof qemu-utils
+          # The stock Azure runner kernel ships no hfsplus module, so without
+          # this the test can only skip. The package name is kernel-version
+          # specific and is not always published, hence best effort.
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" \
+            || echo "no linux-modules-extra for $(uname -r) - hfsplus may be unavailable"
+      - run: cargo build --release --locked
+      - run: ./tests/ci/linux-shared-disk.sh
+
+  install-macos:
+    name: macOS integration (brew install + real QEMU)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - run: cargo build --release --locked
+      - run: ./tests/ci/macos-integration.sh
+
+  # A source build takes tens of minutes, so it does not run on every push.
+  source-build:
+    name: Build QEMU from source (manual / weekly)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Install xvfb (SDL needs a display)
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - run: cargo build --release --locked
+      - run: ./tests/ci/linux-source-build.sh
+
+  radeon-build:
+    name: Build the Radeon QEMU on macOS (manual / weekly)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - run: cargo build --release --locked
+      - run: ./tests/ci/macos-radeon-build.sh
+
+  database:
+    name: Software database URLs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - run: sudo apt-get update && sudo apt-get install -y jq
+      - run: ./tests/ci/check-database-urls.sh
+
+  # On a tag v<version>: one universal binary for macOS and one for each Linux
+  # processor, each as a .tar.gz, with their checksums, on the tag's release.
+  # The release stays a draft until every file is on it.
+  release-binaries:
+    name: Release binary (${{ matrix.name }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, test]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      max-parallel: 1   # one at a time, so only one job creates the release
+      matrix:
+        include:
+          - { name: macos-universal, os: macos-15 }
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: The tag matches the version
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked
+          cp target/release/qemumac qemumac
+      - name: Build (macOS, both processors)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          lipo -create -output qemumac \
+            target/x86_64-apple-darwin/release/qemumac \
+            target/aarch64-apple-darwin/release/qemumac
+      - name: Attach to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar -czf "qemumac-${{ matrix.name }}.tar.gz" qemumac LICENSE
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" "qemumac-${{ matrix.name }}.tar.gz" --clobber
+
+  release-publish:
+    name: Checksums and publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release-binaries
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern 'qemumac-*.tar.gz' --dir out
+          (cd out && sha256sum qemumac-*.tar.gz > SHA256SUMS)
+          gh release upload "$GITHUB_REF_NAME" out/SHA256SUMS --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false

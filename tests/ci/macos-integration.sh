@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 #
-# macOS integration test: installs QEMU through install-deps.sh's Homebrew
+# macOS integration test: installs QEMU through qemumac install's Homebrew
 # path, then checks the resulting build against real QEMU.
 #
-# The unit suite stubs QEMU and never runs brew, so a wrong formula name or a
+# The tests stub QEMU and brew, so a wrong formula name or a
 # broken feature probe would only surface on a user's machine.
 #
-# run-mac.sh itself is deliberately not launched here: it selects the Cocoa
+# qemumac run is deliberately not launched here: it selects the Cocoa
 # display, which needs a window server that a CI runner may not provide. The
-# macOS launcher path is covered by the unit suite and by interactive use.
+# macOS launcher path is covered by the tests and by interactive use.
 #
 # Usage: ./tests/ci/macos-integration.sh
 #
@@ -22,30 +22,29 @@ trap remove_sandbox EXIT
 
 # ---------------------------------------------------------------------------
 
-step "Install QEMU through install-deps.sh (Homebrew path)"
-# '1' selects the package manager rather than a source build.
-printf '1\n' | ./install-deps.sh
+step "Install QEMU through qemumac install (Homebrew path)"
+"$QEMUMAC" install --method packages --yes
 
 step "Both QEMU targets and the runtime tools are present"
 qemu-system-m68k --version | head -1
 qemu-system-ppc --version | head -1
 qemu-img --version | head -1
-command -v jq curl unzip >/dev/null || fail "runtime dependencies missing"
-command -v hmount >/dev/null || fail "hfsutils missing - mount-shared.sh needs it on macOS"
+command -v curl >/dev/null || fail "curl missing"
+command -v hmount >/dev/null || fail "hfsutils missing - the shared disk needs it on macOS"
 
 step "The QEMU Homebrew ships clears the version floor"
 assert_qemu_at_least_floor qemu-system-m68k
 assert_qemu_at_least_floor qemu-system-ppc
 
 step "Cocoa zoom-to-fit is present, as the floor promises"
-# run-mac.sh no longer probes for this - it passes it unconditionally. If a
+# qemumac does not probe for this - it passes it unconditionally. If a
 # real build ever lacked it, VMs would fail to launch on macOS with nothing
 # but a QEMU parameter error to go on.
 # `if`, not `grep -q ... && fail`: under set -e a non-matching grep makes the
 # whole && list return non-zero and kills the script on the success path.
 zoom_probe=$(qemu-system-m68k -M q800 -display cocoa,zoom-to-fit=on -bios /nonexistent 2>&1 || true)
 if grep -q "is unexpected" <<<"$zoom_probe"; then
-    fail "this QEMU rejects zoom-to-fit, which run-mac.sh passes unconditionally"
+    fail "this QEMU rejects zoom-to-fit, which qemumac passes unconditionally"
 fi
 echo "  zoom-to-fit accepted"
 
@@ -69,7 +68,7 @@ fi
 
 step "Quadra 800 audio is available in this build"
 qemu-system-m68k -M q800,help 2>&1 | grep audiodev >/dev/null \
-    || fail "this QEMU has no q800 audiodev - run-mac.sh's audio selection assumes it"
+    || fail "this QEMU has no q800 audiodev - qemumac's audio selection assumes it"
 echo "  audiodev supported"
 
 step "The guest actually executes and draws"

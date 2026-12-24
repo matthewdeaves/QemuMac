@@ -22,6 +22,12 @@ if [[ -f "$CI_SOURCE_ROOT/roms/800.ROM" ]]; then
 fi
 cd "$CI_REPO_ROOT" || exit 1
 
+# The program under test, working in the copy. Build it first:
+# cargo build --release --locked
+QEMUMAC="${QEMUMAC:-$CI_SOURCE_ROOT/target/release/qemumac}"
+[[ -x "$QEMUMAC" ]] || { echo "::error::no qemumac binary at $QEMUMAC"; exit 1; }
+export QEMUMAC_HOME="$CI_REPO_ROOT"
+
 # Call from each script's EXIT trap.
 remove_sandbox() {
     cd / && rm -rf "$CI_REPO_ROOT"
@@ -94,28 +100,27 @@ ensure_rom() {
 
 # Report the QEMU version and check it clears the floor QemuMac enforces.
 #
-# run-mac.sh now passes zoom-to-fit and the q800 audiodev unconditionally on
+# qemumac passes zoom-to-fit and the q800 audiodev unconditionally on
 # the strength of that floor, so "the version a supported distro ships is high
 # enough" has become a real assumption. This is what tests it against the
 # actual archives, on each Ubuntu in the matrix.
 #
-# The floor is read out of lib/common.sh rather than repeated here: one source
-# of truth, without sourcing the code under test.
+# The floor is read out of src/qemu.rs rather than repeated here.
 assert_qemu_at_least_floor() {
     local qemu="$1" floor version
-    floor=$(sed -nE 's/^QEMU_MIN_VERSION="([0-9.]+)".*/\1/p' lib/common.sh)
-    [[ -n "$floor" ]] || fail "could not read QEMU_MIN_VERSION from lib/common.sh"
+    floor=$(sed -nE 's/^pub const MIN_VERSION: \(u32, u32\) = \(([0-9]+), ([0-9]+)\);.*/\1.\2/p' \
+        "$CI_SOURCE_ROOT/src/qemu.rs")
+    [[ -n "$floor" ]] || fail "could not read MIN_VERSION from src/qemu.rs"
 
     version=$("$qemu" --version | head -n1 | sed -nE 's/.*version ([0-9][0-9.]*).*/\1/p')
     [[ -n "$version" ]] || fail "could not read a version from ${qemu}"
 
     echo "  ${qemu} is ${version}; QemuMac needs ${floor} or later"
     [[ "$(printf '%s\n%s\n' "$floor" "$version" | sort -V | head -n1)" == "$floor" ]] \
-        || fail "${qemu} ${version} is below the ${floor} floor - run-mac.sh will refuse to launch"
+        || fail "${qemu} ${version} is below the ${floor} floor - qemumac will refuse to launch"
 }
 
-# md5 digest, GNU or BSD. lib/common.sh has compute_md5, but these scripts
-# deliberately avoid sourcing the code under test.
+# md5 digest, GNU or BSD.
 compute_ci_md5() {
     if command -v md5sum >/dev/null 2>&1; then
         md5sum "$1" | awk '{print $1}'
@@ -152,7 +157,7 @@ assert_guest_draws() {
 
 # The checks above must be capable of failing. QEMU validates -device only
 # after loading the ROM, so this needs the real ROM; and the null audiodev is
-# required for the same reason run-mac.sh passes one - a bare `-M q800` on a
+# required for the same reason qemumac passes one - a bare `-M q800` on a
 # soundless host segfaults in the ASC backend before device validation.
 assert_rejects_bad_device() {
     local qemu="$1" out

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
 # Linux integration test: installs QEMU the way a user would, then boots real
-# VMs end to end through run-mac.sh.
+# VMs end to end through qemumac.
 #
 # This is the only place the Linux path runs for real - the SDL display branch,
 # the automatic ROM download and its checksum, qemu-img disk creation, PRAM
 # creation and boot patching, shared-disk setup, and the exec into QEMU. The
-# unit suite stubs QEMU, so none of that is exercised there.
+# tests stub QEMU, so none of that is exercised there.
 #
 # Needs a Linux host with passwordless sudo and xvfb (SDL needs a display).
 # Usage: ./tests/ci/linux-integration.sh
@@ -58,30 +58,29 @@ CONF
     echo "vms/${name}/${name}.conf"
 }
 
-# Launch through run-mac.sh and report whether QEMU is still alive after it
+# Launch through qemumac and report whether QEMU is still alive after it
 # has had time to start. A blank disk is fine - we are testing the launcher,
 # not the guest OS.
 boot_vm() {
     local conf="$1" arch="$2"
     stop_vm
-    start_vm "$RUN_LOG" xvfb-run -a ./run-mac.sh --config "$conf"
+    start_vm "$RUN_LOG" xvfb-run -a "$QEMUMAC" run "$conf" --yes
     sleep 25
     vm_process "$arch" >/dev/null
 }
 
 # ---------------------------------------------------------------------------
 
-step "Install QEMU through install-deps.sh"
-# '1' selects the package-manager path. The unit suite only greps the apt
-# package names; this proves they actually resolve - there is no 'qemu-img'
+step "Install QEMU through qemumac install"
+# The package-manager path. The tests stand in for apt; this proves they actually resolve - there is no 'qemu-img'
 # package, qemu-utils provides it.
-printf '1\n' | ./install-deps.sh
+"$QEMUMAC" install --method packages --yes
 
 step "Both QEMU targets and the runtime tools are present"
 qemu-system-m68k --version | head -1
 qemu-system-ppc --version | head -1
 qemu-img --version | head -1
-command -v jq curl unzip >/dev/null || fail "runtime dependencies missing"
+command -v curl lsof >/dev/null || fail "runtime dependencies missing"
 command -v xvfb-run >/dev/null || fail "xvfb-run not installed"
 
 step "The QEMU this distro ships clears the version floor"
@@ -90,10 +89,10 @@ assert_qemu_at_least_floor qemu-system-ppc
 
 # ---------------------------------------------------------------------------
 
-step "Boot a 68k VM end to end through run-mac.sh"
+step "Boot a 68k VM end to end through qemumac"
 conf=$(make_config ci_m68k m68k)
 
-# The first attempt deliberately lets run-mac.sh fetch the ROM itself, so the
+# The first attempt deliberately lets qemumac fetch the ROM itself, so the
 # real download path is exercised.
 rom_kind=real
 if ! boot_vm "$conf" m68k; then
@@ -111,7 +110,7 @@ cmdline=$(vm_process m68k)
 echo "  ${cmdline}"
 case "$cmdline" in *"-display sdl"*) ;; *) fail "expected the SDL backend on Linux" ;; esac
 case "$cmdline" in *"audiodev="*) ;;   *) fail "no audiodev - a soundless host segfaults without one" ;; esac
-case "$cmdline" in *"-bios roms/800.ROM"*) ;; *) fail "the Quadra ROM was not passed" ;; esac
+case "$cmdline" in *"-bios "*"roms/800.ROM"*) ;; *) fail "the Quadra ROM was not passed" ;; esac
 stop_vm
 
 [[ -f roms/800.ROM ]]           || fail "ROM was not downloaded"
@@ -121,14 +120,14 @@ stop_vm
 
 # PRAM is guest state once QEMU starts: the Quadra ROM rewrites offset 120
 # within about three seconds of boot, so the patched RefNum cannot be asserted
-# after a real run. The patch itself is covered by the unit suite.
+# after a real run. The patch itself is covered by the tests.
 size=$(wc -c < vms/ci_m68k/pram.img | tr -d ' ')
 [[ "$size" == "256" ]] || fail "expected a 256-byte PRAM image, got ${size}"
 echo "68k: SDL, audiodev, ROM, disk, PRAM and shared disk all correct"
 
 # ---------------------------------------------------------------------------
 
-step "Boot a PowerPC VM end to end through run-mac.sh"
+step "Boot a PowerPC VM end to end through qemumac"
 # PPC needs no ROM (OpenBIOS is built in), so this also proves the launcher
 # works when the ROM path is skipped entirely.
 conf=$(make_config ci_ppc ppc)

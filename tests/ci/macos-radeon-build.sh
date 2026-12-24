@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# Build QEMU with the ATI Radeon 9700 through install-deps.sh's macOS-only
+# Build QEMU with the ATI Radeon 9700 with qemumac install's macOS-only
 # third route, then check the result against real QEMU:
 #   - the build has the Radeon and the Screamer sound chip
 #   - the device's offline R300 tests pass (vertex programs, fragment
 #     programs compiled by the Metal compiler, formats, rasterizer)
-#   - the command line run-mac.sh builds for a DISPLAY_GPU="radeon9700" VM
+#   - the command line qemumac builds for a DISPLAY_GPU="radeon9700" VM
 #     boots on it, and the Radeon draws the Open Firmware screen
 #
 # The source build takes tens of minutes, so CI runs it on demand and weekly.
@@ -29,8 +29,7 @@ cleanup() {
 trap cleanup EXIT
 
 step "Build the Radeon QEMU from source"
-# '3' selects the Radeon source build, then '1' installs into ./qemu-install.
-printf '3\n1\n' | ./install-deps.sh
+"$QEMUMAC" install --method radeon --location local --yes
 
 step "The build has the Radeon and the Screamer"
 "$QEMU" --version | head -1
@@ -45,7 +44,7 @@ echo "  ati-radeon-9700 and screamer present"
 step "The R300 offline tests pass"
 sh qemu-source/tests/r300/run.sh
 
-step "run-mac.sh's Radeon command line boots and the card draws"
+step "qemumac's Radeon command line boots and the card draws"
 mkdir -p vms/ci_radeon
 cat > vms/ci_radeon/ci_radeon.conf <<'CONF'
 ARCH="ppc"
@@ -57,7 +56,7 @@ MAC_ADDRESS="08:00:07:c1:c1:09"
 DISPLAY_GPU="radeon9700"
 CONF
 
-# Record the argv run-mac.sh builds, without launching: a wrapper that passes
+# Record the argv qemumac builds, without launching: a wrapper that passes
 # version and help probes to the real QEMU and prints anything else.
 REC_DIR=$(mktemp -d)
 mkdir -p "$REC_DIR/bin"
@@ -72,8 +71,8 @@ chmod +x "$REC_DIR/bin/qemu-system-ppc"
 ln -s "$PWD/qemu-install/bin/qemu-img" "$REC_DIR/bin/qemu-img"
 
 argv_file="$REC_DIR/argv"
-QEMUMAC_QEMU_INSTALL_DIR="$REC_DIR" ./run-mac.sh --config vms/ci_radeon/ci_radeon.conf \
-    > "$argv_file" 2>/dev/null || fail "run-mac.sh did not build a command line"
+QEMUMAC_QEMU_INSTALL_DIR="$REC_DIR" "$QEMUMAC" run vms/ci_radeon/ci_radeon.conf --yes \
+    > "$argv_file" 2>/dev/null || fail "qemumac did not build a command line"
 grep -q "ati-radeon-9700" "$argv_file" || { cat "$argv_file"; fail "no Radeon on the command line"; }
 
 # Same argv, with the Cocoa window swapped for no display and a monitor, so a
