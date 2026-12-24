@@ -290,7 +290,7 @@ fn build(host: &Host, o: &Options, method: Method, local: bool) -> Result<()> {
     let path = std::env::var("PATH").unwrap_or_default();
     // Homebrew's binutils break the build on macOS: Apple's come first.
     let path = if host.macos {
-        format!("/usr/bin:{path}")
+        format!("{}:{path}", host.system_bin.display())
     } else {
         path
     };

@@ -212,10 +212,9 @@ fn the_url_check_fails_only_for_a_gone_address() {
         ("410", false),
     ] {
         s.stub("curl", &format!("#!/bin/sh\necho {answer}\n"));
-        let path = format!("{}:/usr/bin:/bin", s.text("bin").trim_end_matches('/'));
         let out = std::process::Command::new("bash")
             .arg(script)
-            .env("PATH", path)
+            .env("PATH", s.search_path())
             .output()
             .unwrap();
         assert_eq!(out.status.success(), passes, "{answer}");

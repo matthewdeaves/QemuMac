@@ -1,7 +1,9 @@
-//! A QemuMac folder of the test's own, with stub tools first on PATH. Nothing
-//! of the user's is read: HOME, the QemuMac folder, the QEMU install folder and
-//! the places looked at are all inside the test's folder.
+//! A QemuMac folder of the test's own. PATH holds the stubs and a folder of
+//! named links to the few real tools needed, never the PATH of the machine, so
+//! a test means the same everywhere. HOME, the QemuMac folder, the QEMU install
+//! folder and the places looked at are all inside the test's folder.
 
+// Each test file is its own crate and uses only some of these helpers.
 #![allow(dead_code)]
 
 use std::fs;
@@ -54,6 +56,50 @@ map) if [ -s "$3" ]; then d=true; else d=false; fi; echo "[{\"start\":0,\"data\"
 create) : > "$4" ;;
 esac
 "#;
+
+/// What the program, the stubs and the CI scripts may use of the machine.
+/// Anything else (git, brew, sudo, make, mount, fuser, pactl) is not found
+/// unless a test stubs it.
+const TOOLS: [&str; 12] = [
+    "sh", "bash", "basename", "dirname", "mkdir", "chmod", "cp", "cat", "rm", "sleep", "ls", "date",
+];
+const NEEDED: [&str; 2] = ["curl", "lsof"];
+/// There or not: the tests that need them say so.
+const OPTIONAL: [&str; 11] = [
+    "sha256sum",
+    "shasum",
+    "uname",
+    "hformat",
+    "hmount",
+    "hpwd",
+    "humount",
+    "hls",
+    "hcopy",
+    "hdel",
+    "hrename",
+];
+
+fn find(tool: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    // lsof is in an sbin folder, which not every PATH has.
+    std::env::split_paths(&path)
+        .chain(["/usr/sbin".into(), "/sbin".into()])
+        .map(|d| d.join(tool))
+        .find(|p| p.is_file())
+}
+
+fn link_tools(into: &std::path::Path) {
+    for tool in TOOLS.iter().chain(&NEEDED).chain(&OPTIONAL) {
+        match find(tool) {
+            // macOS's shasum is a wrapper that looks beside its own name.
+            Some(real) => std::os::unix::fs::symlink(real, into.join(tool)).unwrap(),
+            None => assert!(
+                OPTIONAL.contains(tool),
+                "the tests need '{tool}' installed on this machine"
+            ),
+        }
+    }
+}
 
 pub struct Sandbox {
     pub root: PathBuf,
@@ -131,6 +177,8 @@ impl Sandbox {
             "home/iso",
             "home/roms",
             "bin",
+            "tools",
+            "system-bin",
             "user",
             "tmp",
             "sys",
@@ -138,15 +186,17 @@ impl Sandbox {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         let root = root.canonicalize().unwrap();
+        link_tools(&root.join("tools"));
         let s = Sandbox { root, os: "linux" };
         s.file("home/roms/800.ROM", "rom");
         s.stub("qemu-system-m68k", QEMU);
         s.stub("qemu-system-ppc", QEMU);
         s.stub("qemu-img", QEMU_IMG);
         // Only local files: the tests never touch the network.
+        let curl = s.text("tools/curl");
         s.stub(
             "curl",
-            "#!/bin/sh\nfor a; do case $a in http*|ftp*) echo \"network: $a\" >&2; exit 97 ;; esac; done\nPATH=/usr/bin:/bin exec curl \"$@\"\n",
+            &format!("#!/bin/sh\nfor a; do case $a in http*|ftp*) echo \"network: $a\" >&2; exit 97 ;; esac; done\nexec '{curl}' \"$@\"\n"),
         );
         s.stub("hdiutil", "#!/bin/sh\nexit 0\n");
         s
@@ -213,12 +263,17 @@ impl Sandbox {
         self.file(&format!("home/vms/{name}/hdd.qcow2"), "system");
     }
 
+    /// The stubs, then the real tools that are allowed.
+    pub fn search_path(&self) -> String {
+        format!("{}:{}", self.text("bin"), self.text("tools"))
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_qemumac"));
-        let path = std::env::var("PATH").unwrap_or_default();
         c.args(args)
             .env_clear()
-            .env("PATH", format!("{}:{path}", self.text("bin")))
+            .env("PATH", self.search_path())
+            .env("QEMUMAC_SYSTEM_BIN", self.path("system-bin"))
             .env("HOME", self.path("user"))
             .env("TMPDIR", self.path("tmp"))
             .env("LANG", "C.UTF-8")

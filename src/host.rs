@@ -14,6 +14,8 @@ pub struct Host {
     pub mount_table: PathBuf,
     pub mount_point: PathBuf,
     pub qemu_install_dir: PathBuf,
+    /// Where the system's own tools are (Apple's compiler tools on macOS).
+    pub system_bin: PathBuf,
     /// SHARED_DISK, made absolute.
     pub shared_override: Option<String>,
 }
@@ -69,7 +71,10 @@ impl Host {
                 .map_or_else(|| "/tmp/qemu-shared".into(), &absolute),
             qemu_install_dir: var("QEMUMAC_QEMU_INSTALL_DIR")
                 .map_or_else(|| "qemu-install".into(), &absolute),
-            shared_override: var("SHARED_DISK").map(|v| absolute(v).to_string_lossy().into_owned()),
+            system_bin: var("QEMUMAC_SYSTEM_BIN").map_or_else(|| "/usr/bin".into(), &absolute),
+            // As a config's SHARED_DISK, a relative one is in the QemuMac folder.
+            shared_override: var("SHARED_DISK")
+                .map(|v| home.join(v).to_string_lossy().into_owned()),
             caller_dir,
             home,
         })

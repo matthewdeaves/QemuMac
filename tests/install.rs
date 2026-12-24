@@ -54,6 +54,38 @@ fn log(s: &Sandbox) -> String {
 const STABLE: &str = "88504569ca0b866453260fbc01f7990bbbf40b47";
 const RADEON: &str = "623dde310df5666b3673222b0f1710b44ed8e2ba";
 
+/// Homebrew's binutils break a macOS build, so the folder of Apple's tools goes
+/// first for make, ahead of anything on PATH.
+#[test]
+fn a_macos_build_uses_the_systems_own_tools_first() {
+    let s = box_with_tools("macos", RADEON);
+    s.file(
+        "system-bin/make",
+        format!(
+            "#!/bin/sh\necho \"apple-make $*\" >> '{}'\nexec '{}' \"$@\"\n",
+            s.text("log"),
+            s.text("bin/make")
+        ),
+    );
+    std::fs::set_permissions(
+        s.path("system-bin/make"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    s.run(&[
+        "install",
+        "--method",
+        "radeon",
+        "--location",
+        "local",
+        "--yes",
+    ])
+    .ok();
+    let log = log(&s);
+    assert!(log.contains("apple-make -j"), "{log}");
+    assert!(log.contains("apple-make install"), "{log}");
+}
+
 #[test]
 fn packages_on_macos() {
     let s = box_with_tools("macos", STABLE);
