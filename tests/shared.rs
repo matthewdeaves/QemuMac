@@ -7,6 +7,7 @@ use qemumac::lock::DiskLock;
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 const DISK: &str = "home/shared/shared-disk.img";
 
@@ -719,7 +720,17 @@ fn release_waits_its_turn(s: &Sandbox) {
     s.run(&["shared", "release"])
         .failed("The shared disk is in use");
     drop(copying);
-    s.run(&["shared", "release"]).ok().says("released");
+    // A test on another thread that is starting a program holds a copy of the
+    // lock's descriptor until the program has replaced it, so wait.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ran = loop {
+        let ran = s.run(&["shared", "release"]);
+        if ran.code == 0 || Instant::now() > deadline {
+            break ran;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    ran.ok().says("released");
 }
 
 #[test]
