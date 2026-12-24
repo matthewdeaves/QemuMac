@@ -22,13 +22,62 @@ const RADEON_REPO: &str = "https://github.com/matthewdeaves/qemu.git";
 const RADEON_COMMIT: &str = "623dde310df5666b3673222b0f1710b44ed8e2ba";
 const SOURCE: &str = "qemu-source";
 
-const MAC_BUILD: &str = "libffi gettext glib pkg-config pixman ninja meson";
-const MAC_OPTIONAL: &str = "sdl2 sdl2_image libusb gnutls libssh libslirp jpeg libpng";
+/// What configure cannot do without: slirp for the network, and on Linux
+/// ALSA, the audio driver that is always asked for.
+const MAC_BUILD: &str = "libffi gettext glib pkg-config pixman ninja meson libslirp";
 const APT_BUILD: &str = "git build-essential python3 python3-venv python3-dev ninja-build meson \
-     pkg-config libglib2.0-dev libfdt-dev libpixman-1-dev zlib1g-dev";
-const APT_OPTIONAL: &str = "libsdl2-dev libsdl2-image-dev libgtk-3-dev libncurses-dev \
-     libusb-1.0-0-dev libusbredirhost-dev libusbredirparser-dev libpulse-dev libasound2-dev \
-     libpipewire-0.3-dev libslirp-dev libgnutls28-dev nettle-dev libssh-dev libjpeg-dev libpng-dev";
+     pkg-config libglib2.0-dev libfdt-dev libpixman-1-dev zlib1g-dev libslirp-dev libasound2-dev";
+
+/// A feature a source build can have: the names pkg-config knows its library
+/// by, what configure is then told, and the brew and apt packages that bring
+/// it ("" where the system already has it, or cannot). Never required.
+type Feature = (
+    &'static [&'static str],
+    &'static str,
+    &'static str,
+    &'static str,
+);
+const FEATURES: [Feature; 9] = [
+    (&["sdl2"], "--enable-sdl", "sdl2", "libsdl2-dev"),
+    (
+        &["SDL2_image"],
+        "--enable-sdl-image",
+        "sdl2_image",
+        "libsdl2-image-dev",
+    ),
+    (&["gtk+-3.0"], "--enable-gtk", "", "libgtk-3-dev"),
+    (
+        &["ncursesw", "ncurses"],
+        "--enable-curses",
+        "",
+        "libncurses-dev",
+    ),
+    (&["gnutls"], "--enable-gnutls", "gnutls", "libgnutls28-dev"),
+    (
+        &["libpng", "libpng16"],
+        "--enable-png",
+        "libpng",
+        "libpng-dev",
+    ),
+    (
+        &["libusb-1.0"],
+        "--enable-libusb",
+        "libusb",
+        "libusb-1.0-0-dev",
+    ),
+    (
+        &["libusbredirparser-0.5"],
+        "--enable-usb-redir",
+        "",
+        "libusbredirhost-dev libusbredirparser-dev",
+    ),
+    (&["libssh"], "--enable-libssh", "libssh", "libssh-dev"),
+];
+/// Linux audio drivers beside ALSA: the library, QEMU's name, the apt package.
+const AUDIO: [(&str, &str, &str); 2] = [
+    ("libpulse", "pa", "libpulse-dev"),
+    ("libpipewire-0.3", "pipewire", "libpipewire-0.3-dev"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -122,6 +171,19 @@ fn install_packages(host: &Host, o: &Options, method: Method) -> Result<()> {
     Ok(())
 }
 
+/// The packages of the features, for brew or for apt.
+fn optional_packages(macos: bool) -> String {
+    let mut packages: Vec<&str> = FEATURES
+        .iter()
+        .map(|&(_, _, brew, apt)| if macos { brew } else { apt })
+        .collect();
+    if !macos {
+        packages.extend(AUDIO.iter().map(|a| a.2));
+    }
+    packages.retain(|p| !p.is_empty());
+    packages.join(" ")
+}
+
 fn build_dependencies(host: &Host) -> Result<()> {
     let optional = |result: Result<()>| {
         if let Err(e) = result {
@@ -133,10 +195,10 @@ fn build_dependencies(host: &Host) -> Result<()> {
     };
     if host.macos {
         brew(MAC_BUILD)?;
-        optional(brew(MAC_OPTIONAL))
+        optional(brew(&optional_packages(true)))
     } else {
         apt(APT_BUILD)?;
-        optional(apt(APT_OPTIONAL))
+        optional(apt(&optional_packages(false)))
     }
 }
 
@@ -220,43 +282,20 @@ pub fn configure_args(prefix: &str, macos: bool, has: &dyn Fn(&[&str]) -> bool) 
         "--disable-docs".into(),
         "--disable-guest-agent".into(),
     ];
-    let mut add = |a: &str| args.push(a.into());
+    args.push("--enable-slirp".into());
+    args.push("--disable-nettle".into());
     if macos {
-        add("--enable-cocoa");
+        args.push("--enable-cocoa".into());
     }
-    for (libs, flag) in [
-        (&["sdl2"][..], "--enable-sdl"),
-        (&["SDL2_image"], "--enable-sdl-image"),
-        (&["gtk+-3.0"], "--enable-gtk"),
-        (&["ncursesw", "ncurses"], "--enable-curses"),
-    ] {
-        if has(libs) {
-            add(flag);
-        }
-    }
+    let wanted = FEATURES.iter().filter(|(libs, ..)| has(libs));
+    args.extend(wanted.map(|&(_, flag, ..)| flag.to_string()));
     let mut audio = if macos { "coreaudio" } else { "alsa" }.to_string();
-    if !macos {
-        if has(&["libpulse"]) {
-            audio += ",pa";
-        }
-        if has(&["libpipewire-0.3"]) {
-            audio += ",pipewire";
+    for (lib, driver, _) in AUDIO {
+        if !macos && has(&[lib]) {
+            audio = audio + "," + driver;
         }
     }
-    add(&format!("--audio-drv-list={audio}"));
-    add("--enable-slirp");
-    add("--disable-nettle");
-    for (libs, flag) in [
-        (&["gnutls"][..], "--enable-gnutls"),
-        (&["libpng", "libpng16"], "--enable-png"),
-        (&["libusb-1.0"], "--enable-libusb"),
-        (&["libusbredirparser-0.5"], "--enable-usb-redir"),
-        (&["libssh"], "--enable-libssh"),
-    ] {
-        if has(libs) {
-            add(flag);
-        }
-    }
+    args.push(format!("--audio-drv-list={audio}"));
     args
 }
 
@@ -477,3 +516,7 @@ pub fn install(host: &Host, o: &Options) -> Result<()> {
     ui::info(&format!("Next: {} run", ui::me()));
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/install.rs"]
+mod tests;
