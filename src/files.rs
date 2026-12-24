@@ -124,16 +124,18 @@ pub fn place_new(from: &Path, to: &Path) -> Result<()> {
             let _ = fs::remove_file(from);
             Ok(())
         }
-        Err(_) => {
-            // Claim the name first: the rename then replaces only that claim.
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(to)
-                .map_err(|_| taken())?;
-            fs::rename(from, to).context(|| format!("Could not write {}", to.display()))
-        }
+        Err(_) => claim_and_move(from, to).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => taken(),
+            _ => Fail::new(format!("Could not write {}: {e}", to.display())),
+        }),
     }
+}
+
+/// Without hard links: claim the name first, so that the rename then replaces
+/// only that claim and never a file another program made.
+fn claim_and_move(from: &Path, to: &Path) -> std::io::Result<()> {
+    OpenOptions::new().write(true).create_new(true).open(to)?;
+    fs::rename(from, to)
 }
 
 /// The first `n` bytes, fewer if the file is shorter.
@@ -174,3 +176,7 @@ pub fn same_contents(a: &Path, b: &Path) -> bool {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/files.rs"]
+mod tests;
