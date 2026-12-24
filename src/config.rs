@@ -286,6 +286,11 @@ fn double_quoted<'a>(mut rest: &'a str, home: &str, value: &mut String) -> Word<
     }
 }
 
+/// An unquoted character a shell would not take as part of the word.
+fn ends_word(c: char) -> bool {
+    c.is_ascii_whitespace() || ";&|<>()[]".contains(c)
+}
+
 /// What a shell would take as one assignment's value, without running anything.
 /// Returns the value and what is left of the line.
 fn value_of<'a>(text: &'a str, home: &str) -> std::result::Result<(String, &'a str), &'static str> {
@@ -307,7 +312,7 @@ fn value_of<'a>(text: &'a str, home: &str) -> std::result::Result<(String, &'a s
             '\\' => literal(&rest[1..], &mut value)?,
             '$' => expand(rest, home, &mut value)?,
             '`' => return Err(EXPANDS),
-            c if c.is_ascii_whitespace() || ";&|<>()[]".contains(c) => break,
+            c if ends_word(c) => break,
             _ => literal(rest, &mut value)?,
         };
     }
