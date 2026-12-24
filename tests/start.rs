@@ -230,7 +230,12 @@ fn first_boot_help_for_each_installer() {
         );
         s.file("cd", "cd");
         s.file("home/iso/custom-software.json", custom);
-        s.vm(key, &[PPC, &format!("DEFAULT_INSTALLER=\"{key}\"")]);
+        let arch = if key == "apple_legacy_recovery" {
+            M68K
+        } else {
+            PPC
+        };
+        s.vm(key, &[arch, &format!("DEFAULT_INSTALLER=\"{key}\"")]);
         // The commands are whole: this test runs from outside the folder, so
         // the CD has its full path.
         let ran = s.run(&["run", key]).ok();
@@ -821,4 +826,20 @@ fn each_disk_is_made_in_its_own_format() {
         })
         .collect();
     assert_eq!(made, [("qcow2", "10G"), ("raw", "512M")]);
+}
+
+/// An installer for the other processor cannot boot: refused before a disk is
+/// made or anything is downloaded, by the start and by doctor alike.
+#[test]
+fn an_installer_for_the_other_processor_is_refused() {
+    let s = Sandbox::new();
+    s.vm(
+        "t",
+        &["ARCH=ppc", "DEFAULT_INSTALLER=\"apple_legacy_recovery\""],
+    );
+    s.run(&["run", "t", "-y"])
+        .failed("is for m68k, not ppc")
+        .says("--iso");
+    assert!(!s.exists("home/vms/t/hdd.qcow2"));
+    s.run(&["doctor"]).says("is for m68k, not ppc");
 }

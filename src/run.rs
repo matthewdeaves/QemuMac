@@ -254,11 +254,29 @@ pub fn start_problem(host: &Host, conf: &str) -> Result<Option<String>> {
     let Some(bin) = local_or_path(host, &name) else {
         crate::fail!("needs {name}, which is not installed");
     };
-    let key = &config.default_installer;
-    if !key.is_empty() && catalog::database()?.find(key, Kind::Cd).is_none() {
-        crate::fail!("DEFAULT_INSTALLER=\"{key}\" in {conf} is not in the software database");
+    if !config.default_installer.is_empty() {
+        default_installer(conf, &config, &catalog::database()?)?;
     }
     preflight(host, conf, &config, &bin)
+}
+
+/// The database entry DEFAULT_INSTALLER names, if a Mac of this kind can boot
+/// it. An entry of the user's own that names no processor is taken as it is.
+fn default_installer(conf: &str, c: &Config, db: &Database) -> Result<Item> {
+    let key = &c.default_installer;
+    let named = format!("DEFAULT_INSTALLER=\"{key}\" in {conf}");
+    let advice = "Fix or remove that line, or pass --iso.";
+    let Some(item) = db.find(key, Kind::Cd) else {
+        crate::fail!("{named} is not in the software database. {advice}");
+    };
+    let arch = c.arch.name();
+    if !item.architectures.is_empty() && !item.architectures.iter().any(|a| a == arch) {
+        crate::fail!(
+            "{named} is for {}, not {arch}. {advice}",
+            item.architectures.join(" and ")
+        );
+    }
+    Ok(item)
 }
 
 /// A backend this QEMU was not built with stops it after the disks are made.
@@ -427,15 +445,10 @@ impl Vm<'_> {
 
     /// Download the VM's default installer and boot from it.
     fn first_run_installer(&self, media: &mut Media) -> Result<()> {
-        let (key, conf) = (&self.config.default_installer, &self.conf);
         ui::header("Setting up first-run installer");
         ui::info("VM appears to be new - setting up installer media automatically");
         // Stop here, before any disk exists.
-        let Some(item) = self.installer(&catalog::database()?) else {
-            crate::fail!(
-                "DEFAULT_INSTALLER=\"{key}\" in {conf} is not in the software database. Fix or remove that line, or pass --iso."
-            );
-        };
+        let item = default_installer(&self.conf, &self.config, &catalog::database()?)?;
         let item = item.checked()?;
         let path = item.destination();
         if !Path::new(&path).is_file() {
