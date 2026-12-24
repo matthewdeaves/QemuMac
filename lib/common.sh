@@ -3,9 +3,6 @@
 # QemuMac Common Library - Shared utilities for all QemuMac scripts
 #
 
-# shellcheck source=lib/disk-lock.sh
-source "$(dirname "${BASH_SOURCE[0]}")/disk-lock.sh"
-
 # Configuration constants. Consumed by the scripts that source this library,
 # which shellcheck analyses separately - hence the directive.
 # shellcheck disable=SC2034
@@ -16,6 +13,9 @@ SOFTWARE_DATABASE="iso/software-database.json"
 CUSTOM_SOFTWARE_DATABASE="iso/custom-software.json"
 M68K_ROM="roms/800.ROM"
 LOCAL_QEMU_DIR="qemu-install"     # install-deps.sh "local" source builds
+
+# shellcheck source=lib/disk-lock.sh
+source "$(dirname "${BASH_SOURCE[0]}")/disk-lock.sh"
 
 # Color constants for consistent output (gracefully handle missing terminal)
 # No colour codes in a redirected stdout or stderr.

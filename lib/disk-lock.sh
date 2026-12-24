@@ -146,6 +146,7 @@ lock_disk() {
     fi
     # Appended, not renamed over: the name never leaves the folder.
     { printf 'held\n' >> "$mine"; } 2>/dev/null || { rm -f "$mine"; return 2; }
+    # shellcheck disable=SC2034  # read by the caller
     LOCK_WHY=""
 }
 

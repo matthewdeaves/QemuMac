@@ -2733,7 +2733,11 @@ test_shared_disk_refusals() {
         out=$(linux_env "$box" ./mount-shared.sh $cmd 2>&1)
         assert_contains "$out" "Process ${holder} has it" "${cmd%% *} waits its turn"
     done
-    out=$(env OSTYPE=darwin SHARED_DISK="$box/shared.img" HOME="$box" ./mount-shared.sh 2>&1)
+    for cmd in hmount hpwd humount hls hcopy hdel hrename hdiutil; do
+        stub "$box/bin/$cmd" 'exit 1'
+    done
+    out=$(env OSTYPE=darwin SHARED_DISK="$box/shared.img" HOME="$box" PATH="$box/bin:$PATH" \
+        ./mount-shared.sh 2>&1)
     assert_contains "$out" "Process ${holder} has it" "so does opening it on macOS"
     kill "$holder" 2>/dev/null
     rm "$box/shared.img.lock.${holder}-1"
