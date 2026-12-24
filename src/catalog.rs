@@ -73,8 +73,31 @@ pub fn radeon_firmware() -> Result<()> {
 /// A new QemuMac folder gets the shipped VMs. One that has a vms folder is the
 /// user's to arrange.
 pub fn first_use() -> Result<()> {
-    if Path::new("vms").is_dir() {
+    new_folder(Path::new("vms"), SHIPPED_VMS)
+}
+
+/// Make `folder` with all of `files` in it, or not at all: it is filled under
+/// another name and renamed, so that a first use that is interrupted or fails
+/// is simply done again by the next.
+fn new_folder(folder: &Path, files: &[(&str, &[u8])]) -> Result<()> {
+    if folder.is_dir() {
         return Ok(());
     }
-    write_missing(SHIPPED_VMS)
+    let temp = files::Temp::folder(files::parent(folder))?;
+    for (name, bytes) in files {
+        let cannot = || format!("Could not write {name} (set QEMUMAC_HOME to a folder of yours)");
+        let below = Path::new(name).strip_prefix(folder).context(cannot)?;
+        let path = temp.path.join(below);
+        fs::create_dir_all(files::parent(&path)).context(cannot)?;
+        fs::write(&path, bytes).context(cannot)?;
+    }
+    match fs::rename(&temp.path, folder) {
+        // Another QemuMac made it meanwhile.
+        Err(_) if folder.is_dir() => Ok(()),
+        done => done.context(|| format!("Could not make the folder {}", folder.display())),
+    }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/catalog.rs"]
+mod tests;
