@@ -524,3 +524,17 @@ fn a_disk_size_that_cannot_be_made_is_named_and_leaves_nothing() {
     assert!(!s.exists("home/shared/shared-disk.img"));
     assert!(!s.exists("home/vms/big/hdd.qcow2"));
 }
+
+/// A VM that is up holds its own port, so it is asked about first.
+#[test]
+fn a_running_vm_is_called_running_not_a_port_clash() {
+    let s = Sandbox::new();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    s.installed("p", &[PPC, &format!("SSH_PORT=\"{port}\"")]);
+    let running = common::hold_open(&s.path("home/vms/p/hdd.qcow2"));
+    s.run(&["run", "p"])
+        .failed("already running")
+        .never("cannot be used");
+    drop(running);
+}
