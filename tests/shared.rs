@@ -621,6 +621,8 @@ fn hfs_a_listing_that_fails_is_a_failure() {
 }
 
 #[test]
+// macOS will not make a file whose name is not UTF-8, as this one must.
+#[cfg(target_os = "linux")]
 fn linux_names_suit_the_volume() {
     use std::os::unix::ffi::OsStringExt;
     let s = linux_box();
