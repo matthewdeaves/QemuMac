@@ -367,3 +367,32 @@ fn another_disk_is_named_in_the_printed_commands() {
     s.run_env(&[("SHARED_DISK", "my disk.img")], &["shared", "release"])
         .ok();
 }
+
+/// A real HFS tool that fails for some of its arguments.
+fn failing(s: &Sandbox, tool: &str, when: &str) {
+    s.stub(
+        tool,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in {when}) echo boom >&2; exit 1 ;; esac\nexec /usr/bin/{tool} \"$@\"\n"
+        ),
+    );
+}
+
+#[test]
+fn hfs_each_step_of_a_replacement_can_fail_without_loss() {
+    for (tool, when, told) in [
+        // Reading the old file back, to compare.
+        ("hcopy", ":*|-r|-m", "so it was left alone"),
+        ("hdel", "*", "Could not replace 'x'"),
+        ("hrename", "*", "Could not rename the new copy"),
+        ("hls", "*", "Could not read the shared disk"),
+    ] {
+        let Some(s) = hfs_box() else { return };
+        s.file("x", "old");
+        s.run(&["shared", "put", "x"]).ok();
+        s.file("x", "new");
+        failing(&s, tool, when);
+        s.run(&["shared", "put", "x", "--replace"]).failed(told);
+        assert!(released(&s), "{tool}");
+    }
+}

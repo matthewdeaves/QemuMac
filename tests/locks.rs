@@ -280,3 +280,49 @@ fn a_lock_that_cannot_be_made_refuses() {
     fs::create_dir(s.path("home/vms/p/hdd.qcow2.qemumac.lock")).unwrap();
     s.run(&["run", "p"]).failed("Cannot use the lock file");
 }
+
+#[test]
+fn what_cannot_be_read_about_attachments_is_unknown() {
+    let s = Sandbox::macos();
+    s.installed("p", &[PPC]);
+    // hdiutil cannot be run at all.
+    s.stub("hdiutil", "#!/no/such/shell\n");
+    s.run(&["run", "p"]).failed("Cannot tell");
+    s.stub("hdiutil", "#!/bin/sh\nexit 0\n");
+    fs::create_dir_all(s.path("user/.hcwd")).unwrap();
+    s.run(&["run", "p"]).failed("Cannot tell");
+}
+
+#[test]
+fn fuser_answers_when_there_is_no_lsof() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    let only_stubs = |s: &Sandbox| {
+        let mut c = s.command(&["run", "p"]);
+        let out = c.env("PATH", s.path("bin")).output().unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    fs::remove_file(s.path("bin/lsof")).ok();
+    assert!(only_stubs(&s).contains("Cannot tell"), "neither tool");
+    s.stub("fuser", "#!/bin/sh\necho \"$1:\" >&2; exit 0\n");
+    assert!(only_stubs(&s).contains("already running"));
+    s.stub("fuser", "#!/bin/sh\necho 'cannot stat' >&2; exit 1\n");
+    assert!(only_stubs(&s).contains("Cannot tell"));
+}
+
+#[test]
+fn another_disks_shell_lock_is_not_this_ones() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    let me = std::process::id();
+    let text = format!("{}\n\nheld\n", hostname());
+    let others = [
+        format!("home/vms/p/other.img.lock.{me}-1"),
+        "home/vms/p/hdd.qcow2.lock.notes".to_string(),
+    ];
+    for o in &others {
+        s.file(o, &text);
+    }
+    s.run(&["run", "p"]).ok();
+    assert!(others.iter().all(|o| s.exists(o)));
+}

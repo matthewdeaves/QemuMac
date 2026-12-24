@@ -143,3 +143,50 @@ fn doctor_reports_and_changes_nothing() {
     fs::remove_file(s.path("home/roms/800.ROM")).unwrap();
     s.run(&["doctor"]).says("downloaded when");
 }
+
+#[test]
+fn the_shipped_radeon_firmware_is_what_its_list_says() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/roms/radeon");
+    let check = |tool: &str, args: &[&str]| {
+        std::process::Command::new(tool)
+            .args(args)
+            .current_dir(dir)
+            .output()
+    };
+    // macOS has shasum, Linux has both.
+    let out = check("shasum", &["-c", "SHA1SUMS"])
+        .or_else(|_| check("sha1sum", &["-c", "SHA1SUMS"]))
+        .expect("shasum or sha1sum");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// The CI check of the list's addresses fails only for one that is gone.
+#[test]
+fn the_url_check_fails_only_for_a_gone_address() {
+    let s = Sandbox::new();
+    s.stub("jq", "#!/bin/sh\necho http://example.invalid/a\n");
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/ci/check-database-urls.sh"
+    );
+    for (answer, passes) in [
+        ("200", true),
+        ("500", true),
+        ("000", true),
+        ("404", false),
+        ("410", false),
+    ] {
+        s.stub("curl", &format!("#!/bin/sh\necho {answer}\n"));
+        let path = format!("{}:/usr/bin:/bin", s.text("bin").trim_end_matches('/'));
+        let out = std::process::Command::new("bash")
+            .arg(script)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), passes, "{answer}");
+    }
+}

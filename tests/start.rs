@@ -393,7 +393,10 @@ fn a_disk_qemu_img_will_not_report_on_counts_as_used() {
     let s = Sandbox::new();
     s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
     s.file("home/vms/t/hdd.qcow2", "");
-    s.stub("qemu-img", "#!/bin/sh\nexit 1\n");
+    s.stub(
+        "qemu-img",
+        "#!/bin/sh\n[ \"$1\" = create ] && { : > \"$4\"; exit 0; }\nexit 1\n",
+    );
     s.run(&["run", "t"]).ok().never("First boot");
     assert_eq!(s.names("home/iso"), Vec::<String>::new());
 }
