@@ -20,6 +20,7 @@ fn patterns_are_escaped_for_hfsutils() {
 fn what_hls_says() {
     assert_eq!(entry_of(":name\n"), Some(Entry::File));
     assert_eq!(entry_of(":name:\n"), Some(Entry::Folder));
+    assert_eq!(entry_of(":\n"), Some(Entry::File));
     assert_eq!(
         entry_of("hls: \":x\": no such file or directory\n"),
         Some(Entry::None)
@@ -67,5 +68,8 @@ fn free_space() {
     disk[1064..1068].copy_from_slice(&512u32.to_be_bytes());
     disk[1072..1076].copy_from_slice(&3u32.to_be_bytes());
     assert_eq!(free_bytes(&disk), Some(1536));
+    disk[1064..1068].copy_from_slice(&0x0102_0304u32.to_be_bytes());
+    disk[1072..1076].copy_from_slice(&2u32.to_be_bytes());
+    assert_eq!(free_bytes(&disk), Some(0x0204_0608));
     assert_eq!(free_bytes(&disk[..1500]), None);
 }

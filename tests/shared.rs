@@ -744,3 +744,10 @@ fn hfs_release_does_not_cut_a_copy_short() {
     let Some(s) = hfs_box() else { return };
     release_waits_its_turn(&s);
 }
+
+#[test]
+fn a_folder_is_not_a_shared_disk() {
+    let s = Sandbox::new();
+    std::fs::create_dir_all(s.path("home/shared/shared-disk.img")).unwrap();
+    s.run(&["shared", "ls"]).failed("Shared disk not found");
+}
