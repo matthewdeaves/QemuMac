@@ -233,9 +233,14 @@ fn first_boot_help_for_each_installer() {
         s.vm(key, &[PPC, &format!("DEFAULT_INSTALLER=\"{key}\"")]);
         // The commands are whole: this test runs from outside the folder, so
         // the CD has its full path.
-        s.run(&["run", key])
-            .ok()
-            .says(step)
+        let ran = s.run(&["run", key]).ok();
+        let note = "only one kind of volume";
+        assert_eq!(
+            ran.err.contains(note) || ran.out.contains(note),
+            key == "apple_legacy_recovery",
+            "{key}"
+        );
+        ran.says(step)
             .says(&format!("run {key} --iso "))
             // Quoted where its name needs it.
             .says(&format!("{}/", s.text("home/iso")));
@@ -671,6 +676,9 @@ fn linux_picks_sound_only_where_there_is_some() {
     assert!(alsa(&s).arg("alsa,id=audio0"));
     s.stub("pactl", "#!/bin/sh\nexit 0\n");
     assert!(s.run(&["run", "p"]).ok().arg("pa,id=audio0"));
+    // The Quadra's sound chip is always given somewhere to play.
+    s.installed("q", &[M68K]);
+    assert!(s.run(&["run", "q"]).ok().arg("pa,id=audio0"));
 }
 
 #[test]
