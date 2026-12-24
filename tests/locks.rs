@@ -293,6 +293,9 @@ fn a_vm_the_shell_version_started_keeps_its_disk() {
             ran.says("called 'elsewhere'")
                 .says(&format!("called '{host}'"))
                 .says("delete that file");
+        } else if text.is_empty() {
+            // One that names no computer is not said to be on another.
+            ran.says("If you are sure").never("called");
         }
         assert!(s.exists(&lock), "{text:?}");
         fs::remove_file(s.path(&lock)).unwrap();

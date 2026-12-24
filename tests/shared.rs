@@ -231,6 +231,16 @@ fn a_disk_that_cannot_be_read_is_never_called_unformatted() {
         }
     }
     mode(0o600);
+    // Not even its size can be asked for: that is not "there is no disk".
+    s.file("shut/disk", mac_disk());
+    let shut = |m| fs::set_permissions(s.path("shut"), fs::Permissions::from_mode(m)).unwrap();
+    shut(0o000);
+    if File::open(s.path("shut/disk")).is_err() {
+        s.run(&["shared", "mount", "--disk", "shut/disk"])
+            .failed("Could not read the shared disk")
+            .never("not found");
+    }
+    shut(0o700);
 }
 
 #[test]
