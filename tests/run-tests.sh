@@ -3143,6 +3143,55 @@ test_refusals_and_messages() {
     rm -rf "$box" "$dir" iso/custom-software.json iso/_test_say.iso src.iso
 }
 
+# The answers that keep a disk or a file safe, asked of the functions directly.
+test_library_guards() {
+    suite "guards in lib/" || return 0
+
+    local box disk out holder
+    box=$(tool_dir)
+    disk="$box/d.img"
+    : > "$disk"
+    mkdir -p "$box/sys/loop0/loop/backing_file" "$box/home/.hcwd" "$box/bin"
+
+    out=$(QEMUMAC_SYSFS_BLOCK="$box/sys" bash -c "source lib/common.sh; disk_loop_attached '$disk'; echo \$?")
+    assert_eq "$out" "2" "a loop device that cannot be read is unknown, not free"
+    out=$(HOME="$box/home" bash -c "source lib/common.sh; hfs_listed '$disk'; echo \$?")
+    assert_eq "$out" "2" "nor is a .hcwd that cannot be read"
+    rmdir "$box/home/.hcwd"
+    stub "$box/bin/hdiutil" 'exit 1'
+    out=$(HOME="$box/home" PATH="$box/bin:$PATH" bash -c "source lib/common.sh; disk_attached_macos '$disk'; echo \$?")
+    assert_eq "$out" "2" "nor when hdiutil fails"
+    rm "$box/bin/hdiutil"
+    out=$(HOME="$box/home" bash -c "source lib/common.sh; command_exists hdiutil || { disk_attached_macos '$disk'; echo \$?; }")
+    [[ -z "$out" ]] || assert_eq "$out" "2" "or is missing"
+
+    # An entry named 0-0 sorts first: every other trying process gives way.
+    local look="source lib/common.sh; look_for_holders '$disk' '$disk.lock.0-0'; echo \$?"
+    sleep 30 &
+    holder=$!
+    printf '%s\n\nheld\n' "$(uname -n)" > "$disk.lock.${holder}-1"
+    assert_eq "$(bash -c "$look")" "1" "a live process that holds the lock has it"
+    printf '%s\n\n' "$(uname -n)" > "$disk.lock.${holder}-1"
+    assert_eq "$(bash -c "$look")" "3" "one still trying, after us, is waited for"
+    printf '%s\nanother start\nheld\n' "$(uname -n)" > "$disk.lock.${holder}-1"
+    assert_eq "$(bash -c "$look")" "0" "a number that is another process now holds nothing"
+    assert_file_missing "$disk.lock.${holder}-1" "and the entry is removed"
+    printf 'elsewhere\n\nheld\n' > "$disk.lock.${holder}-1"
+    assert_eq "$(bash -c "$look")" "1" "another computer's entry is believed"
+    rm "$disk.lock.${holder}-1"
+    printf '%s\n\nheld\n' "$(uname -n)" > "$box/other.img.lock.${holder}-1"
+    printf '%s\n\nheld\n' "$(uname -n)" > "$disk.lock.notes"
+    assert_eq "$(bash -c "$look")" "0" "another disk's lock and other files are not ours"
+    ln -s d.img "$box/link1"
+    ln -s "$box/link1" "$box/link2"
+    assert_eq "$(bash -c "source lib/common.sh; link_target '$box/link2'")" "$disk" "links are followed to the disk"
+    kill "$holder" 2>/dev/null
+
+    out=$(bash -c "source lib/common.sh; ITEM_URL=u ITEM_KEY=k ITEM_NICE=n ITEM_FILENAME=../x; require_download_fields; echo TAKEN" 2>&1)
+    assert_not_contains "$out" "TAKEN" "a database file name with a path is refused"
+    rm -rf "$box"
+}
+
 test_installer_checks() {
     suite "what the installer checks" || return 0
 
@@ -3252,6 +3301,7 @@ main() {
     test_files_guards
     test_changes_during_download
     test_refusals_and_messages
+    test_library_guards
     test_installer_checks
     test_checks_again_after_download
 
