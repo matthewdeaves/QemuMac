@@ -13,15 +13,15 @@
 
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO_ROOT" || exit 1
+# shellcheck source=tests/sandbox.sh
+source "$(dirname "${BASH_SOURCE[0]}")/sandbox.sh"
 
 FILTER="${1:-}"
 TESTS_RUN=0
 TESTS_FAILED=0
 STUB_DIR=""
 SANDBOX=""
-PLACEHOLDER_ROM=""
+REPO_ROOT=""
 
 if [[ -t 1 ]]; then
     R=$'\033[31m'; G=$'\033[32m'; Y=$'\033[33m'; N=$'\033[0m'
@@ -36,26 +36,27 @@ fi
 # Invoked via the EXIT trap below.
 # shellcheck disable=SC2329
 cleanup() {
+    cd / || return 0
     [[ -n "$STUB_DIR" && -d "$STUB_DIR" ]] && rm -rf "$STUB_DIR"
     [[ -n "$SANDBOX" && -d "$SANDBOX" ]] && rm -rf "$SANDBOX"
-    [[ -n "$PLACEHOLDER_ROM" && -f "$PLACEHOLDER_ROM" ]] && rm -f "$PLACEHOLDER_ROM"
-    rm -rf "$REPO_ROOT/vms/_test_"* 2>/dev/null
+    [[ -n "$REPO_ROOT" && -d "$REPO_ROOT" ]] && rm -rf "$REPO_ROOT"
     return 0
+}
+trap cleanup EXIT
+
+# Everything below runs in a copy of the repo (tests/sandbox.sh).
+enter_sandbox() {
+    REPO_ROOT=$(mktemp -d) || exit 1
+    copy_repo_to "$REPO_ROOT" || { echo "could not copy the repo" >&2; exit 1; }
+    cd "$REPO_ROOT" || exit 1
 }
 
 # The suite must not touch the network. Without a ROM present, run-mac.sh
-# downloads one from archive.org on the first m68k test - which makes the
-# whole suite depend on a third-party host being up and not rate-limiting,
-# and a failed download makes run-mac.sh die() with empty output, failing
-# every m68k assertion for a reason that has nothing to do with the code.
-# Nothing here reads the ROM's contents; it only has to exist.
+# downloads one on the first m68k test. Nothing here reads the ROM's contents;
+# it only has to exist.
 make_placeholder_rom() {
-    [[ -f "$REPO_ROOT/roms/800.ROM" ]] && return 0
-    mkdir -p "$REPO_ROOT/roms"
-    PLACEHOLDER_ROM="$REPO_ROOT/roms/800.ROM"
-    dd if=/dev/zero of="$PLACEHOLDER_ROM" bs=1024 count=1024 2>/dev/null
+    dd if=/dev/zero of="$REPO_ROOT/roms/800.ROM" bs=1024 count=1024 2>/dev/null
 }
-trap cleanup EXIT
 
 # Stub binaries that record how they were called. qemu-system-* prints its
 # argv one item per line; qemu-img creates a real (tiny) file so existence
@@ -577,7 +578,7 @@ exit 0
 STUB
     chmod +x "$STUB_DIR/uname" "$STUB_DIR/mountpoint" "$STUB_DIR/sudo" "$STUB_DIR/mount"
 
-    PATH="$STUB_DIR:$PATH" OSTYPE=linux-gnu SHARED_DISK="$disk" \
+    PATH="$STUB_DIR:$PATH" OSTYPE=linux-gnu SHARED_DISK="$disk" QEMUMAC_MOUNT_POINT="$SANDBOX/mnt" \
         ./mount-shared.sh >/dev/null 2>&1
 
     local argv=""
@@ -612,7 +613,7 @@ STUB
     fi
 
     rm -f "$STUB_DIR/uname" "$STUB_DIR/mountpoint" "$STUB_DIR/sudo" "$STUB_DIR/mount"
-    rmdir /tmp/qemu-shared 2>/dev/null
+    return 0
 }
 
 # The host-side write guard is shared by mount-shared.sh and iso-downloader.sh.
@@ -1535,7 +1536,14 @@ test_radeon_gpu() {
 # ---------------------------------------------------------------------------
 
 main() {
-    command -v jq >/dev/null 2>&1 || { echo "jq is required to run the tests" >&2; exit 1; }
+    local tool missing=""
+    for tool in jq zip unzip curl git; do
+        command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+    done
+    command -v lsof >/dev/null 2>&1 || command -v fuser >/dev/null 2>&1 \
+        || missing="$missing lsof(or-fuser)"
+    [[ -z "$missing" ]] || { echo "The tests need:${missing}" >&2; exit 1; }
+    enter_sandbox
     make_stubs
     make_placeholder_rom
 

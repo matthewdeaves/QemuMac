@@ -7,7 +7,7 @@ set -euo pipefail
 case "$(uname -s)" in
     Linux)
         sudo apt-get update
-        sudo apt-get install -y jq lsof
+        sudo apt-get install -y jq lsof zip unzip
         ;;
     Darwin)
         jq --version   # jq and lsof ship with the macOS runner image

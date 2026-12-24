@@ -17,8 +17,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_os Linux
 
 cleanup() {
-    pkill -f 'qemu-system-m68k' 2>/dev/null || true
-    rm -rf vms/src_m68k
+    stop_vm
+    remove_sandbox
 }
 trap cleanup EXIT
 
@@ -48,11 +48,11 @@ CD_SCSI_ID=3
 CONF
 
 log="${TMPDIR:-/tmp}/qemumac-src.log"
-xvfb-run -a ./run-mac.sh --config vms/src_m68k/src_m68k.conf > "$log" 2>&1 &
+start_vm "$log" xvfb-run -a ./run-mac.sh --config vms/src_m68k/src_m68k.conf
 sleep 25
 
 grep -q "local QEMU build" "$log" || { cat "$log"; fail "did not use ./qemu-install"; }
-pgrep -f qemu-system-m68k >/dev/null || { cat "$log"; fail "the source-built QEMU did not start"; }
-pkill -f qemu-system-m68k || true
+vm_process m68k >/dev/null || { cat "$log"; fail "the source-built QEMU did not start"; }
+stop_vm
 
 printf '\nLinux source build: OK\n'

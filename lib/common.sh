@@ -6,7 +6,7 @@
 # Configuration constants. Consumed by the scripts that source this library,
 # which shellcheck analyses separately - hence the directive.
 # shellcheck disable=SC2034
-SHARED_MOUNT_POINT="/tmp/qemu-shared"
+SHARED_MOUNT_POINT="${QEMUMAC_MOUNT_POINT:-/tmp/qemu-shared}"
 # shellcheck disable=SC2034
 DEFAULT_SHARED_DISK="shared/shared-disk.img"
 

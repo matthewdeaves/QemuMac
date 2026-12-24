@@ -18,6 +18,7 @@ set -Eeuo pipefail
 # shellcheck source=tests/ci/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_os Darwin
+trap remove_sandbox EXIT
 
 # ---------------------------------------------------------------------------
 

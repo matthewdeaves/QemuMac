@@ -18,13 +18,16 @@ set -Eeuo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_os Linux
 
-DISK="shared/shared-disk.img"
-MOUNT_POINT="/tmp/qemu-shared"
+# A disk and mount point of this test's own, inside the copy of the repo.
+DISK="shared/ci-disk.img"
+MOUNT_POINT="$CI_REPO_ROOT/mnt"
+export SHARED_DISK="$DISK" QEMUMAC_MOUNT_POINT="$MOUNT_POINT"
 
 cleanup() {
-    mountpoint -q "$MOUNT_POINT" 2>/dev/null && sudo umount "$MOUNT_POINT" 2>/dev/null
-    rm -f "$DISK" .qemumac-ci-lib.sh .qemumac-ci-delivery.sh
-    return 0
+    if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
+        sudo umount "$MOUNT_POINT" || return 0   # never delete a mounted tree
+    fi
+    remove_sandbox
 }
 trap cleanup EXIT
 

@@ -21,11 +21,10 @@ require_os Darwin
 QEMU="qemu-install/bin/qemu-system-ppc"
 REC_DIR=""
 
-# No pkill: the test's QEMU runs in the foreground and quits itself, and a
-# pattern match would also kill a VM the user has running from the same build.
+# Nothing to kill: the test's QEMU runs in the foreground and quits itself.
 cleanup() {
     [[ -n "$REC_DIR" ]] && rm -rf "$REC_DIR"
-    rm -rf vms/ci_radeon
+    remove_sandbox
 }
 trap cleanup EXIT
 

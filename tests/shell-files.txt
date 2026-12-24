@@ -8,6 +8,7 @@ install-deps.sh
 mount-shared.sh
 lib/common.sh
 tests/run-tests.sh
+tests/sandbox.sh
 tests/ci/shell-files.sh
 tests/ci/linux-integration.sh
 tests/ci/linux-shared-disk.sh

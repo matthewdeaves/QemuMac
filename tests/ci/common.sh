@@ -9,8 +9,44 @@
 #
 
 # Repo root, so callers can source this and immediately be in the right place.
-CI_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Each script runs in a copy of the repo (tests/sandbox.sh): installing,
+# building QEMU and booting VMs there leaves the user's own checkout alone.
+# shellcheck source=tests/sandbox.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../sandbox.sh"
+CI_SOURCE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CI_REPO_ROOT="$(mktemp -d)" || exit 1
+copy_repo_to "$CI_REPO_ROOT" || exit 1
+# A ROM the user already has saves a download. It is only read.
+if [[ -f "$CI_SOURCE_ROOT/roms/800.ROM" ]]; then
+    cp "$CI_SOURCE_ROOT/roms/800.ROM" "$CI_REPO_ROOT/roms/"
+fi
 cd "$CI_REPO_ROOT" || exit 1
+
+# Call from each script's EXIT trap.
+remove_sandbox() {
+    cd / && rm -rf "$CI_REPO_ROOT"
+}
+
+# Start a command in its own process group (Linux), so that stopping it stops
+# exactly what this test started, never another QEMU. $1 = log file.
+VM_PID=""
+start_vm() {
+    local log="$1"
+    shift
+    setsid "$@" > "$log" 2>&1 &
+    VM_PID=$!
+}
+# The QEMU inside that group, if it is running: "pid command line".
+vm_process() {
+    [[ -n "$VM_PID" ]] && pgrep -a -g "$VM_PID" -f "qemu-system-$1" | head -1
+}
+stop_vm() {
+    [[ -n "$VM_PID" ]] || return 0
+    kill -- "-$VM_PID" 2>/dev/null
+    wait "$VM_PID" 2>/dev/null
+    VM_PID=""
+    return 0
+}
 
 fail() { echo "::error::$1"; exit 1; }
 warn() { echo "::warning::$1"; }

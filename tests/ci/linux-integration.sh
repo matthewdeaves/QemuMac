@@ -21,8 +21,8 @@ require_os Linux
 RUN_LOG="${TMPDIR:-/tmp}/qemumac-ci-run.log"
 
 cleanup() {
-    pkill -f 'qemu-system-' 2>/dev/null || true
-    rm -rf vms/ci_m68k vms/ci_ppc
+    stop_vm
+    remove_sandbox
 }
 trap cleanup EXIT
 
@@ -63,9 +63,10 @@ CONF
 # not the guest OS.
 boot_vm() {
     local conf="$1" arch="$2"
-    xvfb-run -a ./run-mac.sh --config "$conf" > "$RUN_LOG" 2>&1 &
+    stop_vm
+    start_vm "$RUN_LOG" xvfb-run -a ./run-mac.sh --config "$conf"
     sleep 25
-    pgrep -f "qemu-system-${arch}" >/dev/null
+    vm_process "$arch" >/dev/null
 }
 
 # ---------------------------------------------------------------------------
@@ -106,12 +107,12 @@ if ! boot_vm "$conf" m68k; then
     fi
 fi
 
-cmdline=$(pgrep -af qemu-system-m68k | head -1)
+cmdline=$(vm_process m68k)
 echo "  ${cmdline}"
 case "$cmdline" in *"-display sdl"*) ;; *) fail "expected the SDL backend on Linux" ;; esac
 case "$cmdline" in *"audiodev="*) ;;   *) fail "no audiodev - a soundless host segfaults without one" ;; esac
 case "$cmdline" in *"-bios roms/800.ROM"*) ;; *) fail "the Quadra ROM was not passed" ;; esac
-pkill -f qemu-system-m68k || true
+stop_vm
 
 [[ -f roms/800.ROM ]]           || fail "ROM was not downloaded"
 [[ -f vms/ci_m68k/hdd.qcow2 ]]  || fail "disk image was not created"
@@ -133,13 +134,13 @@ step "Boot a PowerPC VM end to end through run-mac.sh"
 conf=$(make_config ci_ppc ppc)
 boot_vm "$conf" ppc || { cat "$RUN_LOG"; fail "PPC VM did not start"; }
 
-cmdline=$(pgrep -af qemu-system-ppc | head -1)
+cmdline=$(vm_process ppc)
 echo "  ${cmdline}"
 case "$cmdline" in *"-display sdl"*) ;; *) fail "expected the SDL backend on Linux" ;; esac
 case "$cmdline" in *"mac99,via=pmu"*) ;; *) fail "expected the mac99 machine with the PMU" ;; esac
 case "$cmdline" in *"bootindex="*) ;;   *) fail "PPC boot order was not set" ;; esac
 case "$cmdline" in *"800.ROM"*) fail "PPC must not require a ROM" ;; *) ;; esac
-pkill -f qemu-system-ppc || true
+stop_vm
 [[ -f vms/ci_ppc/hdd.qcow2 ]] || fail "PPC disk image was not created"
 echo "ppc: SDL, mac99, bootindex and disk all correct"
 
