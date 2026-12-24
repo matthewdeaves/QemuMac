@@ -318,7 +318,7 @@ fn only_a_cd_that_is_not_there_is_asked_about() {
     custom(&s, &[("cds", "t", ""), ("roms", "r", "")]);
     // Without a terminal the question is taken as agreed; its warning shows
     // whether it was put.
-    let warning = "CD images range";
+    let warning = "This download is 1 MB.";
     let rom = s.run(&["download", "r"]).ok();
     assert!(!rom.err.contains(warning), "{}", rom.err);
     assert_eq!(s.read("home/roms/r.rom"), b"payload");
@@ -376,4 +376,20 @@ fn a_no_to_a_cd_download_fetches_nothing() {
         .says("Download it now?")
         .failed("Nothing downloaded");
     assert!(isos(&s).is_empty() && !s.exists("home/vms/v/hdd.qcow2"));
+}
+
+/// Trying again, or another address, would not help.
+#[test]
+fn a_full_disk_is_named_as_such() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    item(&s, "src", "t.iso", GOOD);
+    s.stub(
+        "curl",
+        "#!/bin/sh\ncase $1 in -sIL) exit 0 ;; *) exit 23 ;; esac\n",
+    );
+    s.run(&["download", "t", "-y"])
+        .failed("the disk is full")
+        .says(&s.text("home/iso"))
+        .never("Check the connection");
 }

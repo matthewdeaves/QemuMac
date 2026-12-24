@@ -54,7 +54,7 @@ fn to_folder(o: &Options, item: Checked) -> Result<()> {
     let dest = Path::new(&dest);
     if item.kind == Kind::Cd && !dest.is_file() {
         let question = format!("Download '{}' now?", item.name);
-        fetch::confirm_cd(&question, o.yes, "Nothing downloaded.")?;
+        fetch::confirm_cd(&item.url, &question, o.yes, "Nothing downloaded.")?;
     }
     fetch::item_to(item, dest)?;
     if item.kind == Kind::Cd {

@@ -209,9 +209,16 @@ fn an_iso_named_wins_over_the_default_installer() {
     let s = Sandbox::new();
     s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
     s.file("x.iso", "cd");
-    s.run(&["run", "t", "--iso", "x.iso"])
+    let ran = s
+        .run(&["run", "t", "--iso", "x.iso"])
         .ok()
         .says("instead of the default installer");
+    // The disk is empty, so it boots from the CD without being told to.
+    assert!(
+        ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"),
+        "{}",
+        ran.out
+    );
     assert_eq!(s.names("home/iso"), Vec::<String>::new());
 }
 
@@ -842,4 +849,37 @@ fn an_installer_for_the_other_processor_is_refused() {
         .says("--iso");
     assert!(!s.exists("home/vms/t/hdd.qcow2"));
     s.run(&["doctor"]).says("is for m68k, not ppc");
+}
+
+#[test]
+fn every_kind_of_cd_image_is_listed_in_either_case() {
+    let s = Sandbox::new();
+    s.installed("t", &[PPC]);
+    let images = ["a.cdr", "b.TOAST", "c.Iso", "d.dmg", "e.IMG", "f.dsk"];
+    for name in images.iter().chain(&["g.zip", "notes"]) {
+        s.file(&format!("home/iso/{name}"), "x");
+    }
+    // Choose the VM, then end the input at the menu of CDs.
+    let ran = s
+        .typed("1\n", &["run"])
+        .says("(.iso, .toast, .cdr, .dmg, .img, .dsk)");
+    let said = format!("{}{}", ran.out, ran.err);
+    for name in images {
+        assert!(said.contains(&format!(") {name}\n")), "{name}: {said}");
+    }
+    assert!(!said.contains("g.zip") && !said.contains("notes"), "{said}");
+}
+
+/// The command is pasted where the message was read, which may be anywhere.
+#[test]
+fn the_release_command_names_the_disk_from_any_folder() {
+    let s = Sandbox::new();
+    s.installed("t", &[PPC, "SHARED_DISK=\"vms/t/my disk.img\""]);
+    s.file("home/vms/t/my disk.img", "x");
+    let open = common::hold_open(&s.path("home/vms/t/my disk.img"));
+    s.run(&["run", "t"]).ok().says(&format!(
+        "shared release --disk '{}'",
+        s.text("home/vms/t/my disk.img")
+    ));
+    drop(open);
 }

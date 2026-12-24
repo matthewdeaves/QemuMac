@@ -92,6 +92,16 @@ impl Host {
         })
     }
 
+    /// A path, as configs write it, as a word of a command typed where the user
+    /// is: from any other folder than QemuMac's, a relative one is made whole.
+    pub fn typed_path(&self, path: &str) -> String {
+        if self.caller_dir == self.home {
+            crate::ui::shell_word(path)
+        } else {
+            crate::ui::shell_word(&self.home.join(path).to_string_lossy())
+        }
+    }
+
     /// Work from the QemuMac folder, so that relative paths in configs mean the
     /// same from anywhere.
     pub fn enter(&self) -> crate::fail::Result<()> {

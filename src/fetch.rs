@@ -51,6 +51,13 @@ pub fn to_file(url: &str, md5: &str, file: &Path) -> Result<()> {
             .arg(file)
             .args(["--url", url]),
     )?;
+    // 23 is curl's "write error": nothing is wrong with the address.
+    if status.code() == Some(23) {
+        crate::fail!(
+            "Download failed: {url}\ncurl could not write it in {}: the disk is full, or the folder cannot be written. Free space (df -h) or fix the folder, then run the command again.",
+            std::path::absolute(files::parent(file)).unwrap_or_default().display()
+        );
+    }
     if !status.success() {
         crate::fail!("Download failed: {url}\nCheck the connection and run the command again. If it keeps failing, the address in the software database may be gone.");
     }
@@ -153,8 +160,11 @@ pub fn item_to(item: Checked, dest: &Path) -> Result<()> {
 }
 
 /// Ask before fetching something as large as a CD.
-pub fn confirm_cd(question: &str, yes: bool, refused: &str) -> Result<()> {
-    ui::info("CD images range from a few hundred MB to several GB.");
+pub fn confirm_cd(url: &str, question: &str, yes: bool, refused: &str) -> Result<()> {
+    match (!yes).then(|| size_of(url)).flatten() {
+        Some(n) => ui::info(&format!("This download is {} MB.", n.div_ceil(1 << 20))),
+        None => ui::info("CD images range from a few hundred MB to several GB."),
+    }
     ui::require_yes(question, true, yes, refused)
 }
 

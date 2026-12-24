@@ -559,6 +559,24 @@ fn a_relative_shared_disk_variable_is_in_the_qemumac_folder() {
     }
 }
 
+/// Seconds of silence are taken for a hang, and interrupted.
+#[test]
+fn a_large_copy_is_said_before_it_is_made() {
+    let s = linux_box();
+    s.file("big", "");
+    File::options()
+        .write(true)
+        .open(s.path("big"))
+        .unwrap()
+        .set_len(16 << 20)
+        .unwrap();
+    s.file("small", "x");
+    s.run(&["shared", "put", "big"])
+        .ok()
+        .says("Copying 'big' (16 MB)...");
+    s.run(&["shared", "put", "small"]).ok().never("Copying '");
+}
+
 #[test]
 fn another_disk_is_named_in_the_printed_commands() {
     let s = linux_box();

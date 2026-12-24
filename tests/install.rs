@@ -160,7 +160,9 @@ fn a_global_build_installs_with_sudo() {
         "global",
         "-y",
     ])
-    .ok();
+    .ok()
+    // Said before the build, not by sudo's prompt half an hour in.
+    .says("Its last step, into /usr/local, needs your password (sudo).");
     let log = log(&s);
     assert!(log.contains("--prefix=/usr/local"), "{log}");
     assert!(log

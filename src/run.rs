@@ -454,7 +454,7 @@ impl Vm<'_> {
         if !Path::new(&path).is_file() {
             ui::info(&format!("'{}' will be downloaded to {path}.", item.name));
             let refused = "Nothing downloaded. Use --iso to supply your own installer.";
-            fetch::confirm_cd("Download it now?", self.yes, refused)?;
+            fetch::confirm_cd(&item.url, "Download it now?", self.yes, refused)?;
         }
         fetch::item_to(item, Path::new(&path))?;
         media.cd = Some(path);
@@ -489,6 +489,10 @@ impl Vm<'_> {
                     "Using the ISO given on the command line instead of the default installer",
                 ),
             }
+        }
+        // An empty disk has nothing to boot, as the menu knows too.
+        if new_vm && media.cd.is_some() {
+            media.boot_cd = true;
         }
         if media.boot_cd && media.cd.is_none() {
             crate::fail!("--boot-from-cd needs a CD: pass --iso <file> too.");
@@ -586,7 +590,7 @@ impl Vm<'_> {
             Use::Busy => {
                 return Ok(Err(format!(
                     "{not} another VM or the host is using it. Close that (or run {}) and restart this VM.",
-                    command_for(disk, "release")
+                    command_for(self.host, disk, "release")
                 )))
             }
             Use::Unknown(why) => {
@@ -614,20 +618,20 @@ impl Vm<'_> {
             .into_iter()
             .find(|(n, _)| self.conf == format!("vms/{n}/{n}.conf"))
             .map_or(self.conf.clone(), |(n, _)| n);
-        format!("{} run {}", ui::me(), ui::shell_word(&vm))
+        let vm = if vm == self.conf {
+            self.host.typed_path(&vm)
+        } else {
+            ui::shell_word(&vm)
+        };
+        format!("{} run {vm}", ui::me())
     }
 
     /// The command that boots `cd`, from wherever the user is.
     fn boot_cd_command(&self, cd: &str) -> String {
-        let path = if self.host.caller_dir == self.host.home {
-            cd.into()
-        } else {
-            self.host.home.join(cd).to_string_lossy().into_owned()
-        };
         format!(
             "{} --iso {} --boot-from-cd",
             self.run_command(),
-            ui::shell_word(&path)
+            self.host.typed_path(cd)
         )
     }
 
@@ -880,6 +884,9 @@ fn first_boot_steps(installer: &str, run: &str) -> Vec<String> {
     out
 }
 
+/// What the menu takes for a CD image, in either case.
+const CD_EXTENSIONS: [&str; 6] = ["iso", "toast", "cdr", "dmg", "img", "dsk"];
+
 /// The disk images in iso/, by kind and then name.
 fn iso_files() -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir("iso")
@@ -890,14 +897,16 @@ fn iso_files() -> Vec<String> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    ["iso", "ISO", "toast", "dmg", "img", "dsk"]
+    CD_EXTENSIONS
         .iter()
         .flat_map(|ext| {
-            names
-                .iter()
-                .filter(move |n| n.ends_with(&format!(".{ext}")))
-                .cloned()
+            names.iter().filter(move |n| {
+                Path::new(n)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            })
         })
+        .cloned()
         .collect()
 }
 
@@ -908,7 +917,10 @@ fn choose_iso(vm: &Vm) -> Result<Option<Media>> {
     options.extend(files.iter().cloned());
     loop {
         ui::header("Select an ISO file to attach (optional)");
-        ui::info("Your own CD images appear here once they are in the iso/ folder.");
+        ui::info(&format!(
+            "Your own CD images appear here once they are in the iso/ folder (.{}).",
+            CD_EXTENSIONS.join(", .")
+        ));
         let Choice::Item(i) = ui::menu("Choose an ISO:", &options, true)? else {
             return Ok(None);
         };
@@ -945,9 +957,10 @@ fn interactive(host: &Host, yes: bool) -> Result<()> {
         ui::header("Select a Virtual Machine to launch");
         let all = vms();
         if all.is_empty() {
-            ui::error("No VM configurations found in 'vms/' directory");
-            ui::info(&format!("Create one with: {} new my_mac", ui::me()));
-            crate::fail!("No VM configurations found");
+            crate::fail!(
+                "No VM configurations found in vms/. Create one with: {} new my_mac",
+                ui::me()
+            );
         }
         let entries: Vec<String> = all
             .iter()

@@ -317,6 +317,9 @@ fn now() -> String {
 
 fn build(host: &Host, o: &Options, method: Method, local: bool) -> Result<()> {
     ui::info("A source build takes 20-40 minutes and needs a few GB of disk.");
+    if !local {
+        ui::info("Its last step, into /usr/local, needs your password (sudo).");
+    }
     ui::require_yes("Start it?", true, o.yes, "Nothing installed.")?;
     install_packages(host, o, method)?;
     build_dependencies(host)?;

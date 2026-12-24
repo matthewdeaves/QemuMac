@@ -43,7 +43,7 @@ impl<'a> Shared<'a> {
     }
 
     fn command(&self, what: &str) -> String {
-        command_for(&self.disk, what)
+        command_for(self.host, &self.disk, what)
     }
 
     fn path(&self) -> &Path {
@@ -440,7 +440,7 @@ impl<'a> Shared<'a> {
                 return self.print_listing();
             }
         }
-        let session = self.open(false)?;
+        let session = self.open()?;
         self.print_listing()?;
         session.close()
     }
@@ -470,7 +470,7 @@ impl<'a> Shared<'a> {
     }
 
     /// Lock the disk and open it, for one command.
-    fn open(&self, quiet: bool) -> Result<Session<'_>> {
+    fn open(&self) -> Result<Session<'_>> {
         // Before the lock, which would make a folder for a mistyped --disk.
         self.require_disk()?;
         let guard = proc::interruptible();
@@ -493,7 +493,7 @@ impl<'a> Shared<'a> {
                 self.host.mount_point.display()
             ));
         } else {
-            self.linux_mount(&session.lock, quiet)?;
+            self.linux_mount(&session.lock, true)?;
             session.release = true;
         }
         Ok(session)
@@ -550,7 +550,7 @@ impl<'a> Shared<'a> {
             crate::fail!("No such file ({shown})");
         }
         // A copy says one or two lines.
-        let session = self.open(true)?;
+        let session = self.open()?;
         let same = if self.host.macos {
             session.put_hfs(file, name, replace, yes)?
         } else {
@@ -570,9 +570,10 @@ impl<'a> Shared<'a> {
     pub fn get(&self, name: &str, folder: &Path) -> Result<()> {
         hfs::check_name(name)?;
         let dest = folder.join(name);
-        let session = self.open(false)?;
+        let session = self.open()?;
         let temp = Temp::folder(folder)?;
         let copy = temp.path.join("file");
+        ui::info(&format!("Copying '{name}' from the shared disk..."));
         session.copy_out(name, &copy)?;
         // Placed before the disk is released: a failing release must not lose the copy.
         if files::occupied(&dest) {
@@ -603,11 +604,22 @@ fn unescape(field: &str) -> String {
         .replace("\\134", "\\")
 }
 
+/// A copy that takes seconds is said first, so that it is not taken for a
+/// hang and interrupted.
+fn say_copying(file: &Path, name: &str) {
+    const LARGE: u64 = 16 << 20;
+    if let Some(size) = fs::metadata(file).ok().map(|m| m.len()) {
+        if size >= LARGE {
+            ui::info(&format!("Copying '{name}' ({} MB)...", size >> 20));
+        }
+    }
+}
+
 /// `qemumac shared <what>` for this disk, as the user has to type it.
-pub fn command_for(disk: &str, what: &str) -> String {
+pub fn command_for(host: &Host, disk: &str, what: &str) -> String {
     let mut out = format!("{} shared {what}", ui::me());
     if disk != DEFAULT_SHARED_DISK {
-        out += &format!(" --disk {}", ui::shell_word(disk));
+        out += &format!(" --disk {}", host.typed_path(disk));
     }
     out
 }
@@ -714,6 +726,7 @@ impl Session<'_> {
             }
             confirm_replace(name, replace, yes)?;
         }
+        say_copying(file, name);
         let full = || "Could not copy the file to the shared disk (is it full?)".to_string();
         let partial = Temp::file(&self.shared.host.mount_point).context(full)?;
         copy_into(file, &partial.path).context(full)?;
@@ -756,6 +769,7 @@ impl Session<'_> {
             }
             confirm_replace(name, replace, yes)?;
         }
+        say_copying(file, name);
         let partial = format!(".partial-{}", std::process::id());
         let target = format!(":{partial}");
         let copied = hcopy(file.as_os_str(), target.as_ref());
