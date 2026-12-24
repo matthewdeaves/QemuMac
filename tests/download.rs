@@ -176,7 +176,8 @@ fn onto_the_shared_disk_it_is_checked_first() {
         "curl",
         "#!/bin/sh\ncase $1 in -sIL) echo 'Content-Length: 5000000' ;; *) exit 1 ;; esac\n",
     );
-    s.run(&["download", "t", "-y"]).failed("has 0 MB free");
+    s.run(&["download", "t", "-y"])
+        .failed("The download is 5 MB and the shared disk has 0 MB free");
 }
 
 #[test]
