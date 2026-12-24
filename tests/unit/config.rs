@@ -128,6 +128,11 @@ fn bad_values_are_refused() {
         "HD_SIZE=-1G",
         "HD_SIZE=10",
         "SHARED_DISK_SIZE=1T",
+        "SHARED_DISK_SIZE=512K",
+        "SHARED_DISK_SIZE=4096G",
+        "HD_SIZE=99999999T",
+        "HD_SIZE=3T",
+        "HD_SIZE=0.0000001M",
         "MAC_ADDRESS=01:00:00:00:00:00",
         "MAC_ADDRESS=08:00:07:aa:bb",
         "MAC_ADDRESS=08:00:07:aa:bb:cg",
@@ -158,6 +163,34 @@ fn bad_values_are_refused() {
         "DISPLAY_RES=800x600x24",
     ] {
         load("c.conf", &minimal(good), HOME).expect(good);
+    }
+}
+
+#[test]
+fn a_refusal_says_what_is_allowed() {
+    let message = refused(&minimal("SHARED_DISK_SIZE=4096G"));
+    assert!(message.contains("'c.conf': SHARED_DISK_SIZE"), "{message}");
+    assert!(message.contains("from 1M to 2048G"), "{message}");
+    let message = refused(&minimal("COLOUR=red"));
+    assert!(message.contains("RAM_SIZE, HD_IMAGE"), "{message}");
+    assert!(!message.contains("docs/"), "{message}");
+}
+
+#[test]
+fn a_path_that_reads_as_an_option_or_a_protocol_is_made_plain() {
+    for (given, taken) in [
+        ("-x.img", "./-x.img"),
+        ("nbd:host", "./nbd:host"),
+        ("-d/disk", "./-d/disk"),
+        ("vms/a:b.img", "vms/a:b.img"),
+        ("/tmp/a:b", "/tmp/a:b"),
+    ] {
+        let lines = format!("ARCH=ppc\nHD_IMAGE='{given}'\nSHARED_DISK='{given}'");
+        let c = load("c.conf", &lines, HOME).unwrap();
+        assert_eq!(
+            (c.hd_image.as_str(), c.shared_disk.as_str()),
+            (taken, taken)
+        );
     }
 }
 

@@ -42,35 +42,78 @@ impl Arch {
 
 type Check = fn(&str) -> bool;
 
-/// Name, m68k default, ppc default ("" is none) and what a value may be.
-const SETTINGS: &[(&str, &str, &str, Check)] = &[
-    ("ARCH", "", "", |v| Arch::parse(v).is_some()),
-    ("MACHINE_TYPE", "q800", "mac99", |v| {
-        v == "q800" || v == "mac99"
-    }),
-    ("RAM_SIZE", "128M", "512M", |v| sized(v, "MGmg")),
-    ("HD_IMAGE", "", "", any),
-    ("HD_SIZE", "2G", "10G", disk_size),
-    ("PRAM_FILE", "", "", any),
-    ("SHARED_DISK", "", "", any),
-    ("SHARED_DISK_SIZE", "512M", "512M", |v| sized(v, "KMGkmg")),
-    ("MAC_ADDRESS", "08:00:07:12:34:56", "", mac_address),
-    ("HD_SCSI_ID", "6", "6", scsi_id),
-    ("CD_SCSI_ID", "3", "3", scsi_id),
-    ("SHARED_SCSI_ID", "4", "4", scsi_id),
-    ("DISPLAY_RES", "1152x870x8", "1024x768x32", resolution),
-    ("DISPLAY_ZOOM", "true", "true", boolean),
-    ("DISPLAY_SMOOTH", "false", "false", boolean),
-    ("DISPLAY_FULLSCREEN", "false", "false", boolean),
-    ("DISPLAY_GPU", "std", "std", |v| {
-        v == "std" || v == "radeon9700"
-    }),
-    ("KEYBOARD_SWAP_OPT_CMD", "false", "false", boolean),
-    ("AUDIO_BACKEND", "", "", audio_name),
-    ("SSH_PORT", "", "", port),
-    ("DEFAULT_INSTALLER", "", "", any),
-    ("DESCRIPTION", "", "", any),
+/// Name, m68k default, ppc default ("" is none), the check on a value and how a
+/// refusal describes what passes it.
+const SETTINGS: &[(&str, &str, &str, Check, &str)] = &[
+    ("ARCH", "", "", |v| Arch::parse(v).is_some(), "m68k or ppc"),
+    (
+        "MACHINE_TYPE",
+        "q800",
+        "mac99",
+        |v| v == "q800" || v == "mac99",
+        "q800 (m68k) or mac99 (ppc)",
+    ),
+    (
+        "RAM_SIZE",
+        "128M",
+        "512M",
+        |v| sized(v, "MGmg"),
+        "a whole number of M or G, such as 512M",
+    ),
+    ("HD_IMAGE", "", "", any, ""),
+    ("HD_SIZE", "2G", "10G", disk_size, SIZES),
+    ("PRAM_FILE", "", "", any, ""),
+    ("SHARED_DISK", "", "", any, ""),
+    (
+        "SHARED_DISK_SIZE",
+        "512M",
+        "512M",
+        shared_size,
+        "a whole number of K, M or G from 1M to 2048G, such as 512M",
+    ),
+    (
+        "MAC_ADDRESS",
+        "08:00:07:12:34:56",
+        "",
+        mac_address,
+        "six pairs of hex digits such as 08:00:07:12:34:56, the first pair even",
+    ),
+    ("HD_SCSI_ID", "6", "6", scsi_id, SCSI),
+    ("CD_SCSI_ID", "3", "3", scsi_id, SCSI),
+    ("SHARED_SCSI_ID", "4", "4", scsi_id, SCSI),
+    (
+        "DISPLAY_RES",
+        "1152x870x8",
+        "1024x768x32",
+        resolution,
+        "WIDTHxHEIGHTxDEPTH, such as 1024x768x32",
+    ),
+    ("DISPLAY_ZOOM", "true", "true", boolean, BOOLEANS),
+    ("DISPLAY_SMOOTH", "false", "false", boolean, BOOLEANS),
+    ("DISPLAY_FULLSCREEN", "false", "false", boolean, BOOLEANS),
+    (
+        "DISPLAY_GPU",
+        "std",
+        "std",
+        |v| v == "std" || v == "radeon9700",
+        "std or radeon9700",
+    ),
+    ("KEYBOARD_SWAP_OPT_CMD", "false", "false", boolean, BOOLEANS),
+    (
+        "AUDIO_BACKEND",
+        "",
+        "",
+        audio_name,
+        "a QEMU audio driver such as pa, pipewire, alsa, coreaudio or none",
+    ),
+    ("SSH_PORT", "", "", port, "a port from 1 to 65535"),
+    ("DEFAULT_INSTALLER", "", "", any, ""),
+    ("DESCRIPTION", "", "", any, ""),
 ];
+
+const SIZES: &str = "a number of K, M, G or T from 1M to 2T, such as 10G or 1.5G";
+const SCSI: &str = "0 to 6";
+const BOOLEANS: &str = "true or false";
 
 fn any(_: &str) -> bool {
     true
@@ -89,7 +132,29 @@ fn sized(v: &str, units: &str) -> bool {
     v.chars().last().is_some_and(|u| units.contains(u)) && whole(&v[..v.len() - 1])
 }
 
-/// A positive number, perhaps with a fraction, and a unit.
+/// From 1M to 2T: smaller holds no Mac, larger neither Mac OS Standard nor
+/// qemu-img will make, and qemu-img says so only once the start is under way.
+fn in_range(number: &str, unit: char) -> bool {
+    let shift = match unit.to_ascii_uppercase() {
+        'K' => 10,
+        'M' => 20,
+        'G' => 30,
+        _ => 40,
+    };
+    let range = 1_048_576.0..=2_199_023_255_552.0;
+    number
+        .parse::<f64>()
+        .is_ok_and(|n| range.contains(&(n * f64::from(shift).exp2())))
+}
+
+fn shared_size(v: &str) -> bool {
+    sized(v, "KMGkmg")
+        && v.chars()
+            .last()
+            .is_some_and(|unit| in_range(&v[..v.len() - 1], unit))
+}
+
+/// A number, perhaps with a fraction, and a unit.
 fn disk_size(v: &str) -> bool {
     let Some(unit) = v.chars().last().filter(|u| "KMGTkmgt".contains(*u)) else {
         return false;
@@ -100,7 +165,7 @@ fn disk_size(v: &str) -> bool {
         Some((i, f)) => (i, Some(f)),
         None => (number, None),
     };
-    digits(int) && frac.is_none_or(digits) && number.bytes().any(|b| matches!(b, b'1'..=b'9'))
+    digits(int) && frac.is_none_or(digits) && in_range(number, unit)
 }
 
 fn mac_address(v: &str) -> bool {
@@ -271,7 +336,8 @@ pub fn parse(conf: &str, text: &str, home: &str) -> Result<BTreeMap<String, Stri
             Ok(Some((name, value))) => {
                 if !SETTINGS.iter().any(|s| s.0 == name) {
                     return Err(Fail::new(format!(
-                        "Config '{conf}' line {n}: unknown setting {name} (the settings are listed in docs/CONFIG.md)"
+                        "Config '{conf}' line {n}: unknown setting {name}. The settings are: {}.",
+                        names()
                     )));
                 }
                 found.insert(name, value);
@@ -319,6 +385,10 @@ pub fn description(text: &str) -> String {
         .unwrap_or_default()
 }
 
+fn names() -> String {
+    SETTINGS.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")
+}
+
 pub fn default_of(name: &str, arch: Arch) -> &'static str {
     SETTINGS
         .iter()
@@ -331,6 +401,17 @@ fn parent_of(path: &str) -> &str {
         Some(0) => "/",
         Some(i) => &path[..i],
         None => ".",
+    }
+}
+
+/// A path every tool takes for a path: a leading "-" reads as an option, and a
+/// colon before the first "/" as a protocol to QEMU.
+fn plain_path(path: String) -> String {
+    let first = path.split('/').next().unwrap_or_default();
+    if first.starts_with('-') || first.contains(':') {
+        format!("./{path}")
+    } else {
+        path
     }
 }
 
@@ -351,10 +432,10 @@ pub fn load(conf: &str, text: &str, home: &str) -> Result<Config> {
     if !set.contains_key("HD_IMAGE") {
         crate::fail!("Config '{conf}' does not set HD_IMAGE (the hard disk file)");
     }
-    for (name, _, _, check) in SETTINGS {
+    for (name, _, _, check, allowed) in SETTINGS {
         match set.get(*name) {
             Some(value) if !check(value) => crate::fail!(
-                "Config '{conf}': {name}=\"{value}\" is not a valid value (see docs/CONFIG.md)"
+                "Config '{conf}': {name}=\"{value}\" is not a valid value. Allowed: {allowed}."
             ),
             Some(_) => {}
             None => {
@@ -396,6 +477,9 @@ pub fn load(conf: &str, text: &str, home: &str) -> Result<Config> {
     if c.shared_disk.is_empty() {
         c.shared_disk = DEFAULT_SHARED_DISK.into();
     }
+    for path in [&mut c.hd_image, &mut c.pram_file, &mut c.shared_disk] {
+        *path = plain_path(std::mem::take(path));
+    }
     check_machine(conf, &c)?;
     check_agreement(conf, &c)?;
     Ok(c)
@@ -436,7 +520,7 @@ fn check_machine(conf: &str, c: &Config) -> Result<()> {
 fn check_agreement(conf: &str, c: &Config) -> Result<()> {
     if c.arch == Arch::M68k && !m68k_mode(&c.display_res) {
         crate::fail!(
-            "Config '{conf}': DISPLAY_RES=\"{}\" is not a mode the Quadra has (see docs/CONFIG.md)",
+            "Config '{conf}': DISPLAY_RES=\"{}\" is not a mode the Quadra has. Allowed: 640x480 or 800x600 at depth 1, 2, 4, 8 or 24, or 1152x870 at 1, 2, 4 or 8, as in 800x600x8.",
             c.display_res
         );
     }
