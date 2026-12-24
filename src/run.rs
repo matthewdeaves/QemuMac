@@ -1,0 +1,808 @@
+//! Starting a VM. The order matters: everything that can fail is checked before
+//! anything is written, the hard disk is made last, and the VM's disk stays
+//! locked from the first look until QEMU ends.
+
+use crate::config::{self, Arch, Config};
+use crate::db::{Database, Item, Kind};
+use crate::fail::{Context, Fail, Result};
+use crate::files::{self, Temp};
+use crate::host::Host;
+use crate::inuse::{disk_use, Use};
+use crate::lock::DiskLock;
+use crate::proc::{self, capture, which};
+use crate::shared::command_for;
+use crate::ui::{self, Choice};
+use crate::{catalog, fetch, pram, qemu};
+use std::fs;
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Default)]
+pub struct Options {
+    /// A VM name or a config file, as typed.
+    pub vm: Option<String>,
+    pub iso: Option<String>,
+    pub boot_cd: bool,
+    pub yes: bool,
+}
+
+const NO_ISO: &str = "None (Boot from hard disk)";
+
+/// A bare name means that VM in vms/; anything else is a path from where the
+/// user stands.
+fn config_path(host: &Host, vm: &str) -> String {
+    let from_caller = host.caller_dir.join(vm);
+    if from_caller.is_file() || vm.contains('/') || vm.ends_with(".conf") {
+        from_caller.to_string_lossy().into_owned()
+    } else {
+        format!("vms/{vm}/{vm}.conf")
+    }
+}
+
+fn user_home() -> String {
+    std::env::var("HOME").unwrap_or_default()
+}
+
+pub fn load_config(path: &str) -> Result<Config> {
+    if !Path::new(path).is_file() {
+        crate::fail!(
+            "Config file not found ({path}). See the VMs you have with: {} list",
+            ui::me()
+        );
+    }
+    let text = fs::read_to_string(path).context(|| format!("Could not read {path}"))?;
+    let config = config::load(path, &text, &user_home())?;
+    check_files_differ(path, &config)?;
+    Ok(config)
+}
+
+/// The PRAM file is written to, and two disks cannot be one file.
+fn check_files_differ(conf: &str, c: &Config) -> Result<()> {
+    let same = |a: &str, b: &str| files::same_file(Path::new(a), Path::new(b));
+    for (a, b, names) in [
+        (&c.hd_image, &c.shared_disk, "HD_IMAGE and SHARED_DISK"),
+        (&c.pram_file, &c.hd_image, "PRAM_FILE and HD_IMAGE"),
+        (&c.pram_file, &c.shared_disk, "PRAM_FILE and SHARED_DISK"),
+    ] {
+        if same(a, b) {
+            crate::fail!("Config '{conf}': {names} are the same file");
+        }
+    }
+    Ok(())
+}
+
+/// Every VM: its name and config file, by name.
+pub fn vms() -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
+    for dir in fs::read_dir("vms").into_iter().flatten().flatten() {
+        for file in fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.is_file() && path.extension().is_some_and(|e| e == "conf") {
+                found.push((dir.file_name().to_string_lossy().into_owned(), path));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    found
+}
+
+/// The local source build's tool if there is one, else the one on PATH.
+fn local_or_path(host: &Host, name: &str) -> Option<String> {
+    let local = host.qemu_install_dir.join("bin").join(name);
+    let local = local.to_string_lossy();
+    if which(&local).is_some() {
+        return Some(local.into_owned());
+    }
+    which(name).map(|_| name.to_string())
+}
+
+pub struct Qemu {
+    pub bin: String,
+    pub img: String,
+}
+
+fn find_qemu(host: &Host, arch: Arch) -> Result<Qemu> {
+    let name = format!("qemu-system-{}", arch.name());
+    let Some(bin) = local_or_path(host, &name) else {
+        crate::fail!(
+            "QEMU executable '{name}' not found. Run: {} install",
+            ui::me()
+        );
+    };
+    let img = if bin.contains('/') {
+        ui::info(&format!(
+            "Using the local QEMU build in {}",
+            host.qemu_install_dir.display()
+        ));
+        local_or_path(host, "qemu-img")
+    } else {
+        Some("qemu-img".into())
+    };
+    Ok(Qemu {
+        bin,
+        img: img.unwrap_or_else(|| "qemu-img".into()),
+    })
+}
+
+fn probe(bin: &str, args: &[&str]) -> String {
+    capture(bin, args).map(|o| o.all()).unwrap_or_default()
+}
+
+/// Refuse a QEMU older than the floor with a message that says what to do; its
+/// own complaint about an unknown property gives no hint.
+fn require_version(bin: &str) -> Result<()> {
+    let banner = capture(bin, ["--version"])
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    let (major, minor) = qemu::MIN_VERSION;
+    match qemu::version_of(&banner) {
+        None => ui::info(&format!("Could not read the QEMU version from '{bin}' - continuing anyway")),
+        Some(v) if !qemu::version_supported(&v) => crate::fail!(
+            "QEMU {v} is too old - QemuMac needs {major}.{minor} or later. Build a current one with:\n  {} install --method stable --location local",
+            ui::me()
+        ),
+        Some(_) => {}
+    }
+    Ok(())
+}
+
+/// Checked before any disk exists, so a missing build cannot leave a VM looking
+/// installed.
+fn require_radeon(host: &Host, conf: &str, bin: &str) -> Result<()> {
+    if !qemu::has_radeon(&probe(bin, &["-device", "help"])) {
+        let how = if host.macos {
+            format!(
+                "Build one with:\n  {} install --method radeon --location local",
+                ui::me()
+            )
+        } else {
+            format!("That build is for macOS: set DISPLAY_GPU=\"std\" in {conf}.")
+        };
+        crate::fail!(
+            "DISPLAY_GPU=\"radeon9700\" needs a QEMU with the {} device, and '{bin}' does not have it.\n{how}",
+            qemu::RADEON_DEVICE
+        );
+    }
+    catalog::radeon_firmware()?;
+    for name in qemu::RADEON_FILES {
+        let path = format!("{}/{name}", qemu::RADEON_DIR);
+        if !Path::new(&path).is_file() {
+            crate::fail!("Radeon firmware is missing ({path})");
+        }
+    }
+    Ok(())
+}
+
+/// A backend this QEMU was not built with stops it after the disks are made.
+fn require_audiodev(conf: &str, c: &Config, bin: &str) -> Result<()> {
+    let wanted = &c.audio_backend;
+    // A PowerMac without the sound chip is given no audio backend at all.
+    if wanted.is_empty() || (c.arch == Arch::Ppc && !screamer(bin)) {
+        return Ok(());
+    }
+    let help = probe(bin, &["-audiodev", "help"]);
+    if qemu::has_audiodev(&help, wanted) {
+        return Ok(());
+    }
+    let has = qemu::audio_backends(&help).unwrap_or_default().join(" ");
+    Err(Fail::new(format!(
+        "{conf} sets AUDIO_BACKEND=\"{wanted}\", which this QEMU does not have. It has: {has}\n       Use one of those, or remove the line."
+    )))
+}
+
+fn screamer(bin: &str) -> bool {
+    qemu::has_screamer(&probe(bin, &["-device", "screamer,help"]))
+}
+
+/// QEMU defaults to ALSA on Linux, and with no sound card the Quadra's sound
+/// chip then makes QEMU crash. So one is always chosen.
+fn audio_backend(host: &Host, c: &Config, bin: &str) -> String {
+    if !c.audio_backend.is_empty() {
+        return c.audio_backend.clone();
+    }
+    if host.macos {
+        return "coreaudio".into();
+    }
+    let has = |name: &str| qemu::has_audiodev(&probe(bin, &["-audiodev", "help"]), name);
+    if capture("pactl", ["info"]).is_some_and(|o| o.ok()) && has("pa") {
+        return "pa".into();
+    }
+    // Cards are listed as " 0 [name ...".
+    let card = fs::read_to_string("/proc/asound/cards").is_ok_and(|t| {
+        t.lines().any(|l| {
+            let l = l.trim_start();
+            let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());
+            rest.len() < l.len() && rest.starts_with(" [")
+        })
+    });
+    if card && has("alsa") {
+        return "alsa".into();
+    }
+    "none".into()
+}
+
+/// Nothing is installed: there is no hard disk yet, or nothing was ever written
+/// to it. A disk qemu-img will not report on counts as used.
+fn needs_install(img: &str, disk: &str) -> bool {
+    if !files::occupied(Path::new(disk)) {
+        return true;
+    }
+    let Some(out) = capture(img, ["map", "--output=json", disk]).filter(|o| o.ok()) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Array(extents)) = serde_json::from_str(&out.stdout) else {
+        return false;
+    };
+    let data: Vec<Option<bool>> = extents
+        .iter()
+        .map(|e| e.get("data").and_then(|d| d.as_bool()))
+        .collect();
+    data.contains(&Some(false)) && !data.contains(&Some(true))
+}
+
+/// Held until this program, and then the QEMU it becomes, ends.
+fn lock_vm(c: &Config) -> Result<DiskLock> {
+    DiskLock::take(Path::new(&c.hd_image)).map_err(|r| {
+        Fail::new(format!(
+            "This VM is being started or is running already. {}",
+            r.why()
+        ))
+    })
+}
+
+fn refuse_if_running(host: &Host, c: &Config) -> Result<()> {
+    match disk_use(host, Path::new(&c.hd_image)) {
+        Use::Free => Ok(()),
+        Use::InUse => Err(Fail::new(format!(
+            "This VM is already running (something has {} open). Shut it down first.",
+            c.hd_image
+        ))),
+        Use::Unknown(why) => Err(Fail::new(format!(
+            "Cannot tell whether this VM is already running. {why}"
+        ))),
+    }
+}
+
+/// The CD to attach and what to boot, as far as the user has said.
+struct Media {
+    cd: Option<String>,
+    boot_cd: bool,
+}
+
+struct Vm<'a> {
+    host: &'a Host,
+    conf: String,
+    config: Config,
+    qemu: Qemu,
+    yes: bool,
+}
+
+impl Vm<'_> {
+    fn installer(&self, db: &Database) -> Option<Item> {
+        db.find(&self.config.default_installer, Kind::Cd)
+    }
+
+    /// Download the VM's default installer and boot from it.
+    fn first_run_installer(&self, media: &mut Media) -> Result<()> {
+        let (key, conf) = (&self.config.default_installer, &self.conf);
+        ui::header("Setting up first-run installer");
+        ui::info("VM appears to be new - setting up installer media automatically");
+        // Stop here, before any disk exists.
+        let Some(item) = self.installer(&catalog::database()?) else {
+            crate::fail!(
+                "DEFAULT_INSTALLER=\"{key}\" in {conf} is not in the software database. Fix or remove that line, or pass --iso."
+            );
+        };
+        item.require_download_fields()?;
+        let path = item.destination();
+        if !Path::new(&path).is_file() {
+            ui::info(&format!("'{}' will be downloaded to {path}.", item.name));
+            ui::info("CD images range from a few hundred MB to several GB.");
+            ui::require_yes(
+                "Download it now?",
+                true,
+                self.yes,
+                "Nothing downloaded. Use --iso to supply your own installer.",
+            )?;
+        }
+        fetch::item_to(&item, Path::new(&path))?;
+        media.cd = Some(path);
+        media.boot_cd = true;
+        ui::info("Configured to boot from installer media");
+        Ok(())
+    }
+
+    fn rom(&self) -> Result<()> {
+        let path = Path::new(qemu::M68K_ROM);
+        if path.is_file() {
+            return Ok(());
+        }
+        ui::header("Setting up m68k ROM");
+        ui::info("ROM file not found - downloading automatically");
+        let Some(item) = catalog::database()?.find("quadra800", Kind::Rom) else {
+            crate::fail!(
+                "The software database has no Quadra 800 ROM. Put it at '{}' yourself.",
+                qemu::M68K_ROM
+            );
+        };
+        item.require_download_fields()?;
+        fetch::item_to(&item, path)
+    }
+
+    /// The CD and ROM this start needs, downloading what is missing.
+    fn prepare_media(&self, media: &mut Media, new_vm: bool) -> Result<()> {
+        if new_vm && !self.config.default_installer.is_empty() {
+            // An explicit --iso wins over DEFAULT_INSTALLER.
+            match media.cd {
+                None => self.first_run_installer(media)?,
+                Some(_) => ui::info(
+                    "Using the ISO given on the command line instead of the default installer",
+                ),
+            }
+        }
+        if media.boot_cd && media.cd.is_none() {
+            crate::fail!("--boot-from-cd needs a CD: pass --iso <file> too.");
+        }
+        if self.config.arch == Arch::M68k {
+            self.rom()?;
+        }
+        if let Some(cd) = &media.cd {
+            if !Path::new(cd).is_file() {
+                crate::fail!("ISO file '{cd}' is specified but not found.");
+            }
+        }
+        Ok(())
+    }
+
+    /// Set the boot device, making the PRAM file if there is none. Something
+    /// that is not a PRAM file is never patched.
+    fn prepare_pram(&self, boot_cd: bool) -> Result<()> {
+        let path = Path::new(&self.config.pram_file);
+        let shown = path.display();
+        if files::occupied(path) {
+            if !fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == pram::SIZE) {
+                crate::fail!("PRAM_FILE '{shown}' is not a PRAM file (it should be 256 bytes). Move it away and run again.");
+            }
+        } else {
+            ui::info(&format!("PRAM file not found. Creating '{shown}'."));
+            files::ensure_directory(files::parent(path))?;
+            let temp = Temp::file(files::parent(path))?;
+            fs::write(&temp.path, [0u8; pram::SIZE as usize])
+                .context(|| format!("Failed to create PRAM file '{shown}'"))?;
+            files::place_new(&temp.path, path)?;
+        }
+        let (id, what) = if boot_cd {
+            (self.config.cd_scsi_id, "CD-ROM")
+        } else {
+            (self.config.hd_scsi_id, "the hard disk")
+        };
+        ui::info(&format!(
+            "Patching PRAM to boot from {what} (SCSI ID {id})..."
+        ));
+        pram::set_boot(path, id).context(|| format!("Could not set the boot device in {shown}"))
+    }
+
+    /// Create a disk image where there is none. QEMU writes it in a temporary
+    /// folder beside it, and the finished disk is put in place by a step that
+    /// cannot overwrite.
+    fn create_image(&self, format: &str, path: &str, size: &str) -> Result<()> {
+        let path = Path::new(path);
+        let dir = files::parent(path);
+        files::ensure_directory(dir)?;
+        let _guard = proc::interruptible();
+        let temp = Temp::folder(dir)?;
+        let disk = temp.path.join("disk");
+        let failed = || format!("Failed to create disk image '{}'", path.display());
+        let out = Command::new(&self.qemu.img)
+            .args(["create", "-f", format])
+            .arg(&disk)
+            .arg(size)
+            .output()
+            .context(failed)?;
+        proc::check_interrupt()?;
+        if !out.status.success() {
+            crate::fail!(
+                "{}: {}",
+                failed(),
+                String::from_utf8_lossy(&out.stderr).trim_end()
+            );
+        }
+        files::place_new(&disk, path)
+    }
+
+    /// Attach the shared disk only when it is known to be free: nothing
+    /// arbitrates access, so two writers corrupt the volume. The lock is
+    /// returned for QEMU to keep; else why it is left out.
+    fn shared_disk(&self) -> Result<std::result::Result<DiskLock, String>> {
+        let disk = &self.config.shared_disk;
+        let not = format!("The shared disk {disk} is NOT attached:");
+        let lock = match DiskLock::take(Path::new(disk)) {
+            Ok(lock) => lock,
+            Err(r) => {
+                return Ok(Err(format!(
+                    "{not} something else is opening or using it. {}",
+                    r.why()
+                )))
+            }
+        };
+        match disk_use(self.host, Path::new(disk)) {
+            Use::Free => {}
+            Use::InUse => {
+                return Ok(Err(format!(
+                    "{not} another VM or the host is using it. Close that (or run {}) and restart this VM.",
+                    command_for(disk, "release")
+                )))
+            }
+            Use::Unknown(why) => {
+                return Ok(Err(format!("{not} cannot tell whether it is in use. {why}")))
+            }
+        }
+        if !Path::new(disk).is_file() {
+            let size = &self.config.shared_disk_size;
+            ui::info(&format!("Creating the shared disk '{disk}' ({size})."));
+            self.create_image("raw", disk, size)?;
+            ui::info("Erase it as Mac OS Standard inside a VM before using it.");
+        }
+        Ok(Ok(lock))
+    }
+
+    fn attached_installer(&self, cd: &str) -> Option<String> {
+        let item = self.installer(&catalog::database().ok()?)?;
+        (Path::new(cd).file_name() == Path::new(&item.destination()).file_name())
+            .then_some(item.key)
+    }
+
+    fn first_boot_help(&self, media: &Media, shared: bool) {
+        ui::header("First boot");
+        let Some(cd) = &media.cd else {
+            ui::info(
+                "The hard disk is empty and no installer is attached. Shut down, then run this,",
+            );
+            ui::info("with the path of your CD image in place of CD.iso:");
+            let vm = vms()
+                .into_iter()
+                .find(|(n, p)| self.conf == format!("vms/{n}/{n}.conf") && p.is_file())
+                .map_or(self.conf.clone(), |(n, _)| n);
+            ui::plain(&format!(
+                "  {} run {} --iso CD.iso --boot-from-cd",
+                ui::me(),
+                ui::shell_word(&vm)
+            ));
+            return;
+        };
+        ui::info("The hard disk is empty.");
+        if shared {
+            // An installer shows two blank disks; only the sizes tell them apart.
+            let size = fs::metadata(&self.config.shared_disk).map_or(0, |m| m.len() / 1_048_576);
+            ui::info(&format!(
+                "Two disks are offered: the hard disk is the {} one, the {size}M one is the shared disk.",
+                self.config.hd_size
+            ));
+            ui::info("Do not install onto the shared disk. Erase it only while it is blank, as Mac OS Standard.");
+        }
+        ui::info("In the window that opens:");
+        let installer = self.attached_installer(cd);
+        for step in first_boot_steps(installer.as_deref().unwrap_or("")) {
+            ui::info(&step);
+        }
+        if installer.is_some() {
+            ui::info("If you stop before erasing the hard disk, run again: the installer starts by itself.");
+            ui::info("After that, pick it in the ISO list and boot from it.");
+        } else {
+            ui::info("If you stop before installing, run again, pick the ISO and boot from it.");
+        }
+    }
+
+    /// Check, prepare, and become QEMU. Returns only on failure.
+    fn start(&self, mut media: Media) -> Result<()> {
+        let c = &self.config;
+        require_version(&self.qemu.bin)?;
+        if c.radeon {
+            require_radeon(self.host, &self.conf, &self.qemu.bin)?;
+        }
+        require_audiodev(&self.conf, c, &self.qemu.bin)?;
+
+        let hd = Path::new(&c.hd_image);
+        if files::occupied(hd) && !hd.is_file() {
+            crate::fail!("HD_IMAGE is not a disk image file ({})", c.hd_image);
+        }
+        let lock = lock_vm(c)?;
+        refuse_if_running(self.host, c)?;
+        let create = !files::occupied(hd);
+        let new_vm = needs_install(&self.qemu.img, &c.hd_image);
+        // The disk is made last: what fails here leaves nothing behind.
+        self.prepare_media(&mut media, new_vm)?;
+
+        // Prompts and downloads take a long time: look again.
+        refuse_if_running(self.host, c)?;
+        if create && files::occupied(hd) {
+            crate::fail!(
+                "'{}' appeared while QemuMac was waiting. Run it again.",
+                c.hd_image
+            );
+        }
+        if !create && new_vm && !needs_install(&self.qemu.img, &c.hd_image) {
+            crate::fail!(
+                "'{}' was written to while QemuMac was waiting. Run it again.",
+                c.hd_image
+            );
+        }
+        if c.arch == Arch::M68k {
+            self.prepare_pram(media.boot_cd)?;
+        }
+        let shared = self.shared_disk()?;
+        if create {
+            ui::info(&format!(
+                "Hard disk not found. Creating '{}' ({}).",
+                c.hd_image, c.hd_size
+            ));
+            self.create_image("qcow2", &c.hd_image, &c.hd_size)?;
+        }
+        self.exec(media, new_vm, lock, shared)
+    }
+
+    fn exec(
+        &self,
+        media: Media,
+        new_vm: bool,
+        lock: DiskLock,
+        shared: std::result::Result<DiskLock, String>,
+    ) -> Result<()> {
+        let c = &self.config;
+        let bin = &self.qemu.bin;
+        // In the VM's own folder, so two VMs never share a path.
+        let socket = files::parent(Path::new(&c.hd_image)).join("monitor.sock");
+        if fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
+            let _ = fs::remove_file(&socket);
+        }
+        // zoom-interpolation is newer than the oldest QEMU accepted, so asked.
+        // An unloadable -bios makes QEMU exit right after reading -display.
+        let smooth = self.host.macos
+            && c.display_zoom
+            && c.display_smooth
+            && !probe(
+                bin,
+                &[
+                    "-M",
+                    &c.machine_type,
+                    "-display",
+                    "cocoa,zoom-interpolation=on",
+                    "-bios",
+                    "/nonexistent",
+                ],
+            )
+            .contains("is unexpected");
+        let screamer = c.arch == Arch::Ppc && screamer(bin);
+        let audio = if c.arch == Arch::M68k || screamer {
+            audio_backend(self.host, c, bin)
+        } else {
+            String::new()
+        };
+        if !self.host.macos {
+            ui::info("Right-Ctrl + G releases the mouse.");
+        }
+        if c.radeon {
+            ui::info("Display card: ATI Radeon 9700 PRO (128 MB)");
+        }
+        if c.arch == Arch::Ppc && !c.ssh_port.is_empty() {
+            ui::info(&format!(
+                "SSH: ssh -p {} <user>@127.0.0.1 (turn on Remote Login in the guest)",
+                c.ssh_port
+            ));
+        }
+        let line = qemu::command(&qemu::Start {
+            config: c,
+            facts: qemu::Facts {
+                macos: self.host.macos,
+                smooth,
+                audio: &audio,
+                screamer,
+            },
+            binary: bin,
+            monitor_socket: &socket.to_string_lossy(),
+            shared_disk: shared.is_ok().then_some(c.shared_disk.as_str()),
+            cd: media.cd.as_deref(),
+            boot_cd: media.boot_cd,
+        });
+        // Last, so that nothing scrolls it away.
+        if new_vm {
+            self.first_boot_help(&media, shared.is_ok());
+        }
+        if let Err(warning) = &shared {
+            ui::error(warning);
+        }
+        ui::info("Starting QEMU...");
+        ui::plain("---");
+        let keep = || "Could not hand the disk lock to QEMU".to_string();
+        lock.keep_across_exec().context(keep)?;
+        if let Ok(shared) = &shared {
+            shared.keep_across_exec().context(keep)?;
+        }
+        let error = Command::new(&line[0]).args(&line[1..]).exec();
+        Err(Fail::new(format!("Could not start {bin}: {error}")))
+    }
+}
+
+fn first_boot_steps(installer: &str) -> Vec<String> {
+    let steps: &[&str] = match installer {
+        "macos_x_leopard" => &[
+            "In the installer, open Disk Utility and erase the hard disk",
+            "Install. It ends by saying the installation failed: that is expected",
+            "Choose the hard disk as the startup disk and let it restart from the CD",
+            "At the language screen, close the window",
+            "Run again and choose 'None (Boot from hard disk)'",
+        ],
+        "macos_x_tiger" => &[
+            "In the installer, open Disk Utility and erase the hard disk",
+            "Install onto it",
+            "When it restarts into the installer again, close the window",
+            "Run again and choose 'None (Boot from hard disk)'",
+        ],
+        "apple_legacy_recovery" => &[
+            "Initialise the hard disk with Drive Setup",
+            "Install Mac OS 7.6.1 from the CD onto it",
+            "Shut down from the Special menu",
+            "Run again and choose 'None (Boot from hard disk)'",
+        ],
+        _ => &[
+            "Initialise the hard disk (Drive Setup; Disk Utility on Mac OS X)",
+            "Run the installer onto it",
+            "Shut down, run again and choose 'None (Boot from hard disk)'",
+        ],
+    };
+    let mut out: Vec<String> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("  {}. {s}", i + 1))
+        .collect();
+    if installer == "apple_legacy_recovery" {
+        out.push(
+            "Mac OS 7 makes only one kind of volume, the one later called Mac OS Standard.".into(),
+        );
+    }
+    out
+}
+
+/// The disk images in iso/, by kind and then name.
+fn iso_files() -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir("iso")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    ["iso", "ISO", "toast", "dmg", "img", "dsk"]
+        .iter()
+        .flat_map(|ext| {
+            names
+                .iter()
+                .filter(move |n| n.ends_with(&format!(".{ext}")))
+                .cloned()
+        })
+        .collect()
+}
+
+/// The ISO and boot menus. None means "Back".
+fn choose_iso(vm: &Vm) -> Result<Option<Media>> {
+    let files = iso_files();
+    let mut options = vec![NO_ISO.to_string()];
+    options.extend(files.iter().cloned());
+    loop {
+        ui::header("Select an ISO file to attach (optional)");
+        let Choice::Item(i) = ui::menu("Choose an ISO:", &options, true)? else {
+            return Ok(None);
+        };
+        if i == 0 {
+            return Ok(Some(Media {
+                cd: None,
+                boot_cd: false,
+            }));
+        }
+        let cd = Some(format!("iso/{}", files[i - 1]));
+        // An empty disk has nothing to boot, so there is nothing to ask.
+        if needs_install(&vm.qemu.img, &vm.config.hd_image) {
+            ui::info("The hard disk is empty, so this Mac boots from the CD.");
+            return Ok(Some(Media { cd, boot_cd: true }));
+        }
+        let ways = [
+            "Boot from hard disk (the CD appears on the desktop)".to_string(),
+            "Boot from CD/ISO (for OS installation, etc.)".to_string(),
+        ];
+        match ui::menu("How should the ISO be used?", &ways, true)? {
+            Choice::Item(way) => {
+                return Ok(Some(Media {
+                    cd,
+                    boot_cd: way == 1,
+                }))
+            }
+            Choice::Back => {}
+        }
+    }
+}
+
+fn interactive(host: &Host, yes: bool) -> Result<()> {
+    loop {
+        ui::header("Select a Virtual Machine to launch");
+        let all = vms();
+        if all.is_empty() {
+            ui::error("No VM configurations found in 'vms/' directory");
+            ui::info(&format!("Create one with: {} new my_mac", ui::me()));
+            crate::fail!("No VM configurations found");
+        }
+        let entries: Vec<String> = all
+            .iter()
+            .map(|(name, path)| {
+                let text = fs::read_to_string(path).unwrap_or_default();
+                match config::description(&text).as_str() {
+                    "" => name.clone(),
+                    d => format!("{name} - {d}"),
+                }
+            })
+            .collect();
+        let Choice::Item(i) = ui::menu("Choose a VM:", &entries, false)? else {
+            continue;
+        };
+        let conf = all[i].1.to_string_lossy().into_owned();
+        let config = load_config(&conf)?;
+        let qemu = find_qemu(host, config.arch)?;
+        let vm = Vm {
+            host,
+            conf,
+            config,
+            qemu,
+            yes,
+        };
+        // A new VM with a default installer needs no ISO menu.
+        if !vm.config.default_installer.is_empty()
+            && needs_install(&vm.qemu.img, &vm.config.hd_image)
+        {
+            ui::header("First Run Detected");
+            ui::info(&format!(
+                "This VM will use its default installer: {}",
+                vm.config.default_installer
+            ));
+            return vm.start(Media {
+                cd: None,
+                boot_cd: false,
+            });
+        }
+        if let Some(media) = choose_iso(&vm)? {
+            return vm.start(media);
+        }
+    }
+}
+
+pub fn run(host: &Host, options: Options) -> Result<()> {
+    let Some(name) = &options.vm else {
+        if options.iso.is_some() || options.boot_cd {
+            crate::fail!(
+                "No VM named: '{} run NAME --iso FILE' (see '{} list')",
+                ui::me(),
+                ui::me()
+            );
+        }
+        return interactive(host, options.yes);
+    };
+    let conf = config_path(host, name);
+    let config = load_config(&conf)?;
+    let qemu = find_qemu(host, config.arch)?;
+    let cd = options
+        .iso
+        .as_ref()
+        .map(|i| host.caller_dir.join(i).to_string_lossy().into_owned());
+    let vm = Vm {
+        host,
+        conf,
+        config,
+        qemu,
+        yes: options.yes,
+    };
+    vm.start(Media {
+        cd,
+        boot_cd: options.boot_cd,
+    })
+}

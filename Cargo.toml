@@ -1,0 +1,23 @@
+[package]
+name = "qemumac"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "Run classic Macs in QEMU"
+publish = false
+
+[dependencies]
+# The software database and the user's custom list (replaces jq).
+serde_json = "=1.0.157"
+# Download checksums (replaces md5sum and md5).
+md-5 = "=0.10.6"
+# The two zipped downloads (replaces unzip). Deflate only.
+zip = { version = "=2.6.1", default-features = false, features = ["deflate"] }
+# flock, isatty, signals.
+libc = "=0.2.192"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"

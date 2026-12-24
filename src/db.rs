@@ -1,0 +1,193 @@
+//! The software database: the shipped list with the user's own merged over it.
+//! Pure: works on the text of the two files.
+
+use crate::config::Arch;
+use crate::fail::{Fail, Result};
+use serde_json::Value;
+
+pub const DATABASE: &str = "iso/software-database.json";
+pub const CUSTOM: &str = "iso/custom-software.json";
+pub const BUILT_IN: &str = include_str!("../iso/software-database.json");
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Cd,
+    Rom,
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub kind: Kind,
+    pub key: String,
+    pub name: String,
+    pub category: String,
+    pub filename: String,
+    pub nice_filename: String,
+    pub url: String,
+    pub md5: String,
+    pub shared: bool,
+    pub serial: String,
+    pub description: String,
+    pub architectures: Vec<String>,
+}
+
+impl Item {
+    /// Where it is kept, relative to the QemuMac folder.
+    pub fn destination(&self) -> String {
+        match self.kind {
+            Kind::Rom if self.key == "quadra800" => crate::qemu::M68K_ROM.into(),
+            Kind::Rom => format!("roms/{}", self.filename),
+            Kind::Cd => format!("iso/{}", self.nice_filename),
+        }
+    }
+
+    /// It must say where it comes from and what the file is called.
+    pub fn require_download_fields(&self) -> Result<()> {
+        let key = &self.key;
+        if self.url.is_empty() {
+            crate::fail!("Database entry '{key}' has no download URL (\"url\").");
+        }
+        for name in [&self.filename, &self.nice_filename] {
+            if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+                crate::fail!("Database entry '{key}' needs a \"filename\" (and any \"nice_filename\") that is a plain file name.");
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Database(Value);
+
+/// jq's `*`: objects merge key by key, anything else is replaced.
+fn merge(base: &mut Value, over: Value) {
+    match (base, over) {
+        (Value::Object(b), Value::Object(o)) => {
+            for (k, v) in o {
+                merge(b.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        (b, o) => *b = o,
+    }
+}
+
+fn is_software_list(v: &Value) -> bool {
+    let table = |t: Option<&Value>| match t {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(m)) => m.values().all(Value::is_object),
+        _ => false,
+    };
+    v.is_object() && table(v.get("cds")) && table(v.get("roms"))
+}
+
+impl Database {
+    pub fn load(shipped: &str, custom: Option<&str>) -> Result<Database> {
+        let mut db: Value = serde_json::from_str(shipped).map_err(|e| {
+            Fail::new(format!(
+                "Could not read the software database {DATABASE}: {e}"
+            ))
+        })?;
+        if let Some(text) = custom {
+            match serde_json::from_str::<Value>(text) {
+                Ok(v) if is_software_list(&v) => merge(&mut db, v),
+                other => {
+                    let why = other.err().map(|e| format!(" ({e})")).unwrap_or_default();
+                    crate::fail!("{CUSTOM} is not a usable software list{why}: it must be JSON of the form {{\"cds\": {{\"my_key\": {{...}}}}, \"roms\": {{}}}}. Correct it, or move it away with 'mv {CUSTOM} {CUSTOM}.bad'.");
+                }
+            }
+        }
+        Ok(Database(db))
+    }
+
+    fn table(&self, kind: Kind) -> Vec<Item> {
+        let name = if kind == Kind::Cd { "cds" } else { "roms" };
+        let Some(Value::Object(table)) = self.0.get(name) else {
+            return Vec::new();
+        };
+        table.iter().map(|(k, v)| item(kind, k, v)).collect()
+    }
+
+    /// Every item, CDs before ROMs.
+    pub fn items(&self) -> Vec<Item> {
+        let mut all = self.table(Kind::Cd);
+        all.extend(self.table(Kind::Rom));
+        all
+    }
+
+    pub fn find(&self, key: &str, kind: Kind) -> Option<Item> {
+        self.table(kind).into_iter().find(|i| i.key == key)
+    }
+
+    pub fn find_any(&self, key: &str) -> Option<Item> {
+        self.find(key, Kind::Cd)
+            .or_else(|| self.find(key, Kind::Rom))
+    }
+
+    pub fn categories(&self) -> Vec<String> {
+        let mut c: Vec<String> = self.items().into_iter().map(|i| i.category).collect();
+        c.sort();
+        c.dedup();
+        c
+    }
+
+    pub fn in_category(&self, category: &str) -> Vec<Item> {
+        let mut items = self.items();
+        items.retain(|i| i.category == category);
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        items
+    }
+
+    /// The operating systems that run on this architecture.
+    pub fn installers(&self, arch: Arch) -> Vec<Item> {
+        let mut items = self.table(Kind::Cd);
+        items.retain(|i| {
+            i.category == "Operating Systems" && i.architectures.iter().any(|a| a == arch.name())
+        });
+        items
+    }
+}
+
+fn item(kind: Kind, key: &str, v: &Value) -> Item {
+    let text = |field: &str| match v.get(field) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    let or = |value: String, fallback: &str| {
+        if value.is_empty() {
+            fallback.to_string()
+        } else {
+            value
+        }
+    };
+    let filename = text("filename");
+    Item {
+        kind,
+        key: key.into(),
+        name: or(text("name"), key),
+        category: or(text("category"), "Miscellaneous"),
+        nice_filename: or(text("nice_filename"), &filename),
+        filename,
+        url: text("url"),
+        md5: match text("md5").as_str() {
+            "null" => String::new(),
+            m => m.into(),
+        },
+        shared: text("delivery") == "shared",
+        serial: text("serial"),
+        description: text("description"),
+        architectures: v
+            .get("architectures")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/db.rs"]
+mod tests;

@@ -1,0 +1,145 @@
+//! Messages, menus and questions. Messages go to stderr.
+
+use crate::fail::{Fail, Result};
+use std::io::{BufRead, Write};
+
+fn coloured() -> bool {
+    // SAFETY: isatty only reads the descriptor number.
+    let both = unsafe { libc::isatty(1) == 1 && libc::isatty(2) == 1 };
+    both && std::env::var_os("TERM").is_some_and(|t| !t.is_empty())
+}
+
+pub fn stdin_is_terminal() -> bool {
+    // SAFETY: as above.
+    unsafe { libc::isatty(0) == 1 }
+}
+
+fn paint(code: &str, text: &str) -> String {
+    if coloured() {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+fn line(text: &str) {
+    // A closed stderr is not a reason to stop.
+    let _ = writeln!(std::io::stderr(), "{text}");
+}
+
+pub fn info(message: &str) {
+    line(&paint("33", &format!("Info: {message}")));
+}
+
+pub fn success(message: &str) {
+    line(&paint("32", &format!("Success: {message}")));
+}
+
+pub fn error(message: &str) {
+    line(&paint("31", &format!("Error: {message}")));
+}
+
+pub fn header(title: &str) {
+    line(&format!("\n{}", paint("34", &format!("--- {title} ---"))));
+}
+
+pub fn plain(message: &str) {
+    line(message);
+}
+
+/// A word as it has to be typed, for the commands that are printed.
+pub fn shell_word(word: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "_./-".contains(c);
+    if !word.is_empty() && word.chars().all(safe) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// This program, as the user typed it.
+pub fn me() -> String {
+    shell_word(&std::env::args().next().unwrap_or_else(|| "qemumac".into()))
+}
+
+fn read_line() -> Option<String> {
+    let mut answer = String::new();
+    match std::io::stdin().lock().read_line(&mut answer) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(answer.trim_end_matches(['\n', '\r']).to_string()),
+    }
+}
+
+pub enum Choice {
+    Item(usize),
+    Back,
+}
+
+/// A numbered menu. "Quit" leaves with status 0 and end of input with 1.
+pub fn menu(prompt: &str, items: &[String], back: bool) -> Result<Choice> {
+    let back_at = items.len() + 1;
+    let quit_at = items.len() + 1 + usize::from(back);
+    let show = || {
+        for (i, item) in items.iter().enumerate() {
+            line(&format!("{}) {item}", i + 1));
+        }
+        if back {
+            line(&format!("{back_at}) Back"));
+        }
+        line(&format!("{quit_at}) Quit"));
+    };
+    show();
+    loop {
+        let _ = write!(std::io::stderr(), "{} ", paint("33", prompt));
+        let Some(answer) = read_line() else {
+            info("Exiting");
+            return Err(Fail::quiet(1));
+        };
+        match answer.trim().parse::<usize>() {
+            _ if answer.trim().is_empty() => show(),
+            Ok(n) if n >= 1 && n <= items.len() => return Ok(Choice::Item(n - 1)),
+            Ok(n) if back && n == back_at => return Ok(Choice::Back),
+            Ok(n) if n == quit_at => {
+                info("Exiting");
+                return Err(Fail::quiet(0));
+            }
+            _ => error("Invalid selection"),
+        }
+    }
+}
+
+/// Free text with a default.
+pub fn ask_text(prompt: &str, default: &str) -> String {
+    let _ = write!(std::io::stderr(), "\n{} [{default}]: ", paint("33", prompt));
+    match read_line() {
+        Some(answer) if !answer.is_empty() => answer,
+        _ => default.to_string(),
+    }
+}
+
+/// Ask before something big. `--yes` answers. Without a terminal the default
+/// applies.
+pub fn confirm(prompt: &str, default: bool, assume_yes: bool) -> bool {
+    if assume_yes {
+        return true;
+    }
+    if !stdin_is_terminal() {
+        return default;
+    }
+    let hint = if default { "[Y/n]" } else { "[y/N]" };
+    let _ = write!(std::io::stderr(), "{prompt} {hint} ");
+    match read_line() {
+        None => false,
+        Some(a) if a.is_empty() => default,
+        Some(a) => matches!(a.to_ascii_lowercase().as_str(), "y" | "yes"),
+    }
+}
+
+/// Stop unless the user agrees.
+pub fn require_yes(prompt: &str, default: bool, assume_yes: bool, refused: &str) -> Result<()> {
+    if confirm(prompt, default, assume_yes) {
+        Ok(())
+    } else {
+        Err(Fail::new(refused))
+    }
+}

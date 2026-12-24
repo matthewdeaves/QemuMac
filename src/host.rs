@@ -1,0 +1,85 @@
+//! This computer: the operating system, the QemuMac folder, and the places
+//! looked at. The QEMUMAC_* variables are for unusual setups and the tests.
+
+use std::env;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+pub struct Host {
+    pub home: PathBuf,
+    /// Where the user ran the command; relative arguments start here.
+    pub caller_dir: PathBuf,
+    pub macos: bool,
+    pub sys_block: PathBuf,
+    pub mount_table: PathBuf,
+    pub mount_point: PathBuf,
+    pub qemu_install_dir: PathBuf,
+    /// SHARED_DISK, made absolute.
+    pub shared_override: Option<String>,
+}
+
+fn var(name: &str) -> Option<OsString> {
+    env::var_os(name).filter(|v| !v.is_empty())
+}
+
+/// The folder of the binary. A build in a checkout (target/.../release) uses
+/// the checkout, and an installed binary (in a bin folder) uses ~/QemuMac.
+pub fn home_of(exe: &Path, user_home: &Path) -> PathBuf {
+    let own = exe.parent().unwrap_or(Path::new("."));
+    let checkout = own
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .find(|d| d.file_name().is_some_and(|n| n == "target"))
+        .and_then(Path::parent)
+        .filter(|d| d.join("Cargo.toml").is_file());
+    match checkout {
+        Some(dir) => dir.to_path_buf(),
+        None if own.file_name().is_some_and(|n| n == "bin") => user_home.join("QemuMac"),
+        None => own.to_path_buf(),
+    }
+}
+
+impl Host {
+    pub fn detect() -> crate::fail::Result<Host> {
+        use crate::fail::Context;
+        let caller_dir = env::current_dir().context(|| "Cannot tell the current folder".into())?;
+        let absolute = |p: OsString| caller_dir.join(PathBuf::from(p));
+        let home = match var("QEMUMAC_HOME") {
+            Some(h) => absolute(h),
+            None => {
+                let exe = env::current_exe()
+                    .and_then(|p| p.canonicalize())
+                    .context(|| {
+                        "Cannot find this program; set QEMUMAC_HOME to your QemuMac folder".into()
+                    })?;
+                home_of(&exe, &PathBuf::from(var("HOME").unwrap_or_default()))
+            }
+        };
+        let macos = match var("QEMUMAC_OS").as_deref().and_then(|v| v.to_str()) {
+            Some("macos") => true,
+            Some("linux") => false,
+            _ => cfg!(target_os = "macos"),
+        };
+        Ok(Host {
+            macos,
+            sys_block: var("QEMUMAC_SYSFS_BLOCK").map_or_else(|| "/sys/block".into(), &absolute),
+            mount_table: var("QEMUMAC_MOUNTS").map_or_else(|| "/proc/mounts".into(), &absolute),
+            mount_point: var("QEMUMAC_MOUNT_POINT")
+                .map_or_else(|| "/tmp/qemu-shared".into(), &absolute),
+            qemu_install_dir: var("QEMUMAC_QEMU_INSTALL_DIR")
+                .map_or_else(|| "qemu-install".into(), &absolute),
+            shared_override: var("SHARED_DISK").map(|v| absolute(v).to_string_lossy().into_owned()),
+            caller_dir,
+            home,
+        })
+    }
+
+    /// Work from the QemuMac folder, so that relative paths in configs mean the
+    /// same from anywhere.
+    pub fn enter(&self) -> crate::fail::Result<()> {
+        use crate::fail::Context;
+        env::set_current_dir(&self.home)
+            .context(|| format!("Cannot open the QemuMac folder {}", self.home.display()))
+    }
+}

@@ -1,0 +1,157 @@
+//! Downloading with the system's curl, checking, unpacking, and putting the
+//! result in place. The destination only ever appears complete.
+
+use crate::db::Item;
+use crate::fail::{Context, Fail, Result};
+use crate::files::{self, Temp};
+use crate::proc;
+use crate::ui;
+use md5::{Digest, Md5};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::Command;
+
+pub fn md5_of(path: &Path) -> Result<String> {
+    let cannot = || format!("Could not read {}", path.display());
+    let mut file = File::open(path).context(cannot)?;
+    let mut hash = Md5::new();
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        let n = file.read(&mut buf).context(cannot)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Download to `file` (ours) and verify.
+pub fn to_file(url: &str, md5: &str, file: &Path) -> Result<()> {
+    proc::require(&["curl"])?;
+    ui::info(&format!("Downloading from: {url}"));
+    // --retry covers timeouts and 5xx; archive.org answers 500 under load.
+    let status = proc::run(
+        Command::new("curl")
+            .args([
+                "--fail",
+                "-L",
+                "--progress-bar",
+                "--retry",
+                "3",
+                "--retry-delay",
+                "2",
+                "-o",
+            ])
+            .arg(file)
+            .args(["--url", url]),
+    )?;
+    if !status.success() {
+        crate::fail!("Download failed: {url}\nCheck the connection and run the command again.");
+    }
+    if md5.is_empty() {
+        // Said, not skipped quietly; the digest lets the user contribute one.
+        ui::error("No checksum in the database for this item - integrity NOT verified");
+        ui::info(&format!("Computed md5: {}", md5_of(file)?));
+        return Ok(());
+    }
+    ui::info("Verifying checksum...");
+    let actual = md5_of(file)?;
+    if !actual.eq_ignore_ascii_case(md5) {
+        crate::fail!("Checksum mismatch! Expected {md5}, got {actual}. Nothing was kept; run the command again.");
+    }
+    ui::success("Checksum verified.");
+    Ok(())
+}
+
+/// Take the one entry called `name` out of a zip into `to` (ours).
+fn extract(archive: &Path, name: &str, to: &Path, what: &str) -> Result<()> {
+    let broken = || "Failed to extract zip file".to_string();
+    let mut zip = zip::ZipArchive::new(File::open(archive).context(broken)?).context(broken)?;
+    if zip.by_name(name).map_or(true, |e| !e.is_file()) {
+        ui::error(&format!("Archive does not contain '{name}'. It holds:"));
+        for held in zip.file_names().filter(|n| !n.ends_with('/')) {
+            ui::plain(&format!("  {held}"));
+        }
+        crate::fail!("Cannot install {what} - fix 'filename' in the software database");
+    }
+    let mut entry = zip.by_name(name).context(broken)?;
+    let mut out = File::create(to).context(broken)?;
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        proc::check_interrupt()?;
+        let n = entry.read(&mut buf).context(broken)?;
+        if n == 0 {
+            return out.sync_all().context(broken);
+        }
+        out.write_all(&buf[..n]).context(broken)?;
+    }
+}
+
+/// A file that is already there is checked when the database's checksum is of
+/// the file itself (not of a zip around it). It is never deleted.
+fn check_existing(item: &Item, path: &Path) -> Result<()> {
+    let shown = path.display();
+    if item.md5.is_empty() || item.url.ends_with(".zip") {
+        ui::info(&format!(
+            "{shown} is already there (not verified: the database has no checksum of this file)"
+        ));
+        return Ok(());
+    }
+    ui::info(&format!("Checking the existing {shown}..."));
+    if !md5_of(path)?.eq_ignore_ascii_case(&item.md5) {
+        crate::fail!(
+            "{shown} does not match the database checksum. Delete it to download it again."
+        );
+    }
+    ui::success(&format!(
+        "{shown} is already there and its checksum matches"
+    ));
+    Ok(())
+}
+
+/// Download an item to its place, unpacking a zip.
+pub fn item_to(item: &Item, dest: &Path) -> Result<()> {
+    let dir = files::parent(dest);
+    files::ensure_directory(dir)?;
+    if dest.is_file() {
+        return check_existing(item, dest);
+    }
+    if files::occupied(dest) {
+        return Err(Fail::new(format!(
+            "{} is there and is not a file. Move it away and run again.",
+            dest.display()
+        )));
+    }
+    let _guard = proc::interruptible();
+    let download = Temp::file(dir)?;
+    to_file(&item.url, &item.md5, &download.path)?;
+    let name = dest
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    if item.url.ends_with(".zip") {
+        ui::info("Extracting zip archive...");
+        let extracted = Temp::file(dir)?;
+        extract(&download.path, &item.filename, &extracted.path, &name)?;
+        files::place_new(&extracted.path, dest)?;
+    } else {
+        files::place_new(&download.path, dest)?;
+    }
+    ui::success(&format!("File ready: {}", dest.display()));
+    Ok(())
+}
+
+/// The size the server says the download is, following redirects.
+pub fn size_of(url: &str) -> Option<u64> {
+    let out = proc::capture("curl", ["-sIL", "--max-time", "20", "--url", url])?;
+    out.stdout
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .filter_map(|(_, v)| v.trim().parse().ok())
+        .next_back()
+        .filter(|n| *n > 0)
+}

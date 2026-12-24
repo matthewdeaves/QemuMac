@@ -1,0 +1,522 @@
+//! VM config files: what may be set in one, how one is read and written.
+//! Pure: nothing here touches a file, and nothing in a config is ever run.
+
+use crate::fail::{Fail, Result};
+use std::collections::BTreeMap;
+
+pub const DEFAULT_SHARED_DISK: &str = "shared/shared-disk.img";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Arch {
+    M68k,
+    Ppc,
+}
+
+impl Arch {
+    pub fn parse(s: &str) -> Option<Arch> {
+        match s {
+            "m68k" => Some(Arch::M68k),
+            "ppc" => Some(Arch::Ppc),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Arch::M68k => "m68k",
+            Arch::Ppc => "ppc",
+        }
+    }
+    pub fn machine(self) -> &'static str {
+        match self {
+            Arch::M68k => "q800",
+            Arch::Ppc => "mac99",
+        }
+    }
+    pub fn max_ram_mib(self) -> u64 {
+        match self {
+            Arch::M68k => 1024,
+            Arch::Ppc => 2048,
+        }
+    }
+}
+
+type Check = fn(&str) -> bool;
+
+/// Name, m68k default, ppc default ("" is none) and what a value may be.
+const SETTINGS: &[(&str, &str, &str, Check)] = &[
+    ("ARCH", "", "", |v| Arch::parse(v).is_some()),
+    ("MACHINE_TYPE", "q800", "mac99", |v| {
+        v == "q800" || v == "mac99"
+    }),
+    ("RAM_SIZE", "128M", "512M", |v| sized(v, "MGmg")),
+    ("HD_IMAGE", "", "", any),
+    ("HD_SIZE", "2G", "10G", disk_size),
+    ("PRAM_FILE", "", "", any),
+    ("SHARED_DISK", "", "", any),
+    ("SHARED_DISK_SIZE", "512M", "512M", |v| sized(v, "KMGkmg")),
+    ("MAC_ADDRESS", "08:00:07:12:34:56", "", mac_address),
+    ("HD_SCSI_ID", "6", "6", scsi_id),
+    ("CD_SCSI_ID", "3", "3", scsi_id),
+    ("SHARED_SCSI_ID", "4", "4", scsi_id),
+    ("DISPLAY_RES", "1152x870x8", "1024x768x32", resolution),
+    ("DISPLAY_ZOOM", "true", "true", boolean),
+    ("DISPLAY_SMOOTH", "false", "false", boolean),
+    ("DISPLAY_FULLSCREEN", "false", "false", boolean),
+    ("DISPLAY_GPU", "std", "std", |v| {
+        v == "std" || v == "radeon9700"
+    }),
+    ("KEYBOARD_SWAP_OPT_CMD", "false", "false", boolean),
+    ("AUDIO_BACKEND", "", "", audio_name),
+    ("SSH_PORT", "", "", port),
+    ("DEFAULT_INSTALLER", "", "", any),
+    ("DESCRIPTION", "", "", any),
+];
+
+fn any(_: &str) -> bool {
+    true
+}
+
+fn boolean(v: &str) -> bool {
+    v == "true" || v == "false"
+}
+
+/// Digits, not starting with 0.
+fn whole(v: &str) -> bool {
+    !v.is_empty() && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn sized(v: &str, units: &str) -> bool {
+    v.chars().last().is_some_and(|u| units.contains(u)) && whole(&v[..v.len() - 1])
+}
+
+/// A positive number, perhaps with a fraction, and a unit.
+fn disk_size(v: &str) -> bool {
+    let Some(unit) = v.chars().last().filter(|u| "KMGTkmgt".contains(*u)) else {
+        return false;
+    };
+    let number = &v[..v.len() - unit.len_utf8()];
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (int, frac) = match number.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (number, None),
+    };
+    digits(int) && frac.is_none_or(digits) && number.bytes().any(|b| matches!(b, b'1'..=b'9'))
+}
+
+fn mac_address(v: &str) -> bool {
+    let parts: Vec<&str> = v.split(':').collect();
+    parts.len() == 6
+        && parts.iter().all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+        // Unicast: the low bit of the first byte is clear.
+        && u8::from_str_radix(parts[0], 16).is_ok_and(|b| b & 1 == 0)
+}
+
+fn scsi_id(v: &str) -> bool {
+    v.len() == 1 && matches!(v.as_bytes()[0], b'0'..=b'6')
+}
+
+fn resolution(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('x').collect();
+    parts.len() == 3 && parts.iter().all(|p| whole(p))
+}
+
+fn audio_name(v: &str) -> bool {
+    v.starts_with(|c: char| c.is_ascii_lowercase())
+        && v.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn port(v: &str) -> bool {
+    whole(v) && v.len() <= 5 && v.parse::<u32>().is_ok_and(|p| p <= 65535)
+}
+
+/// The modes the Quadra's frame buffer accepts. QEMU exits on any other.
+fn m68k_mode(v: &str) -> bool {
+    match v.rsplit_once('x') {
+        Some(("640x480" | "800x600", depth)) => ["1", "2", "4", "8", "24"].contains(&depth),
+        Some(("1152x870", depth)) => ["1", "2", "4", "8"].contains(&depth),
+        _ => false,
+    }
+}
+
+/// What a shell would take as one assignment's value, without running anything.
+/// Returns the value and what is left of the line.
+fn value_of<'a>(text: &'a str, home: &str) -> std::result::Result<(String, &'a str), &'static str> {
+    const EXPANDS: &str = "uses $ or `, which a shell would expand (only $HOME is); \
+                           put the value in single quotes to use it as written";
+    const MALFORMED: &str = "is not NAME=\"value\"";
+    let mut value = String::new();
+    let mut rest = text;
+    if let Some(after) = rest.strip_prefix("~/") {
+        value.push_str(home);
+        value.push('/');
+        rest = after;
+    }
+    // $HOME or ${HOME} at the start of `s`.
+    let home_at = |s: &str| -> Option<usize> {
+        if s.starts_with("${HOME}") {
+            Some(7)
+        } else if s.starts_with("$HOME")
+            && !s[5..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        {
+            Some(5)
+        } else {
+            None
+        }
+    };
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '\'' => {
+                let end = rest[1..].find('\'').ok_or(MALFORMED)?;
+                value.push_str(&rest[1..=end]);
+                rest = &rest[end + 2..];
+            }
+            '"' => {
+                rest = &rest[1..];
+                loop {
+                    let c = rest.chars().next().ok_or(MALFORMED)?;
+                    match c {
+                        '"' => break,
+                        '\\' => {
+                            let next = rest[1..].chars().next().ok_or(MALFORMED)?;
+                            // Inside double quotes a backslash escapes only these.
+                            if !"\"\\$`".contains(next) {
+                                value.push('\\');
+                            }
+                            value.push(next);
+                            rest = &rest[1 + next.len_utf8()..];
+                        }
+                        '$' => {
+                            let n = home_at(rest).ok_or(EXPANDS)?;
+                            value.push_str(home);
+                            rest = &rest[n..];
+                        }
+                        '`' => return Err(EXPANDS),
+                        _ => {
+                            value.push(c);
+                            rest = &rest[c.len_utf8()..];
+                        }
+                    }
+                }
+                rest = &rest[1..];
+            }
+            '\\' => {
+                let next = rest[1..].chars().next().ok_or(MALFORMED)?;
+                value.push(next);
+                rest = &rest[1 + next.len_utf8()..];
+            }
+            '$' => {
+                let n = home_at(rest).ok_or(EXPANDS)?;
+                value.push_str(home);
+                rest = &rest[n..];
+            }
+            '`' => return Err(EXPANDS),
+            c if c.is_ascii_whitespace() || ";&|<>()[]".contains(c) => break,
+            _ => {
+                value.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    Ok((value, rest))
+}
+
+/// One line: nothing, or a name and its value.
+fn read_line_of(line: &str, home: &str) -> std::result::Result<Option<(String, String)>, String> {
+    const MALFORMED: &str = "is not NAME=\"value\"";
+    let space = |c: char| c.is_ascii_whitespace();
+    let mut rest = line.trim_start_matches(space);
+    if rest.is_empty() || rest.starts_with('#') {
+        return Ok(None);
+    }
+    if let Some(after) = rest.strip_prefix("export") {
+        if after.starts_with(space) {
+            rest = after.trim_start_matches(space);
+        }
+    }
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let name = &rest[..end];
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(MALFORMED.into());
+    }
+    let after = rest[end..].strip_prefix('=').ok_or(MALFORMED)?;
+    let (value, tail) = value_of(after, home)?;
+    let mut left = tail.trim_start_matches(space);
+    let mut spaced = left.len() < tail.len();
+    if let Some(after) = left.strip_prefix(';') {
+        left = after.trim_start_matches(space);
+        spaced = left.len() < after.len();
+    }
+    if !(left.is_empty() || (spaced && left.starts_with('#'))) {
+        return Err(MALFORMED.into());
+    }
+    Ok(Some((name.to_string(), value)))
+}
+
+/// The settings a config file makes, before defaults and checks. A later line
+/// wins, as it did when the shell read these files.
+pub fn parse(conf: &str, text: &str, home: &str) -> Result<BTreeMap<String, String>> {
+    let mut found = BTreeMap::new();
+    for (i, line) in text.split('\n').enumerate() {
+        let n = i + 1;
+        if line.ends_with('\r') {
+            return Err(Fail::new(format!(
+                "Config '{conf}' line {n} ends as Windows lines do. Save the file with Unix line endings."
+            )));
+        }
+        match read_line_of(line, home) {
+            Ok(None) => {}
+            Ok(Some((name, value))) => {
+                if !SETTINGS.iter().any(|s| s.0 == name) {
+                    return Err(Fail::new(format!(
+                        "Config '{conf}' line {n}: unknown setting {name} (the settings are listed in docs/CONFIG.md)"
+                    )));
+                }
+                found.insert(name, value);
+            }
+            Err(why) => {
+                return Err(Fail::new(format!("Config '{conf}' line {n} {why}: {line}")));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// A VM, with every default filled in and every value checked.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub arch: Arch,
+    pub machine_type: String,
+    pub ram_size: String,
+    pub hd_image: String,
+    pub hd_size: String,
+    pub pram_file: String,
+    pub shared_disk: String,
+    pub shared_disk_size: String,
+    pub mac_address: String,
+    pub hd_scsi_id: u8,
+    pub cd_scsi_id: u8,
+    pub shared_scsi_id: u8,
+    pub display_res: String,
+    pub display_zoom: bool,
+    pub display_smooth: bool,
+    pub display_fullscreen: bool,
+    pub radeon: bool,
+    pub swap_opt_cmd: bool,
+    pub audio_backend: String,
+    pub ssh_port: String,
+    pub default_installer: String,
+    pub description: String,
+}
+
+/// Just the DESCRIPTION, for menus; "" when the file cannot be read as one.
+pub fn description(text: &str) -> String {
+    parse("", text, "")
+        .ok()
+        .and_then(|mut m| m.remove("DESCRIPTION"))
+        .unwrap_or_default()
+}
+
+pub fn default_of(name: &str, arch: Arch) -> &'static str {
+    SETTINGS
+        .iter()
+        .find(|s| s.0 == name)
+        .map_or("", |s| if arch == Arch::M68k { s.1 } else { s.2 })
+}
+
+fn parent_of(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(0) => "/",
+        Some(i) => &path[..i],
+        None => ".",
+    }
+}
+
+/// Read a VM config. SHARED_DISK never comes from the environment here.
+pub fn load(conf: &str, text: &str, home: &str) -> Result<Config> {
+    let mut set = parse(conf, text, home)?;
+    set.retain(|_, v| !v.is_empty());
+
+    let arch = match set.get("ARCH").map(String::as_str) {
+        None => crate::fail!("Config '{conf}' does not set ARCH (expected \"m68k\" or \"ppc\")"),
+        Some(v) => match Arch::parse(v) {
+            Some(a) => a,
+            None => crate::fail!(
+                "Config '{conf}' has unsupported ARCH=\"{v}\" (expected \"m68k\" or \"ppc\")"
+            ),
+        },
+    };
+    if !set.contains_key("HD_IMAGE") {
+        crate::fail!("Config '{conf}' does not set HD_IMAGE (the hard disk file)");
+    }
+    for (name, _, _, check) in SETTINGS {
+        match set.get(*name) {
+            Some(value) if !check(value) => crate::fail!(
+                "Config '{conf}': {name}=\"{value}\" is not a valid value (see docs/CONFIG.md)"
+            ),
+            Some(_) => {}
+            None => {
+                set.insert((*name).into(), default_of(name, arch).into());
+            }
+        }
+    }
+    let get = |name: &str| set.get(name).cloned().unwrap_or_default();
+    let id = |name: &str| get(name).parse::<u8>().unwrap_or(0);
+    let on = |name: &str| get(name) == "true";
+
+    let mut c = Config {
+        arch,
+        machine_type: get("MACHINE_TYPE"),
+        ram_size: get("RAM_SIZE"),
+        hd_image: get("HD_IMAGE"),
+        hd_size: get("HD_SIZE"),
+        pram_file: get("PRAM_FILE"),
+        shared_disk: get("SHARED_DISK"),
+        shared_disk_size: get("SHARED_DISK_SIZE"),
+        mac_address: get("MAC_ADDRESS"),
+        hd_scsi_id: id("HD_SCSI_ID"),
+        cd_scsi_id: id("CD_SCSI_ID"),
+        shared_scsi_id: id("SHARED_SCSI_ID"),
+        display_res: get("DISPLAY_RES"),
+        display_zoom: on("DISPLAY_ZOOM"),
+        display_smooth: on("DISPLAY_SMOOTH"),
+        display_fullscreen: on("DISPLAY_FULLSCREEN"),
+        radeon: get("DISPLAY_GPU") == "radeon9700",
+        swap_opt_cmd: on("KEYBOARD_SWAP_OPT_CMD"),
+        audio_backend: get("AUDIO_BACKEND"),
+        ssh_port: get("SSH_PORT"),
+        default_installer: get("DEFAULT_INSTALLER"),
+        description: get("DESCRIPTION"),
+    };
+    if c.pram_file.is_empty() {
+        c.pram_file = format!("{}/pram.img", parent_of(&c.hd_image));
+    }
+    if c.shared_disk.is_empty() {
+        c.shared_disk = DEFAULT_SHARED_DISK.into();
+    }
+    check_machine(conf, &c)?;
+    check_agreement(conf, &c)?;
+    Ok(c)
+}
+
+/// What QEMU would refuse, by which time the disks have been made.
+fn check_machine(conf: &str, c: &Config) -> Result<()> {
+    let (arch, machine) = (c.arch.name(), c.arch.machine());
+    if c.machine_type != machine {
+        crate::fail!(
+            "Config '{conf}': MACHINE_TYPE=\"{}\" does not fit ARCH=\"{arch}\", which needs \"{machine}\"",
+            c.machine_type
+        );
+    }
+    let (number, unit) = c.ram_size.split_at(c.ram_size.len() - 1);
+    let mut mib = number.parse::<u64>().unwrap_or(u64::MAX);
+    if unit.eq_ignore_ascii_case("g") {
+        mib = mib.saturating_mul(1024);
+    }
+    if mib > c.arch.max_ram_mib() {
+        crate::fail!(
+            "Config '{conf}': RAM_SIZE=\"{}\" is more than this Mac can have (at most {}M)",
+            c.ram_size,
+            c.arch.max_ram_mib()
+        );
+    }
+    let depth = c.display_res.rsplit('x').next().unwrap_or("");
+    if c.arch == Arch::Ppc && !["1", "2", "4", "8", "15", "16", "24", "32"].contains(&depth) {
+        crate::fail!(
+            "Config '{conf}': DISPLAY_RES=\"{}\" has a colour depth QEMU does not have (use 8, 16 or 32)",
+            c.display_res
+        );
+    }
+    Ok(())
+}
+
+/// The settings that depend on one another.
+fn check_agreement(conf: &str, c: &Config) -> Result<()> {
+    if c.arch == Arch::M68k && !m68k_mode(&c.display_res) {
+        crate::fail!(
+            "Config '{conf}': DISPLAY_RES=\"{}\" is not a mode the Quadra has (see docs/CONFIG.md)",
+            c.display_res
+        );
+    }
+    if c.hd_scsi_id == c.cd_scsi_id
+        || c.hd_scsi_id == c.shared_scsi_id
+        || c.cd_scsi_id == c.shared_scsi_id
+    {
+        crate::fail!("Config '{conf}': HD_SCSI_ID, CD_SCSI_ID and SHARED_SCSI_ID must differ");
+    }
+    if c.radeon && c.arch != Arch::Ppc {
+        crate::fail!(
+            "Config '{conf}' sets DISPLAY_GPU=\"radeon9700\", a PowerMac G4 card, on ARCH=\"{}\"",
+            c.arch.name()
+        );
+    }
+    Ok(())
+}
+
+/// NAME="value" for a config file. Anything a shell would act on goes in single
+/// quotes, so that the shell version could still read the file.
+pub fn line(name: &str, value: &str) -> String {
+    if value.contains(['"', '$', '`', '\\']) {
+        format!("{name}='{}'\n", value.replace('\'', "'\\''"))
+    } else {
+        format!("{name}=\"{value}\"\n")
+    }
+}
+
+pub struct NewVm<'a> {
+    pub name: &'a str,
+    pub arch: Arch,
+    pub radeon: bool,
+    pub installer: Option<&'a str>,
+    pub description: &'a str,
+    /// Three random bytes for the MAC address.
+    pub mac_tail: [u8; 3],
+}
+
+/// The text of a new VM's config.
+pub fn write(vm: &NewVm) -> String {
+    let arch = vm.arch;
+    let dir = format!("vms/{}", vm.name);
+    let default = |name: &str| line(name, default_of(name, arch));
+    let mut out = format!("# VM Configuration for {} ({})\n", vm.name, arch.name());
+    out += &line("ARCH", arch.name());
+    out += &default("MACHINE_TYPE");
+    out += &default("RAM_SIZE");
+    out += &default("HD_SIZE");
+    if arch == Arch::M68k {
+        out += &line("PRAM_FILE", &format!("{dir}/pram.img"));
+    }
+    out += &line("HD_IMAGE", &format!("{dir}/hdd.qcow2"));
+    out += &line("DESCRIPTION", vm.description);
+    let [a, b, c] = vm.mac_tail;
+    // Apple's own prefix, 08:00:07.
+    out += &line("MAC_ADDRESS", &format!("08:00:07:{a:02x}:{b:02x}:{c:02x}"));
+    out.push('\n');
+    if arch == Arch::M68k {
+        out += "# SCSI IDs. 7 is the host adapter; these three must not collide.\n";
+        out += &default("HD_SCSI_ID");
+        out += &default("CD_SCSI_ID");
+        out += &default("SHARED_SCSI_ID");
+        out.push('\n');
+        out += "# Display. The modes the Quadra accepts are listed in docs/CONFIG.md.\n";
+    } else {
+        out += "# Initial display mode - the guest can change it once booted.\n";
+    }
+    out += &default("DISPLAY_RES");
+    out += "# Resizable window that scales the guest display (macOS only).\n";
+    out += &default("DISPLAY_ZOOM");
+    if arch == Arch::Ppc {
+        out += "# Display card: \"std\" or \"radeon9700\" (see docs/CONFIG.md).\n";
+        out += &line("DISPLAY_GPU", if vm.radeon { "radeon9700" } else { "std" });
+    }
+    if let Some(key) = vm.installer {
+        out += &line("DEFAULT_INSTALLER", key);
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/config.rs"]
+mod tests;

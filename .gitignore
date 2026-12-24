@@ -10,3 +10,5 @@ shared/*.img
 *.lock-new.*
 # Codex CLI state
 .codex/
+*.qemumac.lock
+/target

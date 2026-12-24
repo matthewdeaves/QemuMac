@@ -1,0 +1,57 @@
+use qemumac::fail::Result;
+use qemumac::{catalog, cli, doctor, download, host, install, new, run, shared, ui};
+use std::io::Write;
+
+fn dispatch() -> Result<()> {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string())
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|a| qemumac::fail::Fail::new(format!("This argument is not text: {a:?}")))?;
+    let command = cli::parse(&args)?;
+    if let cli::Command::Help(text) = &command {
+        let _ = write!(std::io::stdout(), "{text}");
+        return Ok(());
+    }
+    let host = host::Host::detect()?;
+    qemumac::files::ensure_directory(&host.home)?;
+    host.enter()?;
+    match command {
+        cli::Command::Help(_) => Ok(()),
+        cli::Command::Run(o) => catalog::first_use().and_then(|()| run::run(&host, o)),
+        cli::Command::New(o) => catalog::first_use().and_then(|()| new::new(o)),
+        cli::Command::List(what) => catalog::first_use().and_then(|()| cli::list(what)),
+        cli::Command::Download(o) => download::download(&host, o),
+        cli::Command::Shared(o) => {
+            let disk = shared::Shared::new(&host, o.disk.as_deref());
+            match o.action {
+                cli::Action::Mount => disk.mount(),
+                cli::Action::Release => disk.release(),
+                cli::Action::List => disk.list(),
+                cli::Action::Put(file) => {
+                    let path = host.caller_dir.join(&file);
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    disk.put(&path, name.as_deref().unwrap_or(&file), o.replace, o.yes)
+                }
+                cli::Action::Get(name) => disk.get(&name, &host.caller_dir),
+            }
+        }
+        cli::Command::Install(o) => install::install(&host, o),
+        cli::Command::Doctor => doctor::doctor(&host),
+    }
+}
+
+fn main() {
+    // A closed pipe ends the program as it does any other, not with a panic.
+    // SAFETY: restoring the default action before anything else runs.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("Error: QemuMac hit a fault of its own: {info}\nPlease report it, with the command you ran.");
+    }));
+    if let Err(fail) = dispatch() {
+        if !fail.message.is_empty() {
+            ui::error(&fail.message);
+        }
+        std::process::exit(fail.code);
+    }
+}

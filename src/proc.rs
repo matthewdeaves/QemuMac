@@ -1,0 +1,141 @@
+//! Running other programs.
+
+use crate::fail::{Context, Fail, Result};
+use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
+
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn note_signal(signal: libc::c_int) {
+    SIGNAL.store(signal, Ordering::SeqCst);
+}
+
+const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+/// While one of these lives, Ctrl-C is noted instead of ending the program, so
+/// that partial files and mounts are cleared away on the way out.
+pub struct Interruptible(());
+
+pub fn interruptible() -> Interruptible {
+    for s in SIGNALS {
+        // SAFETY: the handler only stores an atomic.
+        unsafe {
+            libc::signal(
+                s,
+                note_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            )
+        };
+    }
+    Interruptible(())
+}
+
+impl Drop for Interruptible {
+    fn drop(&mut self) {
+        // Whoever noted a signal leaves by it: see `check_interrupt`.
+        for s in SIGNALS {
+            // SAFETY: restoring the default action.
+            unsafe { libc::signal(s, libc::SIG_DFL) };
+        }
+    }
+}
+
+/// Err, with the usual status (130 for Ctrl-C), once a signal was noted.
+pub fn check_interrupt() -> Result<()> {
+    match SIGNAL.load(Ordering::SeqCst) {
+        0 => Ok(()),
+        s => Err(Fail::quiet(128 + s)),
+    }
+}
+
+pub fn which(name: &str) -> Option<PathBuf> {
+    let executable = |p: &PathBuf| {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if name.contains('/') {
+        return Some(PathBuf::from(name)).filter(executable);
+    }
+    std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|d| d.join(name))
+            .find(executable)
+    })
+}
+
+pub fn require(tools: &[&str]) -> Result<()> {
+    let missing: Vec<&str> = tools
+        .iter()
+        .copied()
+        .filter(|t| which(t).is_none())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Fail::new(format!(
+            "Not installed: {}. Run '{} install'.",
+            missing.join(" "),
+            crate::ui::me()
+        )))
+    }
+}
+
+/// Run with the terminal as it is. A signal noted meanwhile is passed on.
+pub fn run(command: &mut Command) -> Result<ExitStatus> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .spawn()
+        .context(|| format!("Could not run {name}"))?;
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .context(|| format!("Could not wait for {name}"))?
+        {
+            check_interrupt()?;
+            return Ok(status);
+        }
+        if SIGNAL.load(Ordering::SeqCst) != 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            check_interrupt()?;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+pub struct Output {
+    /// None when a signal ended it.
+    pub status: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Output {
+    pub fn ok(&self) -> bool {
+        self.status == Some(0)
+    }
+    /// Both streams, for probes whose answers move between them.
+    pub fn all(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
+    }
+}
+
+/// Run and collect what it says. None when it could not be started.
+pub fn capture<I, S>(program: impl AsRef<OsStr>, args: I) -> Option<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    Some(Output {
+        status: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}

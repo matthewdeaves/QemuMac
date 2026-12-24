@@ -1,0 +1,165 @@
+//! Creating a VM: its folder and config. No disk is made until it first runs.
+
+use crate::config::{self, Arch, NewVm};
+use crate::db::Database;
+use crate::fail::{Context, Fail, Result};
+use crate::files;
+use crate::ui::{self, Choice};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+
+#[derive(Default)]
+pub struct Options {
+    pub name: String,
+    pub arch: Option<String>,
+    pub installer: Option<String>,
+    pub gpu: Option<String>,
+    pub description: Option<String>,
+}
+
+const NO_INSTALLER: &str = "None (manual setup)";
+
+fn check_name(name: &str) -> Result<()> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "._ -".contains(c);
+    if name.is_empty() || name.starts_with(['-', '.']) || !name.chars().all(allowed) {
+        crate::fail!("A VM name may use letters, digits, spaces and . _ - (not starting with - or .): '{name}'");
+    }
+    Ok(())
+}
+
+struct Answers {
+    arch: Arch,
+    installer: Option<String>,
+    radeon: bool,
+}
+
+/// Everything from the options; with --arch nothing is asked.
+fn from_options(db: &Database, o: &Options, arch: &str) -> Result<Answers> {
+    let Some(arch) = Arch::parse(arch) else {
+        crate::fail!("--arch must be m68k or ppc");
+    };
+    let radeon = match o.gpu.as_deref() {
+        None => false,
+        Some("std" | "radeon9700") if arch != Arch::Ppc => crate::fail!("--gpu needs --arch ppc"),
+        Some("std") => false,
+        Some("radeon9700") => true,
+        Some(_) => crate::fail!("--gpu must be std or radeon9700"),
+    };
+    let installer = match o.installer.as_deref() {
+        None | Some("none") => None,
+        Some(key) if db.installers(arch).iter().any(|i| i.key == key) => Some(key.to_string()),
+        Some(key) => crate::fail!(
+            "No {} installer called '{key}' in the software database (see '{} list software')",
+            arch.name(),
+            ui::me()
+        ),
+    };
+    Ok(Answers {
+        arch,
+        installer,
+        radeon,
+    })
+}
+
+/// The menus, each with a way back to the one before.
+fn from_menus(db: &Database, name: &str) -> Result<Answers> {
+    let archs = [
+        "m68k (Macintosh Quadra)".to_string(),
+        "ppc (PowerMac G4)".to_string(),
+    ];
+    'arch: loop {
+        let prompt = format!("Choose an architecture for '{name}':");
+        let Choice::Item(a) = ui::menu(&prompt, &archs, false)? else {
+            continue;
+        };
+        let arch = if a == 0 { Arch::M68k } else { Arch::Ppc };
+        let installers = db.installers(arch);
+        let mut names = vec![NO_INSTALLER.to_string()];
+        names.extend(installers.iter().map(|i| i.name.clone()));
+        loop {
+            ui::header("Select Default Installer (Optional)");
+            ui::info("An installer chosen here is downloaded and used on the first run.");
+            let Choice::Item(i) = ui::menu("Choose a default installer:", &names, true)? else {
+                continue 'arch;
+            };
+            let installer = (i > 0).then(|| installers[i - 1].key.clone());
+            if arch != Arch::Ppc {
+                return Ok(Answers {
+                    arch,
+                    installer,
+                    radeon: false,
+                });
+            }
+            let cards = [
+                "Standard VGA (every Mac OS)".to_string(),
+                "ATI Radeon 9700 (Mac OS X 3D; needs the Radeon QEMU build, macOS)".to_string(),
+            ];
+            if let Choice::Item(g) = ui::menu("Choose a display card:", &cards, true)? {
+                return Ok(Answers {
+                    arch,
+                    installer,
+                    radeon: g == 1,
+                });
+            }
+        }
+    }
+}
+
+pub fn new(options: Options) -> Result<()> {
+    let name = options.name.as_str();
+    check_name(name)?;
+    let dir = format!("vms/{name}");
+    if files::occupied(Path::new(&dir)) {
+        crate::fail!("VM '{name}' already exists ({dir}). Choose another name.");
+    }
+    if options
+        .description
+        .as_deref()
+        .is_some_and(|d| d.contains(['\n', '\r']))
+    {
+        crate::fail!("--description must be one line");
+    }
+    // A broken custom list is reported before any question.
+    let db = crate::catalog::database()?;
+    if options.arch.is_none() && (options.installer.is_some() || options.gpu.is_some()) {
+        crate::fail!("--installer and --gpu need --arch");
+    }
+    let answers = match &options.arch {
+        Some(arch) => from_options(&db, &options, arch)?,
+        None => from_menus(&db, name)?,
+    };
+    let description = match options.description {
+        Some(d) => d,
+        None if options.arch.is_some() => name.to_string(),
+        None => ui::ask_text("Description", name),
+    };
+    let text = config::write(&NewVm {
+        name,
+        arch: answers.arch,
+        radeon: answers.radeon,
+        installer: answers.installer.as_deref(),
+        description: &description,
+        mac_tail: files::random_bytes()?,
+    });
+    files::ensure_directory(Path::new(&dir))?;
+    let conf = format!("{dir}/{name}.conf");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&conf)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| {
+            // Only the folder made just now, and only if it is empty.
+            let _ = fs::remove_dir(&dir);
+            Fail::new(format!("Could not write {conf}: {e}"))
+        })
+        .context(|| "Nothing was created".into())?;
+    ui::success(&format!("VM configuration created: {conf}"));
+    ui::info(&format!(
+        "Start it with: {} run {}",
+        ui::me(),
+        ui::shell_word(name)
+    ));
+    Ok(())
+}

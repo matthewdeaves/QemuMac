@@ -1,0 +1,97 @@
+//! The downloader: operating systems, games, utilities and the ROM.
+
+use crate::db::{Database, Item, Kind};
+use crate::fail::Result;
+use crate::files::Temp;
+use crate::host::Host;
+use crate::shared::Shared;
+use crate::ui::{self, Choice};
+use crate::{catalog, fetch, proc};
+use std::path::Path;
+
+pub struct Options {
+    pub key: Option<String>,
+    pub yes: bool,
+    pub replace: bool,
+    pub disk: Option<String>,
+}
+
+fn fetch_item(host: &Host, o: &Options, item: &Item) -> Result<()> {
+    item.require_download_fields()?;
+    ui::info(&format!("Preparing to download '{}'", item.name));
+    if !item.serial.is_empty() {
+        ui::info(&format!("Serial number: {}", item.serial));
+    }
+    if item.shared {
+        to_shared_disk(host, o, item)?;
+    } else {
+        to_folder(o, item)?;
+    }
+    if !item.description.trim().is_empty() {
+        ui::plain(&format!("\nAbout {}:\n  {}", item.name, item.description));
+    }
+    Ok(())
+}
+
+fn to_shared_disk(host: &Host, o: &Options, item: &Item) -> Result<()> {
+    let shared = Shared::new(host, o.disk.as_deref());
+    // Before the download: a disk that cannot take the file is known now.
+    let size = fetch::size_of(&item.url);
+    shared.check_ready(size)?;
+    let _guard = proc::interruptible();
+    let temp = Temp::file(&std::env::temp_dir())?;
+    fetch::to_file(&item.url, &item.md5, &temp.path)?;
+    shared.put(&temp.path, &item.filename, o.replace, o.yes)
+}
+
+fn to_folder(o: &Options, item: &Item) -> Result<()> {
+    let dest = item.destination();
+    let dest = Path::new(&dest);
+    if item.kind == Kind::Cd && !dest.is_file() {
+        ui::info("CD images range from a few hundred MB to several GB.");
+        let question = format!("Download '{}' now?", item.name);
+        ui::require_yes(&question, true, o.yes, "Nothing downloaded.")?;
+    }
+    fetch::item_to(item, dest)?;
+    if item.kind == Kind::Cd {
+        ui::info(&format!(
+            "Next: run '{} run' and pick it in the ISO list.",
+            ui::me()
+        ));
+    }
+    Ok(())
+}
+
+fn browse(db: &Database) -> Result<Item> {
+    loop {
+        ui::header("Select a Category");
+        let categories = db.categories();
+        let Choice::Item(c) = ui::menu("Choose a category:", &categories, false)? else {
+            continue;
+        };
+        ui::header("Select an item to download");
+        let mut items = db.in_category(&categories[c]);
+        let names: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+        if let Choice::Item(i) =
+            ui::menu("Select the software you want to download:", &names, true)?
+        {
+            return Ok(items.swap_remove(i));
+        }
+    }
+}
+
+pub fn download(host: &Host, o: Options) -> Result<()> {
+    proc::require(&["curl"])?;
+    let db = catalog::database()?;
+    let item = match &o.key {
+        Some(key) => match db.find_any(key) {
+            Some(item) => item,
+            None => crate::fail!(
+                "No item '{key}' in the database (see '{} list software')",
+                ui::me()
+            ),
+        },
+        None => browse(&db)?,
+    };
+    fetch_item(host, &o, &item)
+}
