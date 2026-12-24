@@ -232,7 +232,9 @@ fn first_boot_help_for_each_installer() {
         s.run(&["run", key])
             .ok()
             .says(step)
-            .says(&format!("run {key} --iso {}/", s.text("home/iso")));
+            .says(&format!("run {key} --iso "))
+            // Quoted where its name needs it.
+            .says(&format!("{}/", s.text("home/iso")));
     }
 }
 
