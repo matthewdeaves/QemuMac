@@ -133,6 +133,10 @@ fn bad_values_are_refused() {
         "HD_SIZE=99999999T",
         "HD_SIZE=3T",
         "HD_SIZE=0.0000001M",
+        "HD_SIZE=1e3M",
+        "HD_SIZE=+1G",
+        "AUDIO_BACKEND=Pa",
+        "AUDIO_BACKEND=p_a",
         "MAC_ADDRESS=01:00:00:00:00:00",
         "MAC_ADDRESS=08:00:07:aa:bb",
         "MAC_ADDRESS=08:00:07:aa:bb:cg",
@@ -157,6 +161,13 @@ fn bad_values_are_refused() {
     for good in [
         "HD_SIZE=1.5G",
         "HD_SIZE=0.5T",
+        "HD_SIZE=2048K",
+        "HD_SIZE=4096M",
+        "SHARED_DISK_SIZE=2048K",
+        "SHARED_DISK_SIZE=512M",
+        "SHARED_DISK_SIZE=1G",
+        "RAM_SIZE=1G",
+        "AUDIO_BACKEND=my-card2",
         "RAM_SIZE=2G",
         "RAM_SIZE=2048M",
         "SSH_PORT=65535",
@@ -266,4 +277,25 @@ fn the_manual_shows_the_machines_and_modes_of_the_tables() {
     }
     let depths = format!("ppc depths: {}", choices(PPC_DEPTHS));
     assert!(manual.contains(&depths), "{depths}");
+}
+
+#[test]
+fn the_refusal_of_a_mode_lists_the_modes() {
+    let m68k = "ARCH=m68k\nHD_IMAGE=a\nDISPLAY_RES=1152x870x24";
+    let message = refused(m68k);
+    let modes =
+        "Allowed: 640x480 or 800x600 at depth 1, 2, 4, 8 or 24, or 1152x870 at depth 1, 2, 4 or 8,";
+    assert!(message.contains(modes), "{message}");
+    assert_eq!(choices(&["a"]), "a");
+}
+
+/// A comment or a `;` may follow a value, as far as a shell would read it so.
+#[test]
+fn what_may_follow_a_value() {
+    for good in ["\"v\"; # c", "\"v\" ;", "v ; # c"] {
+        assert_eq!(one(&format!("DESCRIPTION={good}")), "v", "{good}");
+    }
+    for bad in ["\"v\";#c", "\"v\"; x"] {
+        refused(&minimal(&format!("DESCRIPTION={bad}")));
+    }
 }

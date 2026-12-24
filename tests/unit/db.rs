@@ -122,3 +122,25 @@ fn entries_that_could_write_elsewhere_are_refused() {
         assert!(item.checked().is_err(), "{field}={value}");
     }
 }
+
+/// The Quadra's ROM goes where QEMU is told to look for it.
+#[test]
+fn where_each_kind_of_file_is_kept() {
+    let db = shipped();
+    let rom = db.find("quadra800", Kind::Rom).unwrap();
+    assert_eq!(rom.destination(), crate::qemu::M68K_ROM);
+    let custom = r#"{"roms":{"other":{"filename":"o.rom","name":7}}}"#;
+    let db = Database::load(BUILT_IN, Some(custom)).unwrap();
+    let other = db.find("other", Kind::Rom).unwrap();
+    assert_eq!(other.destination(), "roms/o.rom");
+    assert_eq!(other.name, "7");
+}
+
+#[test]
+fn a_category_holds_its_own_in_order_of_name() {
+    let db = shipped();
+    let games = db.in_category("Games");
+    assert!(!games.is_empty());
+    assert!(games.iter().all(|i| i.category == "Games"));
+    assert!(games.windows(2).all(|w| w[0].name <= w[1].name));
+}
