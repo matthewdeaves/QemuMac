@@ -160,6 +160,6 @@ assert_rejects_bad_device() {
             -m 128M -display none -bios roms/800.ROM \
             -device definitely-not-a-real-device 2>&1 || true)
     echo "$out" | tail -1
-    echo "$out" | grep -q "is not a valid device model name" \
+    grep -q "is not a valid device model name" <<<"$out" \
         || fail "negative control did not trip - these checks may be vacuous"
 }

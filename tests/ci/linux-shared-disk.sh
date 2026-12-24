@@ -63,6 +63,9 @@ echo "mounted, wrote, released"
 
 step "The file survives a round trip through the HFS+ volume"
 ./mount-shared.sh
+# No process holds the image open; only the loop device shows it is mounted.
+( source lib/common.sh && disk_in_use "$DISK" ) \
+    || fail "a mounted shared disk was not detected as in use"
 grep -q built-on-the-host "${MOUNT_POINT}/MyApp" \
     || fail "the delivered file did not persist across a remount"
 ./mount-shared.sh -u
@@ -104,7 +107,7 @@ out=$(./mount-shared.sh 2>&1 || true)
 exec 9>&-
 echo "$out" | tail -3
 
-echo "$out" | grep -q "in use" \
+grep -q "in use" <<<"$out" \
     || fail "mount-shared.sh did not refuse a disk held open by another process"
 mountpoint -q "$MOUNT_POINT" && fail "it mounted the disk anyway"
 echo "in-use guard held against a real mount"

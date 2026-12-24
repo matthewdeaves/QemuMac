@@ -35,10 +35,10 @@ printf '3\n1\n' | ./install-deps.sh
 step "The build has the Radeon and the Screamer"
 "$QEMU" --version | head -1
 devices=$("$QEMU" -device help 2>&1 || true)
-printf '%s' "$devices" | grep -q '"ati-radeon-9700"' \
+grep -q '"ati-radeon-9700"' <<<"$devices" \
     || fail "qemu-system-ppc has no ati-radeon-9700"
 props=$("$QEMU" -device screamer,help 2>&1 || true)
-printf '%s' "$props" | grep -q "audiodev=" \
+grep -q "audiodev=" <<<"$props" \
     || fail "qemu-system-ppc has no Screamer sound chip"
 echo "  ati-radeon-9700 and screamer present"
 

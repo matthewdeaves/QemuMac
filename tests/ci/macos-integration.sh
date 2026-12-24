@@ -44,7 +44,7 @@ step "Cocoa zoom-to-fit is present, as the floor promises"
 # `if`, not `grep -q ... && fail`: under set -e a non-matching grep makes the
 # whole && list return non-zero and kills the script on the success path.
 zoom_probe=$(qemu-system-m68k -M q800 -display cocoa,zoom-to-fit=on -bios /nonexistent 2>&1 || true)
-if printf '%s' "$zoom_probe" | grep -q "is unexpected"; then
+if grep -q "is unexpected" <<<"$zoom_probe"; then
     fail "this QEMU rejects zoom-to-fit, which run-mac.sh passes unconditionally"
 fi
 echo "  zoom-to-fit accepted"
@@ -55,7 +55,7 @@ step "The Quadra framebuffer accepts the modes the docs promise"
 probe_mode() {
     local mode="$1" out
     out=$(qemu-system-m68k -M q800 -g "$mode" -display none -bios /nonexistent 2>&1 || true)
-    ! printf '%s' "$out" | grep -q "unknown display mode"
+    ! grep -q "unknown display mode" <<<"$out"
 }
 for mode in 640x480x24 800x600x24 1152x870x8; do
     probe_mode "$mode" || fail "q800 rejected ${mode}, which the docs list as valid"
@@ -68,7 +68,7 @@ else
 fi
 
 step "Quadra 800 audio is available in this build"
-qemu-system-m68k -M q800,help 2>&1 | grep -q audiodev \
+qemu-system-m68k -M q800,help 2>&1 | grep audiodev >/dev/null \
     || fail "this QEMU has no q800 audiodev - run-mac.sh's audio selection assumes it"
 echo "  audiodev supported"
 
