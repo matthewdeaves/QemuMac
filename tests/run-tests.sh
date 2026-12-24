@@ -3234,6 +3234,40 @@ test_lock_unwritable() {
     rm -rf "$box"
 }
 
+# Failures of the programs asked about a disk, or used to change it.
+test_failing_tools() {
+    suite "a tool that fails" || return 0
+
+    local box out common="source lib/common.sh"
+    box=$(tool_dir)
+    printf 'data' > "$box/f"
+
+    out=$(bash -c "$common; lsof() { return 0; }; disk_open_by_process '$box/f'; echo \$?")
+    assert_eq "$out" "0" "lsof finding a holder means in use"
+    out=$(bash -c "$common; command_exists() { [[ \$1 != lsof ]] && command -v \$1 >/dev/null; }
+        fuser() { return 0; }; disk_open_by_process '$box/f'; echo \$?")
+    assert_eq "$out" "0" "so does fuser"
+
+    local hfs="$common; source lib/shared-disk.sh"
+    out=$(bash -c "$hfs; hls() { echo boom >&2; return 1; }; hfs_kind x; echo \$HFS_KIND" 2>&1)
+    assert_contains "$out" "Could not read the shared disk: boom" "a failing hls is not 'no such file'"
+    out=$(bash -c "$hfs; hls() { echo odd; }; hfs_kind x; echo \$HFS_KIND" 2>&1)
+    assert_contains "$out" "Could not read the shared disk: odd" "nor is an answer it does not know"
+
+    # An old file that differs is there; each step of replacing it can fail.
+    local put="$hfs; REPLACE=true; hls() { echo :x; }
+        hcopy() { [[ \$2 != */old ]] || echo other > \"\$3\$2\"; }
+        hdel() { echo DELETED; }; hrename() { :; }"
+    out=$(bash -c "$put; hcopy() { return 1; }; put_with_hfsutils '$box/f' x" 2>&1)
+    assert_contains "$out" "so it was left alone" "an old file that cannot be read is kept"
+    assert_not_contains "$out" "DELETED" "and not deleted"
+    out=$(bash -c "$put; hdel() { return 1; }; put_with_hfsutils '$box/f' x" 2>&1)
+    assert_contains "$out" "Could not replace 'x'" "a failed delete says where the new copy is"
+    out=$(bash -c "$put; hrename() { return 1; }; put_with_hfsutils '$box/f' x" 2>&1)
+    assert_contains "$out" "Could not rename the new copy" "so does a failed rename"
+    rm -rf "$box"
+}
+
 # The answers that keep a disk or a file safe, asked of the functions directly.
 test_library_guards() {
     suite "guards in lib/" || return 0
@@ -3394,6 +3428,7 @@ main() {
     test_changes_during_download
     test_refusals_and_messages
     test_library_guards
+    test_failing_tools
     test_config_contents
     test_lock_unwritable
     test_installer_checks
