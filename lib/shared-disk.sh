@@ -87,19 +87,19 @@ hfs_kind() {
     local out
     out=$(hls -1dF "$(hfs_name "$1")" 2>&1) || die "Could not read the shared disk: ${out}"
     case "$out" in
-        :*:) HFS_KIND=folder ;;
-        :*) HFS_KIND=file ;;
-        *"no such file or directory"*) HFS_KIND=none ;;
+        :*:) HFS_KIND="folder" ;;
+        :*) HFS_KIND="file" ;;
+        *"no such file or directory"*) HFS_KIND="none" ;;
         *) die "Could not read the shared disk: ${out}" ;;
     esac
 }
 
 # "rw", "ro" or "unknown", from the system's table of mounts.
 linux_mount_mode() {
-    local table="${QEMUMAC_MOUNTS:-/proc/mounts}" point dev dir type options rest mode=unknown
+    local table="${QEMUMAC_MOUNTS:-/proc/mounts}" point dir options mode=unknown
     point=$(CDPATH='' cd "$1" 2>/dev/null && pwd -P) || point=$1
     if [[ -r "$table" ]]; then
-        while read -r dev dir type options rest; do
+        while read -r _ dir _ options _; do
             [[ "$dir" == "$point" ]] || continue
             case ",${options}," in
                 *,ro,*) mode=ro ;;
