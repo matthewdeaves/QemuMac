@@ -2186,6 +2186,29 @@ test_database_url_check() {
 
 # ---------------------------------------------------------------------------
 
+test_installer_checks() {
+    suite "what the installer checks" || return 0
+
+    local box out
+    box=$(tool_dir)
+    sed '$d' install-deps.sh > "$box/lib.sh"
+    cp -R lib "$box/lib"
+    stub "$box/qemu" 'exit 0'
+    out=$(bash -c "source '$box/lib.sh'; check_qemu_features '$box/qemu' '$box/qemu'" "$box/lib.sh" 2>&1)
+    assert_contains "$out" "Could not read the QEMU version" "an unreadable version is said to be unreadable"
+    assert_not_contains "$out" "is older than" "and is not called too old"
+
+    stub "$box/sudo" "echo \"\$*\" >> '$box/apt'"
+    PATH="$box:$PATH" bash -c "source '$box/lib.sh'; install_runtime_dependencies linux" "$box/lib.sh" >/dev/null 2>&1
+    assert_contains "$(cat "$box/apt" 2>/dev/null)" "lsof" "Linux gets lsof"
+    out=$(PATH="$box:$PATH" bash -c "source '$box/lib.sh'
+        command_exists() { [[ \"\$1\" != lsof ]]; }; detect_os() { echo linux; }
+        verify_installation system" "$box/lib.sh" 2>&1)
+    assert_contains "$out" "lsof not found" "and it is checked afterwards"
+    rm -rf "$box"
+}
+
+
 main() {
     local tool missing=""
     for tool in jq zip unzip curl git; do
@@ -2249,6 +2272,7 @@ main() {
     test_missing_tools
     test_first_boot_help_per_installer
     test_database_url_check
+    test_installer_checks
 
     if [[ -s "$NETWORK_LOG" ]]; then
         TESTS_RUN=$((TESTS_RUN + 1))
