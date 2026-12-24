@@ -5,9 +5,8 @@
 # These tests assert on *behaviour*, not on the text of the scripts. The core
 # trick is a stub qemu-system-* on PATH that prints its own argv, so a test can
 # run the real run-mac.sh end to end and assert on the command line it builds.
-# Grepping the source for expected strings instead - the previous approach -
-# breaks whenever a line is reworded and passes whenever a bug is introduced
-# without changing the wording.
+# Grepping the source for expected strings instead would break whenever a line is
+# reworded and pass whenever a bug keeps the wording.
 #
 # Runs on macOS and Ubuntu. Usage: ./tests/run-tests.sh [name-filter]
 
@@ -997,9 +996,8 @@ test_no_disk_before_validation() {
     rm -f "iso/_test_present.iso"
 }
 
-# DEFAULT_INSTALLER used to overwrite CD_ISO_FILE unconditionally on a first
-# run, so an explicit --iso was silently discarded and the VM booted something
-# the user never asked for.
+# On a first run an explicit --iso must win over DEFAULT_INSTALLER, or the VM
+# boots something the user never asked for.
 test_explicit_iso_beats_default_installer() {
     suite "explicit --iso overrides DEFAULT_INSTALLER" || return 0
 
@@ -1072,8 +1070,7 @@ download_and_place_file 'file://$sandbox/archive.zip' '' '$sandbox/good.iso' 'ac
     rm -rf "$sandbox"
 }
 
-# An unresolved menu selection used to reach curl as the literal string
-# "null", surfacing as "Could not resolve host: null".
+# An unresolved selection must not reach curl as the string "null".
 test_downloader_guards() {
     suite "downloader input validation" || return 0
 
@@ -1571,7 +1568,7 @@ done" 2>/dev/null | tr '\n' ' ')
     assert_eq "$out" "11.0.3:yes 10.1.0:yes 8.2:yes 8.0:no 7.2:no " \
         "version_at_least compares numerically, not lexically (10.x > 8.x)"
 
-    # build-host#148: BUILD_INFO ties the installed binary to its source commit.
+    # BUILD_INFO ties the installed binary to its source commit.
     local bi_dir bi_out
     bi_dir=$(mktemp -d)
     mkdir -p "$bi_dir/inst/bin" "$bi_dir/src"
@@ -1716,7 +1713,7 @@ build_and_install_qemu local macos" 2>/dev/null | grep '^make')
     assert_eq "$out" "make -j2 PATH=/usr/bin
 make install PATH=/usr/bin" "macOS builds and installs with Apple's tools first on PATH"
 
-    # Homebrew reads stdin, and once ate the menu answers queued behind it.
+    # Homebrew reads stdin and would eat the menu answers queued behind it.
     out=$(printf 'next-answer\n' | bash -c "source '$lib'
 brew() { cat >/dev/null; }
 install_runtime_dependencies macos >/dev/null 2>&1
@@ -2025,6 +2022,7 @@ test_unknown_disk_state() {
     # macOS: put and get go through hfsutils, which must not touch a busy disk.
     local tool
     for tool in hmount hcopy hls humount; do stub "$box/$tool" "echo $tool >> '$box/calls'"; done
+    stub "$box/hcopy" "echo \"hcopy \$1\" >> '$box/calls'"
     stub "$box/hdiutil" "echo 'image-path      : $disk'"
     stub "$box/lsof" 'exit 1'
     printf 'data' > "$box/file"
@@ -2036,7 +2034,7 @@ test_unknown_disk_state() {
     stub "$box/hls" 'exit 1'
     out=$(PATH="$box:$PATH" OSTYPE=darwin HOME="$box" SHARED_DISK="$disk" \
         ./mount-shared.sh --put "$box/file" 2>&1)
-    assert_eq "$(tr '\n' ' ' < "$box/calls" 2>/dev/null)" "hmount hcopy humount " \
+    assert_eq "$(tr '\n' ' ' < "$box/calls" 2>/dev/null)" "hmount hcopy -r humount " \
         "a free one is mounted, written and released"
     rm -rf "$box"
 }
@@ -2077,6 +2075,7 @@ test_put_and_get() {
     printf 'keep me' > "$box/got/My App.bin"
     out=$(cd "$box/got" && $env "$REPO_ROOT/mount-shared.sh" --get "My App.bin" 2>&1)
     assert_eq "$(cat "$box/got/My App.bin")" "keep me" "--get never replaces a different file"
+    assert_contains "$out" "already exists and is different" "and says why"
     assert_eq "$(ls -A "$box/got")" "My App.bin" "and leaves nothing else"
     assert_file_missing "$box/mounted" "the disk is released"
     out=$(cd "$box/got" && $env "$REPO_ROOT/mount-shared.sh" --get "../x" 2>&1)
@@ -2186,6 +2185,24 @@ test_database_url_check() {
 
 # ---------------------------------------------------------------------------
 
+# Downloads and prompts take a while; what was true before them is checked again.
+test_checks_again_after_download() {
+    suite "a disk that appears during a download" || return 0
+
+    local box conf out dir="vms/_test_late" real
+    box=$(tool_dir)
+    conf=$(make_vm late 'ARCH="m68k"' "HD_IMAGE=\"$dir/hdd.qcow2\"" 'DEFAULT_INSTALLER="_test_late"')
+    local_installer _test_late
+    real=$(PATH="$STUB_DIR/net:$PATH" command -v curl)
+    stub "$box/curl" "mkdir -p '$REPO_ROOT/$dir'; echo theirs > '$REPO_ROOT/$dir/hdd.qcow2'; exec '$real' \"\$@\""
+    out=$(PATH="$box:$PATH" run_mac_stderr --config "$conf" --yes)
+    assert_contains "$out" "appeared while this script was waiting" "the VM is not started on it"
+    assert_eq "$(cat "$dir/hdd.qcow2")" "theirs" "and it is left alone"
+    assert_file_missing "$dir/pram.img" "before any PRAM is made"
+    rm -f iso/custom-software.json iso/_test_late.iso src.iso
+    rm -rf "$box"
+}
+
 test_installer_checks() {
     suite "what the installer checks" || return 0
 
@@ -2273,6 +2290,7 @@ main() {
     test_first_boot_help_per_installer
     test_database_url_check
     test_installer_checks
+    test_checks_again_after_download
 
     if [[ -s "$NETWORK_LOG" ]]; then
         TESTS_RUN=$((TESTS_RUN + 1))

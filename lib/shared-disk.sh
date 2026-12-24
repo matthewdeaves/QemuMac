@@ -3,6 +3,8 @@
 # Copying one file to or from the shared disk, from the host. The disk is
 # mounted only when it is known to be free, and released however the script
 # ends. Needs lib/common.sh and the scripts' folder as the working folder.
+# The bytes are copied as they are on both systems (hcopy -r), so a file that
+# comes back is the file that went in.
 
 SHARED_PARTIAL=""
 
@@ -103,13 +105,13 @@ put_on_shared_disk() {
     else
         if hls ":${name}" >/dev/null 2>&1; then
             make_temp "${TMPDIR:-/tmp}" -d
-            if hcopy ":${name}" "${TEMP_PATH}/old" 2>/dev/null && cmp -s "$file" "${TEMP_PATH}/old"; then
+            if hcopy -r ":${name}" "${TEMP_PATH}/old" 2>/dev/null && cmp -s "$file" "${TEMP_PATH}/old"; then
                 same=true
             else
                 confirm_replace "$name"
             fi
         fi
-        [[ "$same" == true ]] || hcopy "$file" ":${name}" || die "Failed to copy the file to the shared disk"
+        [[ "$same" == true ]] || hcopy -r "$file" ":${name}" || die "Failed to copy the file to the shared disk"
     fi
 
     close_shared_disk
@@ -131,7 +133,7 @@ get_from_shared_disk() {
         require_file "${SHARED_MOUNT_POINT}/${name}" "Not on the shared disk"
         cp "${SHARED_MOUNT_POINT}/${name}" "${TEMP_PATH}/file" || die "Could not copy the file from the shared disk"
     else
-        hcopy ":${name}" "${TEMP_PATH}/file" || die "Could not copy '${name}' from the shared disk"
+        hcopy -r ":${name}" "${TEMP_PATH}/file" || die "Could not copy '${name}' from the shared disk"
     fi
     close_shared_disk
 

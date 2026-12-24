@@ -232,9 +232,8 @@ compute_sha256() {
     fi
 }
 
-# Record what ./qemu-install was built from (build-host#148), so the fleet's
-# install-audit compares the binary that will actually run, not the source
-# checkout's HEAD. $1 = install dir, $2 = source dir it was built from.
+# Record what ./qemu-install was built from, so that an audit can compare the
+# binary that will actually run, not the source checkout's HEAD. $1 = install dir, $2 = source dir it was built from.
 write_qemu_build_info() {
     local install_dir="$1" source_dir="$2"
     local bin="${install_dir}/bin/qemu-system-ppc" commit sha
