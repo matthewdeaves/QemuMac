@@ -600,7 +600,7 @@ impl Vm<'_> {
     ) -> Result<()> {
         let c = &self.config;
         let bin = &self.qemu.bin;
-        // In the VM's own folder, so two VMs never share a path.
+        // Beside the hard disk, which one VM at a time starts, so no two share it.
         let socket = files::parent(Path::new(&c.hd_image)).join("monitor.sock");
         if fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
             let _ = fs::remove_file(&socket);

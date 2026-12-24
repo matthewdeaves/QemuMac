@@ -8,7 +8,7 @@ Sections: Commands, VM commands, Build environment.
 
 ```bash
 # Build (macOS): qemumac install --method radeon builds the pinned commit
-# (RADEON_QEMU_PIN) into qemu-install/ from qemu-source/. To build the tip:
+# (RADEON_COMMIT in src/install.rs) into qemu-install/ from qemu-source/. To build the tip:
 # RADEON_QEMU_BRANCH=radeon-9700 ./qemumac install --method radeon
 ./qemumac install --method radeon
 
@@ -21,7 +21,6 @@ sh ~/Documents/qemu/tests/r300/run.sh
 # Run a dev build against the VM (QEMUMAC_QEMU_INSTALL_DIR points at a dir
 # with bin/qemu-system-ppc, bin/qemu-img symlinked to the qemu build dir):
 QEMUMAC_QEMU_INSTALL_DIR=/path/to/dev-install ./qemumac run vms/power_mac_g4_tiger_3d/power_mac_g4_tiger_3d.conf
-# (qemu-vm.sh up passes the same variable through)
 
 # CI:
 tests/ci/macos-radeon-build.sh

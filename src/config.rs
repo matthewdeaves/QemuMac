@@ -584,7 +584,7 @@ pub fn write(vm: &NewVm) -> String {
         out += &default("CD_SCSI_ID");
         out += &default("SHARED_SCSI_ID");
         out.push('\n');
-        out += "# Display. The modes the Quadra accepts are listed in docs/CONFIG.md.\n";
+        out += "# Display. A mode the Quadra does not have is refused with those it does.\n";
     } else {
         out += "# Initial display mode - the guest can change it once booted.\n";
     }
@@ -592,7 +592,7 @@ pub fn write(vm: &NewVm) -> String {
     out += "# Resizable window that scales the guest display (macOS only).\n";
     out += &default("DISPLAY_ZOOM");
     if arch == Arch::Ppc {
-        out += "# Display card: \"std\" or \"radeon9700\" (see docs/CONFIG.md).\n";
+        out += "# Display card: \"std\" or \"radeon9700\" (needs the Radeon build, on macOS).\n";
         out += &line("DISPLAY_GPU", if vm.radeon { "radeon9700" } else { "std" });
     }
     if let Some(key) = vm.installer {

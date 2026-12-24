@@ -17,8 +17,10 @@ SSH: key `~/.ssh/qemumac_rsa` (RSA — Tiger has no ed25519). Alias
 `PubkeyAcceptedAlgorithms +ssh-rsa`, and legacy `KexAlgorithms` — see
 `~/.ssh/config`.
 
-VM control: `old-mac-build-host/scripts/qemu-vm.sh up|down|status|doctor` —
-this is now the canonical copy (build-host#120, adopted from
+VM control: `old-mac-build-host/scripts/qemu-vm.sh up|down|status|doctor`. It
+still boots through the removed `run-mac.sh`; until it is changed, start the VM
+with `./qemumac run power_mac_g4_tiger_3d`. That script
+is now the canonical copy (build-host#120, adopted from
 old-mac-quakespasm which owned it first); edit it there, never a port's
 copy. Claim `qemu-tiger3d` first with
 `old-mac-build-host/scripts/pick-bench-host.sh --acquire qemu-tiger3d
