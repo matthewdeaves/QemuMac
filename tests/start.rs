@@ -730,3 +730,17 @@ fn a_config_named_by_its_file_is_the_users() {
             .failed(&format!("Config file not found ({})", s.text(named)));
     }
 }
+
+/// Two blank disks are offered to an installer: their sizes tell them apart.
+#[test]
+fn a_first_boot_says_which_disk_is_which() {
+    let s = Sandbox::new();
+    s.vm("t", &[PPC, "HD_SIZE=\"7G\""]);
+    let mut shared = vec![0u8; 3 << 20];
+    shared[1024..1026].copy_from_slice(b"BD");
+    s.file("home/shared/shared-disk.img", shared);
+    s.file("cd.iso", "cd");
+    s.run(&["run", "t", "--iso", "cd.iso", "--boot-from-cd"])
+        .ok()
+        .says("the hard disk is the 7G one, the 3M one is the shared disk");
+}
