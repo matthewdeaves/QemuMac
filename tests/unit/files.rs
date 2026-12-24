@@ -23,3 +23,23 @@ fn a_move_that_fails_leaves_no_empty_claim() {
     assert!(claim_and_move(&dir.path.join("gone"), &to).is_err());
     assert!(!occupied(&to));
 }
+
+/// The lock sits beside the file itself, however it is named.
+#[test]
+fn a_path_leads_to_the_file_itself() {
+    let dir = Temp::folder(&std::env::temp_dir()).unwrap();
+    let real = dir.path.canonicalize().unwrap().join("real");
+    ensure_directory(&real.join("sub")).unwrap();
+    assert!(real.join("sub").is_dir());
+    std::os::unix::fs::symlink("real", dir.path.join("alias")).unwrap();
+    assert_eq!(link_target(&dir.path.join("alias/disk")), real.join("disk"));
+    let here = Path::new(".").canonicalize().unwrap();
+    assert_eq!(link_target(Path::new("disk")), here.join("disk"));
+    assert_eq!(parent(Path::new("disk")), Path::new("."));
+    assert_eq!(parent(Path::new("a/disk")), Path::new("a"));
+}
+
+#[test]
+fn random_bytes_differ_each_time() {
+    assert_ne!(random_bytes::<16>().unwrap(), random_bytes::<16>().unwrap());
+}

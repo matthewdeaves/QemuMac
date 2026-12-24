@@ -252,3 +252,48 @@ fn a_name_the_shared_disk_cannot_hold_is_refused_before_the_download() {
     s.run(&["download", "t", "-y"]).failed("31");
     assert!(!s.exists("user/curl.log"));
 }
+
+#[test]
+fn a_serial_number_and_a_description_are_shown_when_there_are_any() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    let url = format!("file://{}", s.text("src"));
+    s.file(
+        "home/iso/custom-software.json",
+        format!(
+            r#"{{"cds":{{"t":{{"name":"Test","filename":"t.iso","url":"{url}","md5":"{GOOD}","serial":"SN-42","description":"A test disc."}},"bare":{{"name":"Bare","filename":"b.iso","url":"{url}","md5":"{GOOD}"}}}}}}"#
+        ),
+    );
+    s.run(&["download", "t", "-y"])
+        .ok()
+        .says("Serial number: SN-42")
+        .says("About Test:\n  A test disc.");
+    let bare = s.run(&["download", "bare", "-y"]).ok();
+    let said = format!("{}{}", bare.out, bare.err);
+    assert!(
+        !said.contains("Serial number") && !said.contains("About"),
+        "{said}"
+    );
+}
+
+#[test]
+fn only_a_cd_that_is_not_there_is_asked_about() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    let url = format!("file://{}", s.text("src"));
+    s.file(
+        "home/iso/custom-software.json",
+        format!(
+            r#"{{"cds":{{"t":{{"name":"Test","filename":"t.iso","url":"{url}","md5":"{GOOD}"}}}},"roms":{{"r":{{"name":"Rom","filename":"r.rom","url":"{url}","md5":"{GOOD}"}}}}}}"#
+        ),
+    );
+    // Without a terminal the question is taken as agreed; its warning shows
+    // whether it was put.
+    let warning = "CD images range";
+    let rom = s.run(&["download", "r"]).ok();
+    assert!(!rom.err.contains(warning), "{}", rom.err);
+    assert_eq!(s.read("home/roms/r.rom"), b"payload");
+    s.run(&["download", "t"]).ok().says(warning);
+    let there = s.run(&["download", "t"]).ok();
+    assert!(!there.err.contains(warning), "{}", there.err);
+}
