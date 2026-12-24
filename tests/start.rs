@@ -800,3 +800,25 @@ fn the_menus_offer_an_iso_unless_an_installer_is_about_to_be_used() {
         assert!(ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"));
     }
 }
+
+/// What qemu-img is asked for: a hard disk that QEMU can grow as it is used,
+/// and a shared disk that the host's tools can read byte by byte.
+#[test]
+fn each_disk_is_made_in_its_own_format() {
+    let s = Sandbox::new();
+    s.vm("p", &["ARCH=ppc"]);
+    let real = fs::read_to_string(s.path("bin/qemu-img")).unwrap();
+    let note = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", s.text("img.log"));
+    s.stub("qemu-img", &real.replacen("#!/bin/sh\n", &note, 1));
+    s.run(&["run", "p"]).ok();
+    let log = String::from_utf8(s.read("img.log")).unwrap();
+    let made: Vec<(&str, &str)> = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("create -f "))
+        .map(|l| {
+            let format = l.split(' ').next().unwrap();
+            (format, l.rsplit(' ').next().unwrap())
+        })
+        .collect();
+    assert_eq!(made, [("qcow2", "10G"), ("raw", "512M")]);
+}

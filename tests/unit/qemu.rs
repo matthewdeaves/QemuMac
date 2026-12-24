@@ -238,3 +238,35 @@ fn what_probes_say() {
     assert!(has_screamer("  audiodev=<str>"));
     assert!(!has_screamer("'screamer' is not a valid device model name"));
 }
+
+fn drives(args: &[String]) -> Vec<&str> {
+    args.windows(2)
+        .filter(|w| w[0] == "-drive")
+        .map(|w| w[1].as_str())
+        .collect()
+}
+
+/// The format is stated for every disk, so that QEMU never guesses it from
+/// what the guest wrote there.
+#[test]
+fn every_drive_is_given_exactly() {
+    let cd = Some("iso/x.iso");
+    let shared = "file=shared/s,,d.img,format=raw,if=none,id=shared0";
+    assert_eq!(
+        drives(&line(&Case { cd, ..case(M68K) })),
+        [
+            "file=vms/q/pram.img,format=raw,if=mtd",
+            "file=vms/q/hdd.qcow2,format=qcow2,detect-zeroes=on,if=none,id=hd0",
+            shared,
+            "file=iso/x.iso,format=raw,if=none,media=cdrom,id=cd0",
+        ]
+    );
+    assert_eq!(
+        drives(&line(&Case { cd, ..case(PPC) })),
+        [
+            "file=vms/p/hdd.qcow2,format=qcow2,detect-zeroes=on,if=none,id=hd0",
+            shared,
+            "file=iso/x.iso,format=raw,if=none,id=cd0,media=cdrom",
+        ]
+    );
+}
