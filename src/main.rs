@@ -26,30 +26,32 @@ fn dispatch() -> Result<()> {
         cli::Command::New(o) => catalog::first_use().and_then(|()| new::new(&host, o)),
         cli::Command::List(what) => catalog::first_use().and_then(|()| cli::list(what)),
         cli::Command::Download(o) => download::download(&host, o),
-        cli::Command::Shared(o) => {
-            let disk = shared::Shared::new(&host, o.disk.as_deref());
-            match o.action {
-                cli::Action::Mount => disk.mount(),
-                cli::Action::Release => disk.release(),
-                cli::Action::List => disk.list(),
-                cli::Action::Put(file) => {
-                    let path = host.caller_dir.join(&file);
-                    let name = match path.file_name() {
-                        Some(n) => n.to_str().ok_or_else(|| {
-                            qemumac::fail::Fail::new(format!(
-                                "The file name of {} is not text. Rename it, then run this again.",
-                                path.display()
-                            ))
-                        })?,
-                        None => &file,
-                    };
-                    disk.put(&path, name, o.replace, o.yes)
-                }
-                cli::Action::Get(name) => disk.get(&name, &host.caller_dir),
-            }
-        }
+        cli::Command::Shared(o) => shared_disk(&host, o),
         cli::Command::Install(o) => install::install(&host, o),
         cli::Command::Doctor => doctor::doctor(&host, true),
+    }
+}
+
+fn shared_disk(host: &host::Host, o: cli::SharedOptions) -> Result<()> {
+    let disk = shared::Shared::new(host, o.disk.as_deref());
+    match o.action {
+        cli::Action::Mount => disk.mount(),
+        cli::Action::Release => disk.release(),
+        cli::Action::List => disk.list(),
+        cli::Action::Put(file) => {
+            let path = host.caller_dir.join(&file);
+            let name = match path.file_name() {
+                Some(n) => n.to_str().ok_or_else(|| {
+                    qemumac::fail::Fail::new(format!(
+                        "The file name of {} is not text. Rename it, then run this again.",
+                        path.display()
+                    ))
+                })?,
+                None => &file,
+            };
+            disk.put(&path, name, o.replace, o.yes)
+        }
+        cli::Action::Get(name) => disk.get(&name, &host.caller_dir),
     }
 }
 
