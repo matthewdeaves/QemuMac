@@ -34,6 +34,7 @@ fn what_is_not_understood_is_refused() {
         "run --iso",
         "run --iso=",
         "run --boot-from-cd=1",
+        "run -i=x",
         "new",
         "list disks",
         "shared",
@@ -73,4 +74,24 @@ fn help_for_every_command() {
             );
         }
     }
+}
+
+/// Descriptions line up, and one very long option goes above its own.
+#[test]
+fn options_are_listed_in_a_column() {
+    let a = format!("--{}", "a".repeat(18));
+    let b = format!("--{}", "b".repeat(20));
+    let (a, b): (&str, &str) = (a.leak(), b.leak());
+    let listed = option_lines(&[
+        opt("", a, "<v>", "first"),
+        opt("", b, "<v>", "second"),
+        opt("-c", "--cc", "", "see\nthis"),
+    ]);
+    let under = " ".repeat(32);
+    let expected = format!(
+        "      {:<26}first\n      {b} <v>\n{under}second\n  -c, {:<26}see\n{under}this\n",
+        format!("{a} <v>"),
+        "--cc "
+    );
+    assert_eq!(listed, expected);
 }

@@ -16,6 +16,11 @@ fn a_folder_is_made_whole_or_not_at_all() {
     assert!(!folder.exists(), "half a folder");
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "nothing left over");
     let whole: [(&str, &[u8]); 1] = [(&a, b"1")];
+    // A file of that name is in the way, and is said.
+    fs::write(&folder, b"mine").unwrap();
+    assert!(new_folder(&folder, &whole).is_err());
+    assert_eq!(fs::read(&folder).unwrap(), b"mine");
+    fs::remove_file(&folder).unwrap();
     new_folder(&folder, &whole).unwrap();
     assert_eq!(fs::read(folder.join("a")).unwrap(), b"1");
     fs::remove_dir_all(root).unwrap();
