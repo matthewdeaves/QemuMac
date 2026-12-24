@@ -777,3 +777,24 @@ fn what_to_know_is_said_before_the_window_opens() {
     s.installed("p", &[PPC]);
     s.run(&["run", "p"]).ok().never("Right-Ctrl");
 }
+
+/// The menu of disk images is left out only for a new VM with an installer of
+/// its own.
+#[test]
+fn the_menus_offer_an_iso_unless_an_installer_is_about_to_be_used() {
+    for (lines, installed) in [
+        (&[PPC][..], false),
+        (&[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""], true),
+    ] {
+        let s = Sandbox::new();
+        if installed {
+            s.installed("a", lines);
+        } else {
+            s.vm("a", lines);
+        }
+        s.file("home/iso/x.iso", "cd");
+        // VM a, the ISO, boot from the CD.
+        let ran = s.typed("1\n2\n2\n", &[]).ok().never("First Run");
+        assert!(ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"));
+    }
+}

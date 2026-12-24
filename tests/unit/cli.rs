@@ -51,6 +51,18 @@ fn what_is_not_understood_is_refused() {
 }
 
 #[test]
+fn yes_alone_is_the_menus_that_do_not_ask() {
+    for line in ["-y", "--yes"] {
+        let Ok(Command::Run(o)) = parse(&words(line)) else {
+            panic!("{line}");
+        };
+        assert!(o.yes && o.vm.is_none(), "{line}");
+    }
+    assert!(refused("-y x").contains("Unknown option: -y"));
+    assert!(refused("--nonsense").contains("Unknown option"));
+}
+
+#[test]
 fn a_word_after_two_dashes_is_not_an_option() {
     let Ok(Command::Shared(o)) = parse(&words("shared put -- --help")) else {
         panic!("shared");
