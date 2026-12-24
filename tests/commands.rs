@@ -376,3 +376,21 @@ fn new_from_options_asks_nothing() {
     s.typed("other\n", &["new", "x", "--arch", "ppc"]).ok();
     assert_eq!(s.run(&["list"]).out, "x\tppc\tx\n");
 }
+
+#[test]
+fn a_full_disk_leaves_no_half_made_vm() {
+    let s = Sandbox::new();
+    let new = ["new", "full", "--arch", "ppc"];
+    let mut command = s.command(&new);
+    common::full_disk(&mut command);
+    let out = command.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && said.contains("Nothing was created"),
+        "{said}"
+    );
+    assert!(!s.exists("home/vms/full"), "{:?}", s.names("home/vms/full"));
+    // With room again, the same command works.
+    s.run(&new).ok();
+    assert_eq!(s.names("home/vms/full"), ["full.conf"]);
+}

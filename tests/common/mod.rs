@@ -399,3 +399,21 @@ impl Drop for Holder {
         let _ = self.0.wait();
     }
 }
+
+/// Make the command find every disk full: no file may grow, and the write that
+/// would fails instead of killing the program.
+pub fn full_disk(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only sets a limit and a signal to be ignored, in the child.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            libc::setrlimit(libc::RLIMIT_FSIZE, &none);
+            Ok(())
+        })
+    };
+}

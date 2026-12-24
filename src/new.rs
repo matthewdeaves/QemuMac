@@ -2,12 +2,11 @@
 
 use crate::config::{self, Arch, NewVm};
 use crate::db::Database;
-use crate::fail::{Context, Fail, Result};
-use crate::files;
+use crate::fail::{Context, Result};
+use crate::files::{self, Temp};
 use crate::host::Host;
 use crate::ui::{self, Choice};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 
 #[derive(Default)]
@@ -128,18 +127,22 @@ fn check_request(options: &Options, dir: &str) -> Result<()> {
 fn write_config(dir: &str, name: &str, text: &str) -> Result<String> {
     files::ensure_directory(Path::new(dir))?;
     let conf = format!("{dir}/{name}.conf");
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&conf)
-        .and_then(|mut f| f.write_all(text.as_bytes()))
-        .map_err(|e| {
+    write_whole(&conf, text)
+        .inspect_err(|_| {
             // Only the folder made just now, and only if it is empty.
             let _ = fs::remove_dir(dir);
-            Fail::new(format!("Could not write {conf}: {e}"))
         })
         .context(|| "Nothing was created".into())?;
     Ok(conf)
+}
+
+/// The whole file under its name, or nothing: a full disk must not leave the
+/// start of a config, which would pass for a VM.
+fn write_whole(path: &str, text: &str) -> Result<()> {
+    let path = Path::new(path);
+    let temp = Temp::file(files::parent(path))?;
+    fs::write(&temp.path, text).context(|| format!("Could not write {}", path.display()))?;
+    files::place_new(&temp.path, path)
 }
 
 pub fn new(host: &Host, options: Options) -> Result<()> {
