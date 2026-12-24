@@ -2242,7 +2242,21 @@ test_blank_disk_gets_installer() {
     argv=$(run_mac --config "$conf")
     assert_not_contains "$argv" "_test_blank.iso" "a written disk does not"
     assert_eq "$(cat "$dir/hdd.qcow2")" "system" "and it is left as it was"
-    rm -f iso/custom-software.json iso/_test_blank.iso src.iso
+    assert_contains "$(run_mac_stderr --config "$conf" --boot-from-cd)" "needs a CD" \
+        "--boot-from-cd with no CD is refused"
+
+    # The menus, with the VM and ISO found by name: nothing is asked about an
+    # empty disk, which has only the CD to boot from.
+    local number
+    conf=$(make_vm blank 'ARCH="ppc"' "HD_IMAGE=\"$dir/hdd.qcow2\"")
+    : > "$dir/hdd.qcow2"
+    printf 'cd' > iso/_test_menu.iso
+    number=$(printf '0\n' | ./run-mac.sh 2>&1 | sed -n 's/^ *\([0-9]*\)) .*_test_blank.*/\1/p' | head -1)
+    out=$(printf '%s\n' "$number" 2 | PATH="$STUB_DIR:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$STUB_DIR/no-install" \
+        ./run-mac.sh 2>&1)
+    assert_contains "$out" "boots from the CD" "an empty disk boots the chosen CD"
+    assert_contains "$out" "drive=cd0,bootindex=1" "from the CD"
+    rm -f iso/custom-software.json iso/_test_blank.iso iso/_test_menu.iso src.iso
 }
 
 test_run_from_another_folder() {
@@ -2951,6 +2965,72 @@ test_checks_again_after_download() {
     rm -rf "$box"
 }
 
+test_files_guards() {
+    suite "files the script must not damage" || return 0
+
+    local dir="vms/_test_guard" conf out other
+
+    conf=$(make_vm guard 'ARCH="m68k"' "HD_IMAGE=\"$dir/hdd.qcow2\"")
+    printf 'not a PRAM' > "$dir/pram.img"
+    out=$(run_mac_stderr --config "$conf")
+    assert_contains "$out" "is not a PRAM file" "a PRAM file of the wrong size is refused"
+    assert_eq "$(cat "$dir/pram.img")" "not a PRAM" "and not patched"
+    assert_file_missing "$dir/hdd.qcow2" "before a disk is made"
+
+    printf 'disk' > "$dir/hdd.qcow2"
+    for other in 'PRAM_FILE:hdd.qcow2' 'PRAM_FILE:shared.img' 'SHARED_DISK:hdd.qcow2'; do
+        printf 'shared' > "$dir/shared.img"
+        conf=$(make_vm guard 'ARCH="m68k"' "HD_IMAGE=\"$dir/hdd.qcow2\"" "SHARED_DISK=\"$dir/shared.img\"" \
+            "${other%:*}=\"$dir/${other#*:}\"")
+        out=$(run_mac_stderr --config "$conf")
+        assert_contains "$out" "are the same file" "two settings for one file are refused: $other"
+        assert_eq "$(cat "$dir/hdd.qcow2" "$dir/shared.img")" "diskshared" "and nothing is written"
+    done
+
+    rm -rf "$dir"
+    conf=$(make_vm guard 'ARCH="ppc"' "HD_IMAGE=\"$dir/hdd.qcow2\"")
+    out=$(run_mac_stderr --create-config _test_guard --arch m68k)
+    assert_contains "$out" "already exists" "an existing VM is not made again"
+    assert_contains "$(cat "$conf")" 'ARCH="ppc"' "and its config stays"
+
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Local => shift, Listen => 1) or die' "$dir/monitor.sock"
+    out=$(run_mac --config "$conf")
+    assert_contains "$out" "unix:$dir/monitor.sock,server,nowait" "the monitor is beside the disk"
+    assert_file_missing "$dir/monitor.sock" "and a socket left by an earlier run is removed first"
+    rm -rf "$dir"
+}
+
+# What a slow download cannot be trusted to have left as it was, and Ctrl-C.
+test_changes_during_download() {
+    suite "a disk that changes during a download, and Ctrl-C" || return 0
+
+    local box conf out status dir="vms/_test_late" real
+    box=$(tool_dir)
+    real=$(PATH="$STUB_DIR/net:$PATH" command -v curl)
+    conf=$(make_vm late 'ARCH="ppc"' "HD_IMAGE=\"$dir/hdd.qcow2\"" 'DEFAULT_INSTALLER="_test_late"')
+    local_installer _test_late
+
+    : > "$dir/hdd.qcow2"
+    stub "$box/curl" "echo theirs > '$REPO_ROOT/$dir/hdd.qcow2'; exec '$real' \"\$@\""
+    out=$(PATH="$box:$PATH" run_mac_stderr --config "$conf" --yes)
+    assert_contains "$out" "was written to while" "a disk written to meanwhile is not installed over"
+    assert_not_contains "$out" "Starting QEMU" "and no VM starts"
+
+    : > "$dir/hdd.qcow2"
+    rm -f iso/_test_late.iso
+    stub "$box/curl" "sleep 30 9<'$REPO_ROOT/$dir/hdd.qcow2' >/dev/null 2>&1 & echo \$! > '$box/holder'; exec '$real' \"\$@\""
+    out=$(PATH="$box:$PATH" run_mac_stderr --config "$conf" --yes)
+    assert_contains "$out" "already running" "nor is a disk that another program opened meanwhile"
+    kill "$(cat "$box/holder")" 2>/dev/null
+
+    rm -f iso/_test_late.iso
+    stub "$box/curl" "while [ \$# -gt 1 ]; do [ \"\$1\" = -o ] && echo part > \"\$2\"; shift; done; kill -INT \$PPID; sleep 1"
+    PATH="$box:$PATH" run_mac_stderr --config "$conf" --yes >/dev/null && status=0 || status=$?
+    assert_eq "$status" "130" "Ctrl-C during a download ends the script"
+    assert_eq "$(find iso -name '.qemumac*' -o -name '_test_late.iso')" "" "and leaves no part of the file"
+    rm -rf "$box" "$dir" iso/custom-software.json iso/_test_late.iso src.iso
+}
+
 test_installer_checks() {
     suite "what the installer checks" || return 0
 
@@ -3056,6 +3136,8 @@ main() {
     test_missing_tools
     test_first_boot_help_per_installer
     test_database_url_check
+    test_files_guards
+    test_changes_during_download
     test_installer_checks
     test_checks_again_after_download
 
