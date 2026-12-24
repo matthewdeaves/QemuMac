@@ -9,7 +9,7 @@ use crate::files::{self, Temp};
 use crate::hfs::{self, Entry};
 use crate::host::Host;
 use crate::inuse::{disk_use, hfs_volumes, Use};
-use crate::lock::DiskLock;
+use crate::lock::{DiskLock, Refused};
 use crate::proc::{self, capture};
 use crate::{macroman, run, ui};
 use std::ffi::{OsStr, OsString};
@@ -94,12 +94,12 @@ impl<'a> Shared<'a> {
     }
 
     fn lock(&self) -> Result<DiskLock> {
-        DiskLock::take(self.path()).map_err(|r| {
-            Fail::new(format!(
-                "The shared disk is in use. {} {}",
-                r.why(),
+        DiskLock::take(self.path()).map_err(|r| match r {
+            Refused::Held(who) => Fail::new(format!(
+                "The shared disk is in use. {who} {}",
                 self.holder_advice()
-            ))
+            )),
+            Refused::Unusable(why) => Fail::new(why),
         })
     }
 

@@ -8,6 +8,7 @@ use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const PPC: &str = "ARCH=\"ppc\"";
+const M68K: &str = "ARCH=\"m68k\"";
 const SHARED: &str = "home/shared/shared-disk.img";
 
 /// A VM that is running: a stub QEMU that stays, holding what it was given.
@@ -368,4 +369,46 @@ fn a_named_pram_file_is_used_by_one_vm_at_a_time() {
     assert_eq!(s.read("home/common.pram"), pram, "not patched");
     drop(running);
     s.run(&["run", "b"]).ok();
+}
+
+/// A lock file that cannot be used is not somebody else using the disk: nothing
+/// may tell the user to shut down a VM that is not running.
+#[test]
+fn a_lock_that_cannot_be_used_is_not_called_held() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    s.file("home/shared/shared-disk.img", common::mac_disk());
+    // A folder where the lock file goes cannot be opened, even by root.
+    let block = |disk: &str| {
+        let lock = s.text(disk) + ".qemumac.lock";
+        // An earlier start may have left the file.
+        let _ = fs::remove_file(&lock);
+        fs::create_dir(lock).unwrap();
+    };
+    block("home/shared/shared-disk.img");
+    s.run(&["run", "p"])
+        .ok()
+        .says("is NOT attached")
+        .says("Cannot use the lock file")
+        .never("something else");
+    s.run(&["shared", "list"])
+        .failed("Cannot use the lock file")
+        .never("is in use")
+        .never("then retry");
+    block("home/vms/p/hdd.qcow2");
+    s.run(&["run", "p"])
+        .failed("Cannot use the lock file")
+        .never("running already");
+    s.installed("q", &[M68K, "PRAM_FILE=\"common.pram\""]);
+    block("home/common.pram");
+    s.run(&["run", "q"])
+        .failed("Cannot use the lock file")
+        .never("another VM");
+    // The pram.img beside a disk, which is tried before the disk's own.
+    s.installed("r", &[M68K]);
+    s.file("home/vms/r/pram.img", [0u8; 256]);
+    block("home/vms/r/pram.img");
+    s.run(&["run", "r"])
+        .failed("Cannot use the lock file")
+        .never("Another running VM");
 }

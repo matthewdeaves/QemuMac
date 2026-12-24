@@ -9,13 +9,19 @@ use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
-/// Why there is no lock: who has the disk, as far as that is known, or why the
-/// lock file cannot be used.
-pub struct Refused(String);
+/// Why there is no lock. The two call for different advice, so no caller may
+/// take one for the other.
+pub enum Refused {
+    /// Somebody has it: who, as far as that is known.
+    Held(String),
+    /// The lock file cannot be used, so who has the disk cannot be told.
+    Unusable(String),
+}
 
 impl Refused {
     pub fn why(&self) -> &str {
-        &self.0
+        let (Refused::Held(why) | Refused::Unusable(why)) = self;
+        why
     }
 }
 
@@ -35,7 +41,10 @@ impl DiskLock {
         let disk = link_target(disk);
         let path = beside(&disk, ".qemumac.lock");
         let cannot = |e: std::io::Error| {
-            Refused(format!("Cannot use the lock file {}: {e}", path.display()))
+            Refused::Unusable(format!(
+                "Cannot use the lock file {}: {e}. Check that you may write it and its folder (ls -l).",
+                path.display()
+            ))
         };
         fs::create_dir_all(parent(&disk)).map_err(cannot)?;
         let mut file = OpenOptions::new()
@@ -53,7 +62,7 @@ impl DiskLock {
             }
             let mut text = String::new();
             let _ = file.read_to_string(&mut text);
-            return Err(Refused(holder(&text, &path)));
+            return Err(Refused::Held(holder(&text, &path)));
         }
         // Only says who has it; the lock is the flock.
         let _ = file

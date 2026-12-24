@@ -8,7 +8,7 @@ use crate::fail::{Context, Fail, Result};
 use crate::files::{self, Temp};
 use crate::host::Host;
 use crate::inuse::{disk_use, Use};
-use crate::lock::DiskLock;
+use crate::lock::{DiskLock, Refused};
 use crate::proc::{self, capture, which};
 use crate::qemu::Version;
 use crate::shared::command_for;
@@ -331,11 +331,11 @@ fn needs_install(img: &str, disk: &str) -> bool {
 
 /// Held until this program, and then the QEMU it becomes, ends.
 fn lock_vm(c: &Config) -> Result<DiskLock> {
-    DiskLock::take(Path::new(&c.hd_image)).map_err(|r| {
-        Fail::new(format!(
-            "This VM is being started or is running already. {} Shut down the Mac in it, then retry.",
-            r.why()
-        ))
+    DiskLock::take(Path::new(&c.hd_image)).map_err(|r| match r {
+        Refused::Held(who) => Fail::new(format!(
+            "This VM is being started or is running already. {who} Shut down the Mac in it, then retry."
+        )),
+        Refused::Unusable(why) => Fail::new(why),
     })
 }
 
@@ -389,23 +389,26 @@ fn claim_pram(conf: &str, c: &mut Config) -> Result<DiskLock> {
         let shared = shared.to_string_lossy().into_owned();
         c.pram_file.clone_from(&own);
         if !files::occupied(Path::new(&own)) && files::occupied(Path::new(&shared)) {
-            if let Ok(lock) = take(&shared)? {
-                c.pram_file = shared;
-                check_files_differ(conf, c)?;
-                return Ok(lock);
+            match take(&shared)? {
+                Ok(lock) => {
+                    c.pram_file = shared;
+                    check_files_differ(conf, c)?;
+                    return Ok(lock);
+                }
+                Err(Refused::Held(_)) => ui::info(&format!(
+                    "Another running VM has {shared}: this one gets its own."
+                )),
+                Err(Refused::Unusable(why)) => return Err(Fail::new(why)),
             }
-            ui::info(&format!(
-                "Another running VM has {shared}: this one gets its own."
-            ));
         }
     }
     check_files_differ(conf, c)?;
-    take(&c.pram_file)?.map_err(|r| {
-        Fail::new(format!(
-            "PRAM_FILE '{}' of {conf} is in use by another VM. {} Give each VM its own.",
-            c.pram_file,
-            r.why()
-        ))
+    take(&c.pram_file)?.map_err(|r| match r {
+        Refused::Held(who) => Fail::new(format!(
+            "PRAM_FILE '{}' of {conf} is in use by another VM. {who} Give each VM its own.",
+            c.pram_file
+        )),
+        Refused::Unusable(why) => Fail::new(why),
     })
 }
 
@@ -558,12 +561,12 @@ impl Vm<'_> {
         let not = format!("The shared disk {disk} is NOT attached:");
         let lock = match DiskLock::take(Path::new(disk)) {
             Ok(lock) => lock,
-            Err(r) => {
+            Err(Refused::Held(who)) => {
                 return Ok(Err(format!(
-                    "{not} something else is opening or using it. {}",
-                    r.why()
+                    "{not} something else is opening or using it. {who}"
                 )))
             }
+            Err(Refused::Unusable(why)) => return Ok(Err(format!("{not} {why}"))),
         };
         match disk_use(self.host, Path::new(disk)) {
             Use::Free => {}
