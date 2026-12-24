@@ -1969,6 +1969,75 @@ test_bad_settings_leave_nothing() {
     assert_contains "$out" "are the same file" "one file cannot be both disks"
 }
 
+# Limits seen in QEMU 8.2.2: q800 takes 1024 MiB, mac99 2048 MiB, and both
+# refuse a multicast (odd) MAC address and other colour depths.
+test_machine_limits() {
+    suite "settings the machine cannot have stop before any disk" || return 0
+
+    local case arch setting conf out dir="vms/_test_limits"
+    for case in 'm68k RAM_SIZE="1025M"' 'm68k RAM_SIZE=2G' 'ppc RAM_SIZE="2049M"' 'ppc RAM_SIZE="3G"' \
+        'm68k MACHINE_TYPE="mac99"' 'ppc MACHINE_TYPE="g3beige"' 'ppc DISPLAY_RES="1024x768x3"' \
+        'ppc MAC_ADDRESS="09:00:07:12:34:56"' 'm68k MAC_ADDRESS="0b:00:07:12:34:56"'; do
+        arch=${case%% *} setting=${case#* }
+        rm -rf "$dir"
+        conf=$(make_vm limits "ARCH=\"$arch\"" "HD_IMAGE=\"$dir/hdd.qcow2\"" "$setting")
+        out=$(run_mac_stderr --config "$conf")
+        TESTS_RUN=$((TESTS_RUN + 1))
+        if [[ ! -e "$dir/hdd.qcow2" && ! -e "$dir/pram.img" ]] \
+            && grep -q "limits.conf.*${setting%%=*}" <<<"$out"; then
+            pass "$case is refused, naming file and setting"
+        else
+            fail "$case is refused, naming file and setting" "$(tail -n 3 <<<"$out")"
+        fi
+    done
+    for case in 'm68k RAM_SIZE="1024M"' 'm68k RAM_SIZE=1G' 'ppc RAM_SIZE="2048"' 'ppc DISPLAY_RES="800x600x15"'; do
+        arch=${case%% *} setting=${case#* }
+        conf=$(make_vm limits "ARCH=\"$arch\"" "HD_IMAGE=\"$dir/hdd.qcow2\"" "$setting")
+        assert_contains "$(run_mac --config "$conf")" "file=$dir/hdd.qcow2" "$case is accepted"
+    done
+
+    local fake
+    fake=$(tool_dir)
+    mkdir -p "$fake/bin"
+    stub "$fake/bin/qemu-system-m68k" 'case "$1 $2" in
+  "--version "*) echo "QEMU emulator version 8.2.2" ;;
+  "-audiodev help") printf "Available audio drivers:\nnone\nalsa\noss\n" ;;
+esac'
+    stub "$fake/bin/qemu-img" 'exit 1'
+    rm -rf "$dir"
+    conf=$(make_vm limits 'ARCH="m68k"' "HD_IMAGE=\"$dir/hdd.qcow2\"" 'AUDIO_BACKEND="pulse"')
+    out=$(PATH="$STUB_DIR:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$fake" ./run-mac.sh --config "$conf" 2>&1)
+    assert_contains "$out" "AUDIO_BACKEND=\"pulse\", which this QEMU does not have. It has: none alsa oss" \
+        "a sound backend this QEMU lacks is named, with the ones it has"
+    assert_file_missing "$dir/hdd.qcow2" "and no disk is made"
+    rm -rf "$fake" "$dir"
+}
+
+# A broken custom list must be said, not read as an empty one.
+test_broken_custom_database() {
+    suite "a broken custom-software.json" || return 0
+
+    local content out dir="vms/_test_brokendb"
+    for content in '{"cds": {' '[]' '{"cds": {"a": "b"}}'; do
+        rm -rf "$dir"
+        printf '%s' "$content" > iso/custom-software.json
+        out=$(PATH="$STUB_DIR:$PATH" ./run-mac.sh --create-config _test_brokendb --arch ppc 2>&1 </dev/null)
+        assert_contains "$out" "jq . iso/custom-software.json" "$content: names the file and how to check it"
+        assert_file_missing "$dir/_test_brokendb.conf" "$content: no VM is created"
+        out=$(printf '1\n2\n1\n' | PATH="$STUB_DIR:$PATH" ./run-mac.sh --create-config _test_brokendb 2>&1)
+        assert_not_contains "$out" "Choose a default installer" "$content: no empty installer menu"
+        out=$(./iso-downloader.sh </dev/null 2>&1)
+        assert_contains "$out" "iso/custom-software.json is not a usable" "$content: the downloader says so too"
+        assert_not_contains "$out" "Select a Category" "$content: and shows no menu"
+    done
+    printf '{"cds": {' > iso/custom-software.json
+    out=$(./iso-downloader.sh </dev/null 2>&1)
+    out=$(grep -o "mv iso/custom-software.json [a-z./-]*json.bad" <<<"$out")
+    bash -c "$out" 2>/dev/null
+    assert_file_missing iso/custom-software.json "the printed command moves it away"
+    rm -rf iso/custom-software.json.bad "$dir"
+}
+
 test_blank_disk_gets_installer() {
     suite "a disk nothing was written to still gets its installer" || return 0
 
@@ -2526,6 +2595,8 @@ main() {
     test_disks_are_not_overwritten
     test_settings_do_not_leak
     test_bad_settings_leave_nothing
+    test_machine_limits
+    test_broken_custom_database
     test_blank_disk_gets_installer
     test_run_from_another_folder
     test_unknown_disk_state

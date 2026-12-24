@@ -644,6 +644,10 @@ db_load() {
     require_file "$default_file"
     
     if file_exists "$custom_file"; then
+        jq -e 'def table: type == "object" and all(.[]; type == "object");
+               type == "object" and ((.cds // {}) | table) and ((.roms // {}) | table)' \
+            "$custom_file" >/dev/null 2>&1 \
+            || die "${custom_file} is not a usable software list: it must be JSON of the form {\"cds\": {\"my_key\": {...}}, \"roms\": {}}. Find the fault with 'jq . ${custom_file}', or move it away with 'mv ${custom_file} ${custom_file}.bad'."
         jq -s '.[0] * .[1]' "$default_file" "$custom_file"
     else
         cat "$default_file"

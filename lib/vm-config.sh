@@ -8,14 +8,14 @@
 settings_table() {
     cat << 'EOL'
 ARCH                  -                  -            ^(m68k|ppc)$
-MACHINE_TYPE          q800               mac99        ^[A-Za-z0-9._-]+$
+MACHINE_TYPE          q800               mac99        ^(q800|mac99)$
 RAM_SIZE              128M               512M         ^[1-9][0-9]*[MGmg]?$
 HD_IMAGE              -                  -            .
 HD_SIZE               2G                 10G          ^(0*[1-9][0-9]*(\.[0-9]+)?|0+\.[0-9]*[1-9][0-9]*)[KMGTkmgt]?$
 PRAM_FILE             -                  -            .
 SHARED_DISK           -                  -            .
 SHARED_DISK_SIZE      512M               512M         ^[1-9][0-9]*[KMGkmg]?$
-MAC_ADDRESS           08:00:07:12:34:56  -            ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$
+MAC_ADDRESS           08:00:07:12:34:56  -            ^[0-9A-Fa-f][02468ACEace](:[0-9A-Fa-f]{2}){5}$
 HD_SCSI_ID            6                  6            ^[0-6]$
 CD_SCSI_ID            3                  3            ^[0-6]$
 SHARED_SCSI_ID        4                  4            ^[0-6]$
@@ -80,6 +80,7 @@ load_config() {
     if [[ "$ARCH" == "m68k" ]] && ! [[ "$DISPLAY_RES" =~ $M68K_DISPLAY_MODES ]]; then
         die "Config '${conf}': DISPLAY_RES=\"${DISPLAY_RES}\" is not a mode the Quadra has (see docs/CONFIG.md)"
     fi
+    check_machine_limits "$conf"
     if [[ -n "$SSH_PORT" && "$SSH_PORT" -gt 65535 ]]; then
         die "Config '${conf}': SSH_PORT=\"${SSH_PORT}\" is not a valid value (1 to 65535)"
     fi
@@ -96,6 +97,21 @@ load_config() {
     same_file "$PRAM_FILE" "$SHARED_DISK" \
         && die "Config '${conf}': PRAM_FILE and SHARED_DISK are the same file"
     return 0
+}
+
+# What QEMU would refuse, by which time the disks have been made.
+check_machine_limits() {
+    local machine=mac99 max=2048 mib
+    [[ "$ARCH" != "m68k" ]] || { machine=q800; max=1024; }
+    [[ "$MACHINE_TYPE" == "$machine" ]] \
+        || die "Config '${1}': MACHINE_TYPE=\"${MACHINE_TYPE}\" does not fit ARCH=\"${ARCH}\", which needs \"${machine}\""
+    mib=${RAM_SIZE%[MGmg]}
+    [[ ${#mib} -le 6 ]] || mib=999999
+    [[ "$RAM_SIZE" != *[Gg] ]] || mib=$((mib * 1024))
+    [[ $mib -le $max ]] \
+        || die "Config '${1}': RAM_SIZE=\"${RAM_SIZE}\" is more than this Mac can have (at most ${max}M)"
+    [[ "$ARCH" != "ppc" || "${DISPLAY_RES##*x}" =~ ^(1|2|4|8|15|16|24|32)$ ]] \
+        || die "Config '${1}': DISPLAY_RES=\"${DISPLAY_RES}\" has a colour depth QEMU does not have (use 8, 16 or 32)"
 }
 
 same_file() {

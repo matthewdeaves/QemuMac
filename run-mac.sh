@@ -30,12 +30,14 @@ installers_for() {
 }
 
 choose_installer() {
-    local names=("None (manual setup)") keys=("") key name choice i
+    local names=("None (manual setup)") keys=("") key name choice i list
+    # Not read from a process substitution: a failure there would be lost.
+    list=$(installers_for "$NEW_ARCH") || exit 1
     while IFS=$'\t' read -r key name; do
         [[ -n "$key" ]] || continue
         keys+=("$key")
         names+=("$name")
-    done < <(installers_for "$NEW_ARCH")
+    done <<< "$list"
 
     header "Select Default Installer (Optional)"
     info "An installer chosen here is downloaded and used on the first run."
@@ -108,7 +110,9 @@ check_vm_settings() {
         *) die "--gpu must be std or radeon9700" ;;
     esac
     if [[ "$NEW_INSTALLER" != "none" ]]; then
-        installers_for "$NEW_ARCH" | cut -f1 | grep -xF -- "$NEW_INSTALLER" >/dev/null \
+        local list
+        list=$(installers_for "$NEW_ARCH") || exit 1
+        cut -f1 <<< "$list" | grep -xF -- "$NEW_INSTALLER" >/dev/null \
             || die "No ${NEW_ARCH} installer called '${NEW_INSTALLER}' in the software database"
     fi
 }
@@ -123,6 +127,8 @@ generate_config() {
             die "A VM name may use letters, digits, space, '.', '_' and '-', and may not start with '.' or '-'" ;;
     esac
     dir_exists "$vm_dir" && die "VM '${vm_name}' already exists at '${vm_dir}'."
+    # A broken custom list is reported before anything is asked or made.
+    load_software_db >/dev/null || exit 1
 
     choose_vm_settings "$vm_name"
     check_vm_settings
@@ -540,6 +546,18 @@ add_ppc_display_args() {
     )
 }
 
+# A backend this QEMU was not built with stops it after the disks are made.
+require_audiodev() {
+    [[ -n "$AUDIO_BACKEND" ]] || return 0
+    # A PowerMac without the sound chip is given no audio backend at all.
+    [[ "$ARCH" == "m68k" ]] || qemu_has_screamer "$1" || return 0
+    local has
+    qemu_has_audiodev "$1" "$AUDIO_BACKEND" && return 0
+    has=$("$1" -audiodev help 2>&1 | sed 1d | tr '\n' ' ')
+    die "${CONFIG_FILE} sets AUDIO_BACKEND=\"${AUDIO_BACKEND}\", which this QEMU does not have. It has: ${has}
+       Use one of those, or remove the line."
+}
+
 # DISPLAY_GPU="radeon9700" needs a QEMU built with the Radeon and the firmware
 # in roms/radeon. Checked before preflight_checks creates the disk, so a
 # missing build cannot leave a VM looking installed.
@@ -843,6 +861,7 @@ main() {
     find_qemu
     require_qemu_version "$qemu_bin_path"
     [[ "$DISPLAY_GPU" == "radeon9700" ]] && require_radeon "$qemu_bin_path"
+    require_audiodev "$qemu_bin_path"
 
     refuse_if_running
     preflight_checks

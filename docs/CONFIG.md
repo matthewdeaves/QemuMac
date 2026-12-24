@@ -16,19 +16,19 @@ is made, with a message naming the file and the setting.
 |---|---|---|
 | `ARCH` | required | `m68k` or `ppc` |
 | `HD_IMAGE` | required | The hard disk file |
-| `MACHINE_TYPE` | `q800` (m68k), `mac99` (ppc) | QEMU machine |
-| `RAM_SIZE` | `128M` (m68k), `512M` (ppc) | Memory: a number, then `M` or `G` |
+| `MACHINE_TYPE` | `q800` (m68k), `mac99` (ppc) | QEMU machine; no other value works |
+| `RAM_SIZE` | `128M` (m68k), `512M` (ppc) | Memory: a number, then `M` or `G`. At most `1024M` (m68k), `2048M` (ppc) |
 | `HD_SIZE` | `2G` (m68k), `10G` (ppc) | Size of the hard disk when it is made, such as `20G` |
 | `PRAM_FILE` | `pram.img` beside `HD_IMAGE` | m68k only |
 | `HD_SCSI_ID` | `6` | m68k only. The three SCSI IDs are 0 to 6 and all different |
 | `CD_SCSI_ID` | `3` | m68k only |
 | `SHARED_SCSI_ID` | `4` | m68k only |
-| `MAC_ADDRESS` | `08:00:07:12:34:56` (m68k), none (ppc) | Network address. Give each VM its own |
+| `MAC_ADDRESS` | `08:00:07:12:34:56` (m68k), none (ppc) | Network address. Give each VM its own. The second digit must be even |
 | `DEFAULT_INSTALLER` | none | Database key of the CD used on the first run |
 | `DESCRIPTION` | none | Shown in the VM menu |
 | `SHARED_DISK` | `shared/shared-disk.img` | A shared disk for this VM alone |
 | `SHARED_DISK_SIZE` | `512M` | Size when it is made: a number, then `K`, `M` or `G` |
-| `DISPLAY_RES` | `1152x870x8` (m68k), `1024x768x32` (ppc) | Width x height x colour depth |
+| `DISPLAY_RES` | `1152x870x8` (m68k), `1024x768x32` (ppc) | Width x height x colour depth (ppc depths: 8, 16, 32) |
 | `DISPLAY_ZOOM` | `true` | `true` or `false`. Resizable window that scales the guest (macOS) |
 | `DISPLAY_SMOOTH` | `false` | Smooth scaling (macOS, QEMU 9.0 or later) |
 | `DISPLAY_FULLSCREEN` | `false` | Start full screen |

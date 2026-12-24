@@ -19,10 +19,11 @@ select_category() {
     header "Select a Category"
     
     local categories=()
-    local line
+    local line list
+    list=$(db_categories "$software_db") || die "Could not read the software database"
     while IFS= read -r line; do
         categories+=("$line")
-    done < <(db_categories "$software_db")
+    done <<< "$list"
     
     menu "Choose a category:" "${categories[@]}"
 }
@@ -35,10 +36,11 @@ select_item() {
     header "Select an item to download"
 
     local software_options=()
-    local line
+    local line list
+    list=$(db_items "$software_db" "$category" | sort) || die "Could not read the software database"
     while IFS= read -r line; do
         software_options+=("$line")
-    done < <(db_items "$software_db" "$category" | sort)
+    done <<< "$list"
 
     # Extract display names for menu (tab-delimited: key\tname\tdescription\ttype)
     local display_options=()
