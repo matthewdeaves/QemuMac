@@ -48,7 +48,7 @@ See `docs/VM-EVIDENCE.md`.
 
 ## Rules
 
-- Ownership and no-upstream-PR rules above apply to everything you touch.
+- The ownership rules above apply to everything you touch. Open no pull requests upstream.
 - When the picture on the guest differs from real hardware, suspect the
   emulator first, not the game — two bugs so far (red water/lava from
   `COLOR_ENDIAN 0` handling, and Quake II's grey fog from inverted linear

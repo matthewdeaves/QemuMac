@@ -1,5 +1,9 @@
 # QEMU builds
 
+QemuMac needs QEMU 8.2 or later with the `m68k` and `ppc` targets, and `run-mac.sh`
+checks this. Homebrew's package is usually current. Ubuntu's is older but works. Tested
+on Ubuntu 24.04, 26.04 and macOS.
+
 `install-deps.sh` offers three routes. Without menus:
 
 ```bash
@@ -8,17 +12,22 @@
 ./install-deps.sh --method radeon --location local    # macOS only
 ```
 
-A source build clones into `qemu-source/`. An existing `qemu-source/` is replaced only
-after you agree, or with `--yes`. A local build goes to `qemu-install/`, which
-`run-mac.sh` prefers over the QEMU on `PATH`. Both print the commit they built.
+A source build takes 20 to 40 minutes and several GB. It is downloaded into
+`qemu-source/`; an existing `qemu-source/` is replaced only after you agree, or with
+`--yes`. A local build goes to `qemu-install/`, which `run-mac.sh` prefers over the QEMU
+on `PATH`. The script prints the commit it built.
 
 ## Versions
 
-- Stable: the release named by `QEMU_STABLE_TAG` at the top of `install-deps.sh`. Change
-  it there to move to a newer release, then run `tests/ci/linux-source-build.sh`.
-  For one build: `QEMU_STABLE_TAG=v11.2.0 ./install-deps.sh --method stable`.
-- Radeon: `RADEON_QEMU_BRANCH` in `lib/common.sh`, a branch or tag of the fork. It can be
-  set in the environment in the same way.
+Both source builds are fixed to a commit and check it after downloading.
+
+- Stable: `QEMU_STABLE_RELEASE` and `QEMU_STABLE_COMMIT` at the top of `install-deps.sh`.
+  Change both to move to a newer release, then run `tests/ci/linux-source-build.sh`.
+  To build another tag once: `QEMU_STABLE_TAG=<tag> ./install-deps.sh --method stable`.
+  That tag is not checked against a commit.
+- Radeon: `RADEON_QEMU_PIN` in `lib/common.sh`. To move it, change that one line. To build
+  the newest work on a branch instead:
+  `RADEON_QEMU_BRANCH=radeon-9700 ./install-deps.sh --method radeon`.
 
 ## The Radeon build
 

@@ -5,10 +5,10 @@
 - [From nothing to a booted Mac](../README.md#from-nothing-to-a-booted-mac)
 - [The shared disk](../README.md#the-shared-disk)
 - [Downloading software](../README.md#downloading-software)
-- [Creating a VM](../README.md#creating-a-vm) and the [configuration reference](../README.md#configuration-reference)
-- [Display](../README.md#display) and [3D acceleration](../README.md#3d-acceleration-mac-os-x)
+- [Creating a VM](../README.md#creating-a-vm) and the [config reference](CONFIG.md), with display modes and sound
+- [3D acceleration](../README.md#3d-acceleration-mac-os-x)
 - [Known limits](../README.md#known-limits) and [troubleshooting](../README.md#troubleshooting)
-- [QEMU builds](QEMU-BUILDS.md): packaged, pinned release or Radeon
+- [QEMU builds](QEMU-BUILDS.md): versions, packaged, pinned release or Radeon
 
 ## Maintainer notes
 

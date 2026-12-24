@@ -2,7 +2,7 @@
 
 ## Offline checks
 Run `./tests/run-tests.sh [filter]`. Tests stub QEMU on PATH and check behaviour, not source text. Every discovered bug needs a regression test.
-The suite needs `jq`, `zip`, `unzip`, `curl`, `git` and `lsof` or `fuser`. It runs in a throwaway copy of the repo and stops only processes it started; keep new tests to that.
+The suite needs `jq`, `zip`, `unzip`, `curl`, `git` and `lsof` or `fuser`. It runs in a throwaway copy of the repo and stops only processes it started; keep new tests to that. A `curl` stub refuses every address but `file://` and loopback, and the run fails if anything asked for another.
 Set `QEMUMAC_QEMU_INSTALL_DIR` to an empty directory in tests: a test once launched real VMs. Platform conventions: `docs/SHELL.md`.
 
 ## CI
