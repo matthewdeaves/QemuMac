@@ -834,3 +834,15 @@ fn hfs_bytes_go_onto_the_disk_and_back_unchanged() {
     s.run(&["shared", "get", "a.txt"]).ok();
     assert_eq!(s.read("a.txt"), bytes);
 }
+
+/// A mistyped --disk must not leave folders and lock files behind.
+#[test]
+fn a_disk_that_is_not_there_is_not_locked() {
+    let s = linux_box();
+    s.file("f", "x");
+    for args in [&["list"][..], &["put", "f"], &["get", "f"], &["mount"]] {
+        let all = [&["shared"][..], args, &["--disk", "typo/x.img"]].concat();
+        s.run(&all).failed("Shared disk not found");
+        assert!(!s.exists("typo"), "{args:?}");
+    }
+}

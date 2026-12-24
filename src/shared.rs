@@ -471,9 +471,10 @@ impl<'a> Shared<'a> {
 
     /// Lock the disk and open it, for one command.
     fn open(&self, quiet: bool) -> Result<Session<'_>> {
+        // Before the lock, which would make a folder for a mistyped --disk.
+        self.require_disk()?;
         let guard = proc::interruptible();
         let lock = self.lock()?;
-        self.require_disk()?;
         let mut session = Session {
             shared: self,
             release: false,
