@@ -1,1 +1,125 @@
+use super::*;
 
+fn shipped() -> Database {
+    Database::load(BUILT_IN, None).unwrap()
+}
+
+#[test]
+fn every_shipped_item_can_be_downloaded_and_has_a_safe_place() {
+    let items = shipped().items();
+    assert!(items.len() > 10);
+    let mut places = std::collections::BTreeSet::new();
+    for item in items {
+        item.require_download_fields()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            !item.name.is_empty() && !item.category.is_empty(),
+            "{}",
+            item.key
+        );
+        assert!(
+            item.url.starts_with("http") || item.url.starts_with("ftp"),
+            "{}",
+            item.key
+        );
+        assert!(
+            item.md5.is_empty()
+                || (item.md5.len() == 32 && item.md5.bytes().all(|b| b.is_ascii_hexdigit())),
+            "{}",
+            item.key
+        );
+        assert!(
+            places.insert(item.destination()),
+            "{} shares a file",
+            item.key
+        );
+        for arch in &item.architectures {
+            assert!(Arch::parse(arch).is_some(), "{}", item.key);
+        }
+        if item.shared {
+            crate::hfs::check_name(&item.filename).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+}
+
+#[test]
+fn installers_of_the_shipped_vms_exist() {
+    let db = shipped();
+    for key in [
+        "apple_legacy_recovery",
+        "macos_9_2_2",
+        "macos_x_tiger",
+        "macos_x_leopard",
+    ] {
+        assert!(db.find(key, Kind::Cd).is_some(), "{key}");
+    }
+    assert_eq!(
+        db.find("quadra800", Kind::Rom).unwrap().destination(),
+        "roms/800.ROM"
+    );
+    assert!(db
+        .installers(Arch::M68k)
+        .iter()
+        .all(|i| i.category == "Operating Systems"));
+    assert!(!db.installers(Arch::Ppc).is_empty());
+}
+
+#[test]
+fn the_users_list_is_merged_field_by_field() {
+    let custom = r#"{"cds":{"macos_x_tiger":{"url":"file:///t.iso"},
+        "mine":{"name":"Mine","url":"file:///m","filename":"m.iso","md5":null}}}"#;
+    let db = Database::load(BUILT_IN, Some(custom)).unwrap();
+    let tiger = db.find("macos_x_tiger", Kind::Cd).unwrap();
+    assert_eq!(tiger.url, "file:///t.iso");
+    assert_eq!(
+        tiger.name,
+        shipped().find("macos_x_tiger", Kind::Cd).unwrap().name
+    );
+    let mine = db.find_any("mine").unwrap();
+    assert_eq!(
+        (mine.category.as_str(), mine.md5.as_str()),
+        ("Miscellaneous", "")
+    );
+    assert_eq!(mine.destination(), "iso/m.iso");
+    assert!(db.categories().contains(&"Miscellaneous".to_string()));
+}
+
+#[test]
+fn a_broken_custom_list_is_reported_with_a_way_out() {
+    for bad in [
+        "{\"cds\": {",
+        "[]",
+        "{\"cds\": {\"a\": \"b\"}}",
+        "{\"roms\": []}",
+    ] {
+        let message = Database::load(BUILT_IN, Some(bad))
+            .err()
+            .expect(bad)
+            .message;
+        assert!(
+            message.contains("iso/custom-software.json is not a usable"),
+            "{message}"
+        );
+        assert!(message.contains("mv iso/custom-software.json"), "{message}");
+    }
+}
+
+#[test]
+fn entries_that_could_write_elsewhere_are_refused() {
+    for (field, value) in [
+        ("filename", ""),
+        ("filename", ".."),
+        ("filename", "../x"),
+        ("nice_filename", "/etc/x"),
+        ("url", ""),
+    ] {
+        let mut entry = serde_json::json!({"url": "file:///a", "filename": "a"});
+        entry[field] = value.into();
+        let custom = serde_json::json!({"cds": {"x": entry}}).to_string();
+        let item = Database::load("{}", Some(&custom))
+            .unwrap()
+            .find_any("x")
+            .unwrap();
+        assert!(item.require_download_fields().is_err(), "{field}={value}");
+    }
+}

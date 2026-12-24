@@ -1,1 +1,216 @@
+use super::*;
 
+const HOME: &str = "/home/u";
+
+fn minimal(extra: &str) -> String {
+    format!("ARCH=\"ppc\"\nHD_IMAGE=\"vms/a/hdd.qcow2\"\n{extra}")
+}
+
+fn refused(text: &str) -> String {
+    load("c.conf", text, HOME).expect_err(text).message
+}
+
+fn one(line: &str) -> String {
+    parse("c.conf", line, HOME).expect(line)["DESCRIPTION"].clone()
+}
+
+#[test]
+fn quoting_is_read_as_a_shell_reads_one_assignment() {
+    for (written, read) in [
+        ("plain", "plain"),
+        ("\"two words\"", "two words"),
+        ("'single $x `y`'", "single $x `y`"),
+        ("a\\ b", "a b"),
+        ("\"a \\\"q\\\" \\$z \\n\"", "a \"q\" $z \\n"),
+        ("\"a\"'b'c", "abc"),
+        ("\"$HOME/x\"", "/home/u/x"),
+        ("${HOME}/x", "/home/u/x"),
+        ("~/x", "/home/u/x"),
+        ("\"~/x\"", "~/x"),
+        ("\"v\"   # a comment", "v"),
+        ("\"v\";", "v"),
+        ("\"\"", ""),
+    ] {
+        assert_eq!(one(&format!("DESCRIPTION={written}")), read, "{written}");
+    }
+    assert_eq!(one("  export   DESCRIPTION=x"), "x");
+    assert_eq!(
+        one("DESCRIPTION=a\nDESCRIPTION=b"),
+        "b",
+        "the last line wins"
+    );
+}
+
+#[test]
+fn what_a_shell_would_run_is_refused_with_file_and_line() {
+    for bad in [
+        "DESCRIPTION=$(touch /tmp/x)",
+        "DESCRIPTION=\"$(touch x)\"",
+        "DESCRIPTION=`id`",
+        "DESCRIPTION=\"`id`\"",
+        "DESCRIPTION=\"$USER\"",
+        "DESCRIPTION=$HOMEX",
+        "DESCRIPTION=a b",
+        "DESCRIPTION=a; rm -rf x",
+        "DESCRIPTION=a && b",
+        "DESCRIPTION=a>b",
+        "DESCRIPTION=(a b)",
+        "DESCRIPTION=\"open",
+        "DESCRIPTION='open",
+        "DESCRIPTION=end\\",
+        "DESCRIPTION = x",
+        "rm -rf /",
+        "1X=y",
+        "=y",
+        "DESCRIPTION=\"a\"#no space",
+    ] {
+        let message = parse("c.conf", &format!("# one\n{bad}"), HOME)
+            .expect_err(bad)
+            .message;
+        assert!(
+            message.starts_with("Config 'c.conf' line 2 "),
+            "{bad}: {message}"
+        );
+    }
+}
+
+#[test]
+fn unknown_settings_and_windows_lines_are_refused() {
+    let message = refused(&minimal("RAMSIZE=1G"));
+    assert!(
+        message.contains("line 3: unknown setting RAMSIZE"),
+        "{message}"
+    );
+    assert!(refused(&minimal("PATH=/x")).contains("unknown setting PATH"));
+    assert!(refused("ARCH=ppc\r\nHD_IMAGE=a\r\n").contains("Windows"));
+}
+
+#[test]
+fn arch_and_hard_disk_are_required() {
+    assert!(refused("HD_IMAGE=a").contains("does not set ARCH"));
+    assert!(refused("ARCH=\"\"\nHD_IMAGE=a").contains("does not set ARCH"));
+    assert!(refused("ARCH=sparc\nHD_IMAGE=a").contains("unsupported ARCH=\"sparc\""));
+    assert!(refused("ARCH=ppc").contains("does not set HD_IMAGE"));
+}
+
+#[test]
+fn defaults_fill_what_is_not_said() {
+    let c = load("c.conf", &minimal("RAM_SIZE=\"\""), HOME).unwrap();
+    assert_eq!(c.machine_type, "mac99");
+    assert_eq!((c.ram_size.as_str(), c.hd_size.as_str()), ("512M", "10G"));
+    assert_eq!(c.pram_file, "vms/a/pram.img");
+    assert_eq!(c.shared_disk, DEFAULT_SHARED_DISK);
+    assert_eq!(c.display_res, "1024x768x32");
+    assert_eq!(c.mac_address, "");
+    assert_eq!((c.hd_scsi_id, c.cd_scsi_id, c.shared_scsi_id), (6, 3, 4));
+    assert!(c.display_zoom && !c.display_smooth && !c.display_fullscreen && !c.radeon);
+
+    let c = load("c.conf", "ARCH=m68k\nHD_IMAGE=disk", HOME).unwrap();
+    assert_eq!(c.machine_type, "q800");
+    assert_eq!(c.ram_size, "128M");
+    assert_eq!(c.display_res, "1152x870x8");
+    assert_eq!(c.mac_address, "08:00:07:12:34:56");
+    assert_eq!(c.pram_file, "./pram.img");
+}
+
+#[test]
+fn bad_values_are_refused() {
+    for bad in [
+        "MACHINE_TYPE=pc",
+        "RAM_SIZE=1",
+        "RAM_SIZE=0M",
+        "RAM_SIZE=01M",
+        "RAM_SIZE=1T",
+        "HD_SIZE=G",
+        "HD_SIZE=0G",
+        "HD_SIZE=0.0G",
+        "HD_SIZE=1.5.5G",
+        "HD_SIZE=-1G",
+        "HD_SIZE=10",
+        "SHARED_DISK_SIZE=1T",
+        "MAC_ADDRESS=01:00:00:00:00:00",
+        "MAC_ADDRESS=08:00:07:aa:bb",
+        "MAC_ADDRESS=08:00:07:aa:bb:cg",
+        "HD_SCSI_ID=7",
+        "CD_SCSI_ID=a",
+        "SHARED_SCSI_ID=10",
+        "DISPLAY_RES=800x600",
+        "DISPLAY_RES=800x600x32,x=1",
+        "DISPLAY_ZOOM=yes",
+        "DISPLAY_SMOOTH=1",
+        "DISPLAY_FULLSCREEN=TRUE",
+        "DISPLAY_GPU=vga",
+        "KEYBOARD_SWAP_OPT_CMD=on",
+        "AUDIO_BACKEND=pa,x=1",
+        "SSH_PORT=0",
+        "SSH_PORT=65536",
+        "SSH_PORT=22-:22",
+    ] {
+        let message = refused(&minimal(bad));
+        assert!(message.starts_with("Config 'c.conf'"), "{bad}: {message}");
+    }
+    for good in [
+        "HD_SIZE=1.5G",
+        "HD_SIZE=0.5T",
+        "RAM_SIZE=2G",
+        "RAM_SIZE=2048M",
+        "SSH_PORT=65535",
+        "DISPLAY_RES=800x600x24",
+    ] {
+        load("c.conf", &minimal(good), HOME).expect(good);
+    }
+}
+
+#[test]
+fn what_qemu_would_refuse_later_is_refused_first() {
+    assert!(refused(&minimal("RAM_SIZE=2049M")).contains("at most 2048M"));
+    assert!(refused(&minimal("RAM_SIZE=3G")).contains("at most 2048M"));
+    assert!(refused(&minimal("MACHINE_TYPE=q800")).contains("does not fit"));
+    let m68k = "ARCH=m68k\nHD_IMAGE=a\n";
+    assert!(refused(&format!("{m68k}RAM_SIZE=1025M")).contains("at most 1024M"));
+    assert!(refused(&format!("{m68k}DISPLAY_RES=1024x768x32")).contains("DISPLAY_RES"));
+    assert!(refused(&format!("{m68k}DISPLAY_GPU=radeon9700")).contains("GPU"));
+    assert!(refused(&format!("{m68k}CD_SCSI_ID=6")).contains("SCSI"));
+    load("c.conf", &format!("{m68k}DISPLAY_RES=640x480x24"), HOME).unwrap();
+}
+
+#[test]
+fn a_written_config_reads_back() {
+    for (arch, radeon, installer) in [
+        (Arch::M68k, false, None),
+        (Arch::Ppc, true, Some("macos_x_tiger")),
+    ] {
+        let description = "it's a \"test\" $HOME `x` \\ done";
+        let text = write(&NewVm {
+            name: "My Mac",
+            arch,
+            radeon,
+            installer,
+            description,
+            mac_tail: [1, 2, 255],
+        });
+        let c = load("c.conf", &text, HOME).expect(&text);
+        assert_eq!(c.description, description);
+        assert_eq!(c.hd_image, "vms/My Mac/hdd.qcow2");
+        assert_eq!(c.radeon, radeon);
+        assert_eq!(c.default_installer, installer.unwrap_or(""));
+        assert!(c.mac_address.ends_with(":01:02:ff"), "{}", c.mac_address);
+    }
+}
+
+#[test]
+fn shipped_configs_load() {
+    let vms = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vms");
+    let mut seen = 0;
+    for dir in std::fs::read_dir(vms).unwrap().flatten() {
+        let name = dir.file_name().into_string().unwrap();
+        let path = dir.path().join(format!("{name}.conf"));
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let c = load(&name, &text, HOME).unwrap_or_else(|e| panic!("{e}"));
+            assert!(c.hd_image.starts_with(&format!("vms/{name}/")), "{name}");
+            assert!(!c.description.is_empty(), "{name}");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 6);
+}
