@@ -178,6 +178,11 @@ fn onto_the_shared_disk_it_is_checked_first() {
     );
     s.run(&["download", "t", "-y"])
         .failed("The download is 5 MB and the shared disk has 0 MB free");
+    // One that just fits is fetched.
+    hfs[1044..1048].copy_from_slice(&5_000_000u32.to_be_bytes());
+    hfs[1058..1060].copy_from_slice(&1u16.to_be_bytes());
+    s.file("home/shared/shared-disk.img", &hfs);
+    s.run(&["download", "t", "-y"]).failed("").never("MB free");
 }
 
 #[test]

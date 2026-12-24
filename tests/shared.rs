@@ -774,3 +774,32 @@ fn who_has_the_shared_disk_is_said() {
     assert!(!ran.err.contains("'b'"), "{}", ran.err);
     drop((disk, running));
 }
+
+#[test]
+fn linux_list_of_a_volume_with_its_own_names() {
+    let s = linux_box();
+    s.run(&["shared", "list"]).ok();
+    assert!(!s.exists("mounted"));
+    s.stub("ls", "#!/bin/sh\nexit 1\n");
+    s.run(&["shared", "list"]).failed("Could not list");
+}
+
+/// A disk you mounted is in use, and still takes a download.
+#[test]
+fn linux_a_download_onto_the_disk_you_mounted() {
+    let s = linux_box();
+    s.file(
+        "home/iso/custom-software.json",
+        r#"{"cds":{"t":{"filename":"App","url":"file:///nothing","md5":"0123456789abcdef0123456789abcdef","delivery":"shared"}}}"#,
+    );
+    s.stub(
+        "curl",
+        "#!/bin/sh\necho \"$*\" >> \"$HOME/curl.log\"\nexit 1\n",
+    );
+    s.run(&["shared", "mount"]).ok();
+    s.run(&["download", "t", "-y"])
+        .failed("")
+        .never("not free")
+        .never("in use");
+    assert!(s.exists("user/curl.log"));
+}
