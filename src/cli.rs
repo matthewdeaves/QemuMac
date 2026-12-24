@@ -74,7 +74,7 @@ Usage: qemumac shared <list|put FILE|get NAME|mount|release> [options]
   mount       mount it (Linux) or open it with hfsutils (macOS)
   release     unmount or close it
 
-      --disk <file>  another shared disk (also: SHARED_DISK)
+      --disk <file>  another shared disk (also: SHARED_DISK, as in a config)
       --replace      with put: replace a different file of the same name
   -y, --yes          answer yes to questions (never replaces a file)
 

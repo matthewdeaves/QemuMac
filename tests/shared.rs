@@ -520,6 +520,31 @@ fn linux_a_mount_point_with_a_space_is_recognised() {
     assert!(err.contains("is not shared/shared-disk.img"), "{err}");
 }
 
+/// As in a config: a relative SHARED_DISK is in the QemuMac folder, so a
+/// script may change folder between commands.
+#[test]
+fn a_relative_shared_disk_variable_is_in_the_qemumac_folder() {
+    let s = linux_box();
+    s.file("home/shared/other.img", mac_disk());
+    for folder in ["", "out"] {
+        fs::create_dir_all(s.path(folder)).unwrap();
+        let out = s
+            .command(&["shared", "mount"])
+            .env("SHARED_DISK", "shared/other.img")
+            .current_dir(s.path(folder))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert!(sudo_log(&s).contains("home/shared/other.img"), "{err}");
+        s.run_env(
+            &[("SHARED_DISK", "shared/other.img")],
+            &["shared", "release"],
+        )
+        .ok();
+    }
+}
+
 #[test]
 fn another_disk_is_named_in_the_printed_commands() {
     let s = linux_box();
@@ -532,8 +557,7 @@ fn another_disk_is_named_in_the_printed_commands() {
         ));
     s.run(&["shared", "release"])
         .failed("is not shared/shared-disk.img");
-    s.run_env(&[("SHARED_DISK", "my disk.img")], &["shared", "release"])
-        .ok();
+    s.run(&["shared", "release", "--disk", "my disk.img"]).ok();
 }
 
 /// A real HFS tool that fails for some of its arguments.
