@@ -1,14 +1,19 @@
 # Documentation index
 
-Task guides and reference documents for this repository.
+## Using QemuMac
+
+- [From nothing to a booted Mac](../README.md#from-nothing-to-a-booted-mac)
+- [The shared disk](../README.md#the-shared-disk)
+- [Downloading software](../README.md#downloading-software)
+- [Creating a VM](../README.md#creating-a-vm) and the [configuration reference](../README.md#configuration-reference)
+- [Display](../README.md#display) and [3D acceleration](../README.md#3d-acceleration-mac-os-x)
+- [Known limits](../README.md#known-limits) and [troubleshooting](../README.md#troubleshooting)
+- [QEMU builds](QEMU-BUILDS.md): packaged, pinned release or Radeon
+
+## Maintainer notes
+
 Start with the task map in `CLAUDE.md`; open a reference only when that task needs it.
 History lookup uses a ticket or date in the active ledger, then `docs/archive/`.
-
-## Root references
-
-- [README.md](../README.md)
-
-## Task guides and topic references
 
 - [BENCH.md](BENCH.md): Profile and benchmark the emulator
 - [HANDOVER-qemumac.md](HANDOVER-qemumac.md): Handover: qemumac fleet agent
