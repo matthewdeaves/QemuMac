@@ -297,3 +297,15 @@ fn only_a_cd_that_is_not_there_is_asked_about() {
     let there = s.run(&["download", "t"]).ok();
     assert!(!there.err.contains(warning), "{}", there.err);
 }
+
+#[test]
+fn shared_disk_options_do_not_go_with_other_downloads() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    item(&s, "src", "t.iso", GOOD);
+    for option in [&["--replace"][..], &["--disk", "other.img"]] {
+        let args = [&["download", "t", "-y"], option].concat();
+        s.run(&args).failed("is not put on the shared disk");
+        assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+    }
+}
