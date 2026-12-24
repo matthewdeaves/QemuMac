@@ -338,3 +338,19 @@ echo "<html>Not Found</html>" > "$out"
     s.run(&["download", "t", "-y"]).failed("Download failed");
     assert!(isos(&s).is_empty(), "{:?}", isos(&s));
 }
+
+#[test]
+fn a_no_to_a_cd_download_fetches_nothing() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    item(&s, "src", "t.iso", GOOD);
+    s.answered("n\n", &["download", "t"])
+        .says("Download 'Test' now?")
+        .failed("Nothing downloaded");
+    assert!(isos(&s).is_empty());
+    s.vm("v", &["ARCH=ppc", "DEFAULT_INSTALLER=\"t\""]);
+    s.answered("n\n", &["run", "v"])
+        .says("Download it now?")
+        .failed("Nothing downloaded");
+    assert!(isos(&s).is_empty() && !s.exists("home/vms/v/hdd.qcow2"));
+}
