@@ -201,3 +201,19 @@ fn nothing_happens_when_the_answer_is_no_one() {
     s.typed("", &["install"]).failed("Exiting");
     assert_eq!(log(&s), "");
 }
+
+#[test]
+fn ubuntu_gets_lsof_and_an_unreadable_version_is_said_to_be_unreadable() {
+    let s = box_with_tools("linux", STABLE);
+    let ran = s.run_env(
+        &[("QEMU_STUB_VERSION", "")],
+        &["install", "--method", "packages", "-y"],
+    );
+    let ran = ran.says("Could not read the QEMU version").says("lsof");
+    ran.never("too old");
+    assert!(
+        log(&s).contains("apt-get install -y curl lsof"),
+        "{}",
+        log(&s)
+    );
+}

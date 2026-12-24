@@ -400,3 +400,59 @@ fn a_disk_qemu_img_will_not_report_on_counts_as_used() {
     s.run(&["run", "t"]).ok().never("First boot");
     assert_eq!(s.names("home/iso"), Vec::<String>::new());
 }
+
+#[test]
+fn the_oldest_version_starts_and_an_unreadable_one_does_not_block() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    s.run_env(&[("QEMU_STUB_VERSION", "8.2.0")], &["run", "p"])
+        .ok();
+    s.run_env(&[("QEMU_STUB_VERSION", "")], &["run", "p"])
+        .ok()
+        .says("Could not read the QEMU version");
+}
+
+#[test]
+fn a_socket_left_by_an_earlier_run_is_removed_and_nothing_else() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    let socket = "home/vms/p/monitor.sock";
+    drop(std::os::unix::net::UnixListener::bind(s.path(socket)).unwrap());
+    s.run(&["run", "p"]).ok();
+    assert!(!s.exists(socket));
+    s.file(socket, "not a socket");
+    s.run(&["run", "p"]).ok();
+    assert!(s.exists(socket));
+}
+
+#[test]
+fn a_printed_command_works_as_printed() {
+    let s = Sandbox::new();
+    s.vm("my mac's", &[PPC]);
+    let ran = s.run(&["run", "my mac's"]).ok();
+    let line = ran
+        .err
+        .lines()
+        .find(|l| l.contains("--boot-from-cd"))
+        .unwrap();
+    let words = &line[line.find(" run ").unwrap()..];
+    s.file("CD.iso", "cd"); // where the command is typed
+    let base = s.command(&[]);
+    let mut shell = std::process::Command::new("sh");
+    shell.arg("-c").arg(format!("\"$0\"{words}"));
+    shell.arg(base.get_program()).env_clear();
+    for (name, value) in base.get_envs() {
+        if let Some(value) = value {
+            shell.env(name, value);
+        }
+    }
+    if let Some(dir) = base.get_current_dir() {
+        shell.current_dir(dir);
+    }
+    let out = shell.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

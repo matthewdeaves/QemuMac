@@ -190,3 +190,22 @@ fn the_url_check_fails_only_for_a_gone_address() {
         assert_eq!(out.status.success(), passes, "{answer}");
     }
 }
+
+#[test]
+fn a_new_config_holds_what_its_machine_has() {
+    let s = Sandbox::new();
+    s.run(&["new", "q", "--arch", "m68k"]).ok();
+    s.run(&["new", "p", "--arch", "ppc"]).ok();
+    let text = |n: &str| String::from_utf8(s.read(&format!("home/vms/{n}/{n}.conf"))).unwrap();
+    let (q, p) = (text("q"), text("p"));
+    for only_quadra in ["PRAM_FILE=", "HD_SCSI_ID=", "CD_SCSI_ID="] {
+        assert!(
+            q.contains(only_quadra) && !p.contains(only_quadra),
+            "{q}{p}"
+        );
+    }
+    assert!(
+        p.contains("DISPLAY_GPU=") && !q.contains("DISPLAY_GPU="),
+        "{q}{p}"
+    );
+}
