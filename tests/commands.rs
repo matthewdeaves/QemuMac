@@ -343,3 +343,28 @@ fn an_option_that_would_do_nothing_is_refused() {
     }
     assert!(!s.exists("home/iso/t.iso"));
 }
+
+/// What is picked in the menus is what the VM gets.
+#[test]
+fn the_menus_answers_are_the_vms() {
+    let config = |s: &Sandbox, vm: &str| {
+        String::from_utf8(s.read(&format!("home/vms/{vm}/{vm}.conf"))).unwrap()
+    };
+    let s = Sandbox::macos();
+    // ppc, the second installer, the standard card.
+    let shown = s.typed("2\n3\n1\n\n", &["new", "g"]).ok().err;
+    let installers = shown.split("(Optional)").nth(1).expect(&shown);
+    let second = installers
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("3) "));
+    let second = second.expect(&shown);
+    let text = config(&s, "g");
+    assert!(text.contains("DISPLAY_GPU=\"std\""), "{text}");
+    let list = s.run(&["list", "software"]).out;
+    let mut named = list.lines().filter(|l| l.ends_with(&format!("\t{second}")));
+    let key = named.next().expect(&list).split('\t').next().unwrap();
+    assert!(text.contains(&format!("\"{key}\"")), "{key}: {text}");
+    // A Quadra has no card to choose.
+    s.typed("1\n1\nold one\n", &["new", "q"]).ok();
+    assert!(s.run(&["list"]).out.contains("q\tm68k\told one\n"));
+}
