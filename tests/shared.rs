@@ -2,8 +2,9 @@
 //! and with stand-ins for sudo and mount (the Linux way).
 
 mod common;
-use common::Sandbox;
+use common::{mac_disk, Sandbox};
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 const DISK: &str = "home/shared/shared-disk.img";
@@ -57,7 +58,10 @@ fn hfs_put_list_get() {
     fs::remove_file(s.path("Read Me")).unwrap();
     s.run(&["shared", "get", "Read Me"]).ok();
     assert_eq!(s.read("Read Me"), b"one");
-    s.run(&["shared", "get", "Read Me"]).ok();
+    s.run(&["shared", "get", "Read Me"])
+        .ok()
+        .says("nothing was copied")
+        .never("Copied from");
     assert!(released(&s));
 }
 
@@ -159,18 +163,145 @@ fn hfs_volumes_of_yours_are_left_alone() {
     assert_eq!(s.read("user/.hcwd"), before);
 }
 
-#[test]
-fn an_unformatted_disk_is_named_as_such() {
+/// A Mac whose hmount will not open the disk.
+fn hmount_refuses() -> Sandbox {
     let s = Sandbox::macos();
-    s.file(DISK, vec![0u8; 1 << 16]);
     s.stub("hmount", "#!/bin/sh\necho nope >&2; exit 1\n");
     s.stub("hpwd", "#!/bin/sh\nexit 1\n");
     for tool in ["humount", "hls", "hcopy", "hdel", "hrename"] {
         s.stub(tool, "#!/bin/sh\nexit 0\n");
     }
-    s.run(&["shared", "mount"]).failed("not formatted yet");
     s.file("f", "x");
-    s.run(&["shared", "put", "f"]).failed("not formatted yet");
+    s
+}
+
+const USES: [&[&str]; 2] = [&["shared", "mount"], &["shared", "put", "f"]];
+
+#[test]
+fn a_blank_disk_is_the_only_one_to_be_initialised() {
+    let s = hmount_refuses();
+    for blank in [vec![0u8; 1 << 17], Vec::new()] {
+        s.file(DISK, blank);
+        for args in USES {
+            s.run(args)
+                .failed("not formatted yet")
+                .says("initialise it there");
+        }
+    }
+}
+
+#[test]
+fn a_disk_that_holds_something_else_is_not_to_be_initialised() {
+    let s = hmount_refuses();
+    // Data at the start, and data only far from it.
+    let mut far = vec![0u8; 1 << 18];
+    far[200_000] = 1;
+    for disk in [vec![7u8; 4096], far] {
+        s.file(DISK, &disk);
+        for args in USES {
+            s.run(args)
+                .failed("holds data but no Mac OS volume")
+                .says("Do not initialise it")
+                .never("not formatted");
+        }
+        assert_eq!(s.read(DISK), disk);
+    }
+    // A Mac volume that will not open is neither.
+    s.file(DISK, mac_disk());
+    for args in USES {
+        s.run(args)
+            .failed("Failed to mount the shared disk")
+            .never("initialise");
+    }
+}
+
+#[test]
+fn a_disk_that_cannot_be_read_is_never_called_unformatted() {
+    let s = hmount_refuses();
+    s.file(DISK, mac_disk());
+    let mode = |m| fs::set_permissions(s.path(DISK), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    // Permissions do not stop root.
+    if File::open(s.path(DISK)).is_err() {
+        for args in USES {
+            s.run(args)
+                .failed("Could not read the shared disk")
+                .says("do not initialise it")
+                .never("not formatted");
+        }
+    }
+    mode(0o600);
+}
+
+#[test]
+fn hfs_a_write_protected_disk_is_not_written_to() {
+    let Some(s) = hfs_box() else { return };
+    let mode = |m| fs::set_permissions(s.path(DISK), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o400);
+    s.file("f", "x");
+    if fs::OpenOptions::new()
+        .write(true)
+        .open(s.path(DISK))
+        .is_err()
+    {
+        s.run(&["shared", "put", "f"])
+            .failed("can only be read")
+            .says("nothing was copied");
+        assert!(released(&s));
+        s.run(&["shared", "mount"]).ok().says("can only be read");
+    }
+    mode(0o600);
+}
+
+#[test]
+fn hfs_a_folder_of_that_name_is_in_the_way() {
+    let Some(s) = hfs_box() else { return };
+    let hfs = |tool: &str, args: &[&std::ffi::OsStr]| {
+        let done = Command::new(tool)
+            .args(args)
+            .env("HOME", s.path("user"))
+            .output();
+        assert!(done.unwrap().status.success(), "{tool}");
+    };
+    hfs("hmount", &[s.path(DISK).as_os_str()]);
+    hfs("hmkdir", &["games".as_ref()]);
+    hfs("humount", &[]);
+    s.file("games", "x");
+    for args in [&["shared", "put", "games"][..], &["shared", "get", "games"]] {
+        s.run(args).failed("is a folder");
+        assert!(released(&s));
+    }
+}
+
+#[test]
+fn a_copy_onto_the_disk_says_one_or_two_lines() {
+    let lines = |ran: common::Ran| (ran.out + &ran.err).trim().lines().count();
+    let s = linux_box();
+    s.file("f", "x");
+    for _ in 0..2 {
+        let ran = s.run(&["shared", "put", "f"]).ok();
+        let said = format!("{}{}", ran.out, ran.err);
+        assert_eq!(lines(ran), 1, "{said}");
+    }
+    s.run(&["shared", "mount"]).ok();
+    assert_eq!(lines(s.run(&["shared", "put", "f"]).ok()), 2);
+    let Some(s) = hfs_box() else { return };
+    s.file("f", "x");
+    assert_eq!(
+        lines(s.run(&["shared", "put", "f"]).ok().never("release")),
+        1
+    );
+}
+
+#[test]
+fn linux_mount_is_asked_for_untranslated_messages() {
+    let s = linux_box();
+    let real = fs::read_to_string(s.path("bin/sudo")).unwrap();
+    let german = "#!/bin/sh\n[ \"$1\" = mount ] && [ \"${LC_ALL:-}\" != C ] && { echo 'mount: Unbekannter Dateisystemtyp' >&2; exit 32; }\n";
+    s.stub("sudo", &real.replacen("#!/bin/sh\n", german, 1));
+    s.file("mount-fails", "mount: unknown filesystem type 'hfs'.\n");
+    s.run_env(&[("LC_ALL", "de_DE.UTF-8")], &["shared", "mount"])
+        .failed("linux-modules-extra");
 }
 
 #[test]
@@ -193,7 +324,7 @@ fn no_shared_disk_yet() {
 /// mount folder itself.
 fn linux_box() -> Sandbox {
     let s = Sandbox::new();
-    s.file(DISK, "BD and more");
+    s.file(DISK, mac_disk());
     let root = s.root.display().to_string();
     s.stub(
         "mountpoint",
@@ -382,7 +513,7 @@ fn linux_a_mount_point_with_a_space_is_recognised() {
 #[test]
 fn another_disk_is_named_in_the_printed_commands() {
     let s = linux_box();
-    s.file("my disk.img", "BD");
+    s.file("my disk.img", mac_disk());
     s.run(&["shared", "mount", "--disk", "my disk.img"])
         .ok()
         .says(&format!(

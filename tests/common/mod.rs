@@ -267,3 +267,36 @@ impl Drop for Sandbox {
         }
     }
 }
+
+/// The start of a Mac OS Standard disk with plenty free, as far as QemuMac
+/// reads one.
+pub fn mac_disk() -> Vec<u8> {
+    let mut disk = vec![0u8; 8192];
+    disk[1024..1026].copy_from_slice(b"BD");
+    disk[1044..1048].copy_from_slice(&4096u32.to_be_bytes());
+    disk[1058..1060].copy_from_slice(&u16::MAX.to_be_bytes());
+    disk
+}
+
+/// Another process that has the file open, until dropped. The test itself never
+/// opens it, so no other test's child can inherit the handle.
+pub struct Holder(std::process::Child);
+
+pub fn hold_open(file: &std::path::Path) -> Holder {
+    let mut child = Command::new("sh")
+        .args(["-c", "exec 3<\"$1\" && echo && exec sleep 60", "sh"])
+        .arg(file)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0; 1];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut ready).unwrap();
+    Holder(child)
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

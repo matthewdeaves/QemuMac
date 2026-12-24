@@ -145,6 +145,19 @@ pub fn head(path: &Path, n: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Nothing but zeros in the whole file: it has never been written to.
+pub fn all_zero(path: &Path) -> Result<bool> {
+    let cannot = || format!("Could not read {}", path.display());
+    let mut file = File::open(path).context(cannot)?;
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        let n = file.read(&mut buf).context(cannot)?;
+        if n == 0 || buf[..n].iter().any(|b| *b != 0) {
+            return Ok(n == 0);
+        }
+    }
+}
+
 /// The same bytes in both.
 pub fn same_contents(a: &Path, b: &Path) -> bool {
     let (Ok(mut a), Ok(mut b)) = (File::open(a), File::open(b)) else {

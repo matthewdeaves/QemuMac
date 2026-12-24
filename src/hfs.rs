@@ -94,6 +94,11 @@ pub fn open_volumes(text: &str) -> Option<Vec<Open>> {
         .collect()
 }
 
+/// A volume of Mac OS, or a disk partitioned by one, from its first 1536 bytes.
+pub fn is_mac_disk(start: &[u8]) -> bool {
+    start.starts_with(b"ER") || matches!(start.get(1024..1026), Some(b"BD" | b"H+" | b"HX"))
+}
+
 /// Free bytes of an HFS or HFS+ volume, from the start of the disk (at least
 /// 1536 bytes). None for anything else, such as a partitioned disk.
 pub fn free_bytes(start: &[u8]) -> Option<u64> {
