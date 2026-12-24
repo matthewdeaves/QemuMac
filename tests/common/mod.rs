@@ -1,0 +1,269 @@
+//! A QemuMac folder of the test's own, with stub tools first on PATH. Nothing
+//! of the user's is read: HOME, the QemuMac folder, the QEMU install folder and
+//! the places looked at are all inside the test's folder.
+
+#![allow(dead_code)]
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Records nothing, answers the probes, and prints the command line it is
+/// started with. With QEMU_HOLD set it then stays, as a running VM does.
+const QEMU: &str = r#"#!/bin/sh
+for a; do
+    [ "$a" = --version ] && { echo "QEMU emulator version ${QEMU_STUB_VERSION-11.0.3}"; exit 0; }
+done
+prev=
+for a; do
+    case "$prev $a" in
+    "-device screamer,help")
+        [ -z "${QEMU_STUB_NO_RADEON:-}" ] || exit 1
+        echo "  audiodev=<str>"; exit 0 ;;
+    "-device help")
+        echo 'name "VGA", bus PCI'
+        [ -n "${QEMU_STUB_NO_RADEON:-}" ] || echo 'name "ati-radeon-9700", bus PCI'
+        exit 0 ;;
+    "-audiodev help")
+        printf 'Available audio drivers:\nnone\npa\ncoreaudio\n'; exit 0 ;;
+    esac
+    prev=$a
+done
+case " $* " in
+*" -monitor "*) ;;
+*" -display cocoa,zoom-interpolation=on "*)
+    [ -z "${QEMU_STUB_NO_SMOOTH:-}" ] || echo "Parameter 'zoom-interpolation' is unexpected"
+    exit 1 ;;
+*) exit 0 ;;
+esac
+printf '%s\n' "$@"
+if [ -n "${QEMU_HOLD:-}" ]; then
+    : > "$QEMU_HOLD/$$"
+    exec sleep 60
+fi
+"#;
+
+/// `create` touches the file; `map` says there is data when it is not empty.
+const QEMU_IMG: &str = r#"#!/bin/sh
+case "$1" in
+--version) echo "qemu-img version 11.0.3" ;;
+map) if [ -s "$3" ]; then d=true; else d=false; fi; echo "[{\"start\":0,\"data\":$d}]" ;;
+create) : > "$4" ;;
+esac
+"#;
+
+pub struct Sandbox {
+    pub root: PathBuf,
+    pub os: &'static str,
+}
+
+pub struct Ran {
+    pub code: i32,
+    pub out: String,
+    pub err: String,
+}
+
+impl Ran {
+    fn from(o: Output) -> Ran {
+        Ran {
+            code: o.status.code().unwrap_or(-1),
+            out: String::from_utf8_lossy(&o.stdout).into_owned(),
+            err: String::from_utf8_lossy(&o.stderr).into_owned(),
+        }
+    }
+
+    #[track_caller]
+    pub fn ok(self) -> Ran {
+        assert_eq!(self.code, 0, "{}{}", self.out, self.err);
+        self
+    }
+
+    #[track_caller]
+    pub fn failed(self, saying: &str) -> Ran {
+        assert_ne!(self.code, 0, "should have failed: {}{}", self.out, self.err);
+        self.says(saying)
+    }
+
+    #[track_caller]
+    pub fn says(self, text: &str) -> Ran {
+        assert!(
+            self.err.contains(text) || self.out.contains(text),
+            "no '{text}' in:\n{}{}",
+            self.out,
+            self.err
+        );
+        self
+    }
+
+    #[track_caller]
+    pub fn never(self, text: &str) -> Ran {
+        assert!(
+            !self.err.contains(text) && !self.out.contains(text),
+            "'{text}' in:\n{}{}",
+            self.out,
+            self.err
+        );
+        self
+    }
+
+    /// The QEMU command line has this argument.
+    pub fn arg(&self, a: &str) -> bool {
+        self.out.lines().any(|l| l == a)
+    }
+
+    pub fn started(&self) -> bool {
+        self.arg("-monitor")
+    }
+}
+
+impl Sandbox {
+    pub fn new() -> Sandbox {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let root =
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("t{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in [
+            "home/vms",
+            "home/iso",
+            "home/roms",
+            "bin",
+            "user",
+            "tmp",
+            "sys",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let s = Sandbox { root, os: "linux" };
+        s.file("home/roms/800.ROM", "rom");
+        s.stub("qemu-system-m68k", QEMU);
+        s.stub("qemu-system-ppc", QEMU);
+        s.stub("qemu-img", QEMU_IMG);
+        // Only local files: the tests never touch the network.
+        s.stub(
+            "curl",
+            "#!/bin/sh\nfor a; do case $a in http*|ftp*) echo \"network: $a\" >&2; exit 97 ;; esac; done\nPATH=/usr/bin:/bin exec curl \"$@\"\n",
+        );
+        s.stub("hdiutil", "#!/bin/sh\nexit 0\n");
+        s
+    }
+
+    pub fn macos() -> Sandbox {
+        let mut s = Sandbox::new();
+        s.os = "macos";
+        s
+    }
+
+    pub fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    pub fn text(&self, rel: &str) -> String {
+        self.path(rel).to_string_lossy().into_owned()
+    }
+
+    pub fn exists(&self, rel: &str) -> bool {
+        self.path(rel).symlink_metadata().is_ok()
+    }
+
+    pub fn file(&self, rel: &str, contents: impl AsRef<[u8]>) {
+        let path = self.path(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    pub fn read(&self, rel: &str) -> Vec<u8> {
+        fs::read(self.path(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    /// Names in a folder, sorted.
+    pub fn names(&self, rel: &str) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.path(rel))
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    pub fn stub(&self, name: &str, script: &str) {
+        let path = self.path("bin").join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// vms/NAME/NAME.conf with these lines, and HD_IMAGE unless one is given.
+    pub fn vm(&self, name: &str, lines: &[&str]) {
+        let mut text = lines.join("\n");
+        if !text.contains("HD_IMAGE=") {
+            text += &format!("\nHD_IMAGE=\"vms/{name}/hdd.qcow2\"");
+        }
+        self.file(&format!("home/vms/{name}/{name}.conf"), text + "\n");
+    }
+
+    /// A VM whose hard disk has something on it.
+    pub fn installed(&self, name: &str, lines: &[&str]) {
+        self.vm(name, lines);
+        self.file(&format!("home/vms/{name}/hdd.qcow2"), "system");
+    }
+
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_qemumac"));
+        let path = std::env::var("PATH").unwrap_or_default();
+        c.args(args)
+            .env_clear()
+            .env("PATH", format!("{}:{path}", self.text("bin")))
+            .env("HOME", self.path("user"))
+            .env("TMPDIR", self.path("tmp"))
+            .env("LANG", "C.UTF-8")
+            .env("QEMUMAC_HOME", self.path("home"))
+            .env("QEMUMAC_OS", self.os)
+            .env("QEMUMAC_QEMU_INSTALL_DIR", self.path("no-qemu"))
+            .env("QEMUMAC_SYSFS_BLOCK", self.path("sys"))
+            .env("QEMUMAC_MOUNTS", self.path("table"))
+            .env("QEMUMAC_MOUNT_POINT", self.path("mnt"))
+            .current_dir(&self.root)
+            .stdin(Stdio::null());
+        c
+    }
+
+    pub fn run(&self, args: &[&str]) -> Ran {
+        Ran::from(self.command(args).output().unwrap())
+    }
+
+    pub fn run_env(&self, env: &[(&str, &str)], args: &[&str]) -> Ran {
+        Ran::from(
+            self.command(args)
+                .envs(env.iter().copied())
+                .output()
+                .unwrap(),
+        )
+    }
+
+    /// Run with these lines typed at the menus.
+    pub fn typed(&self, input: &str, args: &[&str]) -> Ran {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        Ran::from(child.wait_with_output().unwrap())
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}

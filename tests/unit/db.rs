@@ -47,7 +47,7 @@ fn installers_of_the_shipped_vms_exist() {
     let db = shipped();
     for key in [
         "apple_legacy_recovery",
-        "macos_9_2_2",
+        "macos922",
         "macos_x_tiger",
         "macos_x_leopard",
     ] {

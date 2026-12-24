@@ -1,0 +1,369 @@
+//! The shared disk: with real hfsutils (the macOS way, which runs on Linux too)
+//! and with stand-ins for sudo and mount (the Linux way).
+
+mod common;
+use common::Sandbox;
+use std::fs::{self, File};
+use std::process::Command;
+
+const DISK: &str = "home/shared/shared-disk.img";
+
+/// A shared disk formatted by hfsutils, or None where hfsutils is not there.
+fn hfs_box() -> Option<Sandbox> {
+    let s = Sandbox::macos();
+    let file = {
+        fs::create_dir_all(s.path("home/shared")).unwrap();
+        File::create(s.path(DISK)).unwrap()
+    };
+    file.set_len(4 << 20).unwrap();
+    let done = Command::new("hformat")
+        .args(["-l", "Shared"])
+        .arg(s.path(DISK))
+        .env("HOME", s.path("tmp"))
+        .output();
+    match done {
+        Ok(o) if o.status.success() => Some(s),
+        _ => {
+            assert!(
+                std::env::var_os("QEMUMAC_TEST_NEEDS_HFS").is_none(),
+                "hfsutils is needed for this test"
+            );
+            eprintln!("skipped: no hfsutils");
+            None
+        }
+    }
+}
+
+/// hfsutils has nothing open: ~/.hcwd is absent or names no volume.
+fn released(s: &Sandbox) -> bool {
+    match fs::read_to_string(s.path("user/.hcwd")) {
+        Ok(text) => !text.contains('\t'),
+        Err(_) => true,
+    }
+}
+
+#[test]
+fn hfs_put_list_get() {
+    let Some(s) = hfs_box() else { return };
+    s.file("Read Me", "one");
+    s.run(&["shared", "put", "Read Me"])
+        .ok()
+        .says("Copied to the shared disk: Read Me");
+    assert!(released(&s));
+    s.run(&["shared", "put", "Read Me"])
+        .ok()
+        .says("already on the shared disk");
+    s.run(&["shared", "list"]).ok().says("Read Me");
+    fs::remove_file(s.path("Read Me")).unwrap();
+    s.run(&["shared", "get", "Read Me"]).ok();
+    assert_eq!(s.read("Read Me"), b"one");
+    s.run(&["shared", "get", "Read Me"]).ok();
+    assert!(released(&s));
+}
+
+#[test]
+fn hfs_never_replaces_without_being_told() {
+    let Some(s) = hfs_box() else { return };
+    s.file("f", "first");
+    s.run(&["shared", "put", "f"]).ok();
+    s.file("f", "second");
+    s.run(&["shared", "put", "f"]).failed("Pass --replace");
+    s.run(&["shared", "put", "f", "-y"])
+        .failed("Pass --replace");
+    // Nor over a different file on this computer.
+    s.run(&["shared", "get", "f"]).failed("left alone");
+    assert_eq!(s.read("f"), b"second");
+    s.run(&["shared", "put", "f", "--replace"]).ok();
+    fs::remove_file(s.path("f")).unwrap();
+    s.run(&["shared", "get", "f"]).ok();
+    assert_eq!(s.read("f"), b"second");
+}
+
+#[test]
+fn hfs_names_that_are_patterns_or_options() {
+    let Some(s) = hfs_box() else { return };
+    for name in ["a[1]?*", "-dash", "{x}"] {
+        s.file(name, name);
+        s.run(&["shared", "put", "--", name]).ok();
+        fs::remove_file(s.path(name)).unwrap();
+        s.run(&["shared", "get", "--", name]).ok();
+        assert_eq!(s.read(name), name.as_bytes());
+    }
+    s.run(&["shared", "get", "a*"])
+        .failed("Not on the shared disk");
+}
+
+#[test]
+fn hfs_what_is_refused() {
+    let Some(s) = hfs_box() else { return };
+    s.file(&"n".repeat(32), "x");
+    s.run(&["shared", "put", &"n".repeat(32)])
+        .failed("31 characters");
+    s.run(&["shared", "put", "tmp"]).failed("is a folder");
+    s.run(&["shared", "put", "absent"]).failed("No such file");
+    s.run(&["shared", "get", "a:b"]).failed("not a file name");
+    s.run(&["shared", "get", "absent"])
+        .failed("Not on the shared disk");
+    assert!(released(&s));
+}
+
+#[test]
+fn hfs_full_disk_keeps_the_old_file_and_leaves_no_half() {
+    let Some(s) = hfs_box() else { return };
+    s.file("f", "small");
+    s.run(&["shared", "put", "f"]).ok();
+    s.file("f", vec![1u8; 5 << 20]);
+    s.run(&["shared", "put", "f", "--replace"])
+        .failed("Could not copy");
+    assert!(released(&s));
+    s.run(&["shared", "list"]).ok().never("partial");
+    fs::remove_file(s.path("f")).unwrap();
+    s.run(&["shared", "get", "f"]).ok();
+    assert_eq!(s.read("f"), b"small");
+}
+
+#[test]
+fn hfs_mount_and_release() {
+    let Some(s) = hfs_box() else { return };
+    s.run(&["shared", "release"]).ok().says("not open");
+    s.run(&["shared", "mount"]).ok().says("hcopy -r");
+    assert!(!released(&s));
+    s.run(&["shared", "mount"]).failed("not free");
+    // A VM started meanwhile runs without it.
+    s.installed("p", &["ARCH=\"ppc\""]);
+    s.run(&["run", "p"]).ok().says("is NOT attached");
+    s.run(&["shared", "list"]).ok();
+    assert!(!released(&s), "what you mounted stays mounted");
+    s.run(&["shared", "release"]).ok().says("released");
+    assert!(released(&s));
+}
+
+#[test]
+fn hfs_volumes_of_yours_are_left_alone() {
+    let Some(s) = hfs_box() else { return };
+    let other = s.path("other.img");
+    File::create(&other).unwrap().set_len(1 << 20).unwrap();
+    let hfs = |tool: &str, args: &[&std::ffi::OsStr]| {
+        let done = Command::new(tool)
+            .args(args)
+            .env("HOME", s.path("user"))
+            .output();
+        assert!(done.unwrap().status.success(), "{tool}");
+    };
+    hfs("hformat", &[other.as_os_str()]);
+    let before = s.read("user/.hcwd");
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"])
+        .failed("already has a volume of yours open");
+    s.run(&["shared", "release"]).ok().says("left as they are");
+    assert_eq!(s.read("user/.hcwd"), before);
+}
+
+#[test]
+fn an_unformatted_disk_is_named_as_such() {
+    let s = Sandbox::macos();
+    s.file(DISK, vec![0u8; 1 << 16]);
+    s.stub("hmount", "#!/bin/sh\necho nope >&2; exit 1\n");
+    s.stub("hpwd", "#!/bin/sh\nexit 1\n");
+    for tool in ["humount", "hls", "hcopy", "hdel", "hrename"] {
+        s.stub(tool, "#!/bin/sh\nexit 0\n");
+    }
+    s.run(&["shared", "mount"]).failed("not formatted yet");
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"]).failed("not formatted yet");
+}
+
+#[test]
+fn no_shared_disk_yet() {
+    let s = Sandbox::new();
+    s.file("f", "x");
+    for args in [
+        &["shared", "mount"][..],
+        &["shared", "list"],
+        &["shared", "put", "f"],
+    ] {
+        s.run(args).failed("Shared disk not found");
+    }
+    assert!(!s.exists(DISK));
+}
+
+// ---- Linux ---------------------------------------------------------------
+
+/// sudo, mount and mountpoint that only keep notes: the "mounted" disk is the
+/// mount folder itself.
+fn linux_box() -> Sandbox {
+    let s = Sandbox::new();
+    s.file(DISK, "BD and more");
+    let root = s.root.display().to_string();
+    s.stub(
+        "mountpoint",
+        &format!("#!/bin/sh\n[ -e '{root}/mounted' ]\n"),
+    );
+    s.stub(
+        "sudo",
+        &format!(
+            r#"#!/bin/sh
+echo "$*" >> '{root}/sudo.log'
+case "$1" in
+mount)
+    [ -e '{root}/mount-fails' ] && {{ cat '{root}/mount-fails' >&2; exit 32; }}
+    eval "disk=\${{$(($# - 1))}}"
+    case $disk in /*) ;; *) disk=$PWD/$disk ;; esac
+    : > '{root}/mounted'
+    mkdir -p '{root}/sys/loop0/loop'
+    echo "$disk" > '{root}/sys/loop0/loop/backing_file'
+    echo "/dev/loop0 {root}/mnt hfsplus $(cat '{root}/mode' 2>/dev/null || echo rw),relatime 0 0" > '{root}/table' ;;
+umount)
+    [ -e '{root}/umount-fails' ] && exit 1
+    rm -rf '{root}/mounted' '{root}/sys/loop0' '{root}/table' ;;
+esac
+"#
+        ),
+    );
+    s
+}
+
+fn sudo_log(s: &Sandbox) -> String {
+    fs::read_to_string(s.path("sudo.log")).unwrap_or_default()
+}
+
+#[test]
+fn linux_mount_and_release() {
+    let s = linux_box();
+    s.run(&["shared", "release"])
+        .ok()
+        .says("not currently mounted");
+    s.run(&["shared", "mount"])
+        .ok()
+        .says("read-write")
+        .says("+ sudo mount -t hfsplus");
+    assert!(s.exists("mounted"));
+    s.run(&["shared", "mount"])
+        .failed("already mounted")
+        .says("shared release");
+    s.run(&["shared", "release"]).ok();
+    assert!(!s.exists("mounted"));
+}
+
+#[test]
+fn linux_put_and_get_mount_and_release_by_themselves() {
+    let s = linux_box();
+    s.file("f", "payload");
+    s.run(&["shared", "put", "f"]).ok();
+    assert_eq!(s.read("mnt/f"), b"payload");
+    assert_eq!(s.names("mnt"), ["f"]);
+    assert!(!s.exists("mounted"));
+    fs::remove_file(s.path("f")).unwrap();
+    s.run(&["shared", "get", "f"]).ok();
+    assert_eq!(s.read("f"), b"payload");
+    assert!(!s.exists("mounted"));
+    s.file("f", "other");
+    s.run(&["shared", "put", "f", "-y"])
+        .failed("Pass --replace");
+    assert_eq!(s.read("mnt/f"), b"payload");
+    assert!(!s.exists("mounted"), "released after a failure too");
+    fs::create_dir(s.path("mnt/dir")).unwrap();
+    s.file("dir", "x");
+    s.run(&["shared", "put", "dir"]).failed("is a folder");
+    s.run(&["shared", "get", "dir"]).failed("is a folder");
+}
+
+#[test]
+fn linux_a_disk_you_mounted_stays_mounted() {
+    let s = linux_box();
+    s.run(&["shared", "mount"]).ok();
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"]).ok().says("already mounted");
+    assert!(s.exists("mounted"));
+}
+
+#[test]
+fn linux_read_only_is_said_and_nothing_is_written() {
+    let s = linux_box();
+    s.file("mode", "ro");
+    s.run(&["shared", "mount"]).ok().says("READ-ONLY");
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"]).failed("mounted read-only");
+    assert!(!s.exists("mnt/f"));
+}
+
+#[test]
+fn linux_what_is_mounted_there_must_be_this_disk() {
+    let s = linux_box();
+    fs::create_dir(s.path("mnt")).unwrap();
+    s.file("mounted", "");
+    s.file(
+        "table",
+        format!("/dev/sdz1 {} ext4 rw 0 0\n", s.text("mnt")),
+    );
+    s.file("f", "x");
+    for args in [
+        &["shared", "release"][..],
+        &["shared", "mount"],
+        &["shared", "put", "f"],
+    ] {
+        s.run(args).failed("is not shared/shared-disk.img");
+    }
+    s.file("table", "");
+    s.run(&["shared", "release"])
+        .failed("Cannot tell whether what is mounted");
+    assert_eq!(sudo_log(&s), "");
+}
+
+#[test]
+fn linux_a_busy_disk_is_refused_before_the_password() {
+    let s = linux_box();
+    let open = File::open(s.path(DISK)).unwrap();
+    s.run(&["shared", "mount"]).failed("not free");
+    drop(open);
+    s.file("sys/loop7/loop/backing_file", format!("{}\n", s.text(DISK)));
+    s.run(&["shared", "mount"]).failed("not free");
+    fs::remove_dir_all(s.path("sys/loop7")).unwrap();
+    s.stub("lsof", "#!/bin/sh\nexit 2\n");
+    s.run(&["shared", "mount"]).failed("Cannot tell whether");
+    assert_eq!(sudo_log(&s), "");
+}
+
+#[test]
+fn linux_a_disk_taken_while_the_password_was_asked_for() {
+    let s = linux_box();
+    let real = fs::read_to_string(s.path("bin/sudo")).unwrap();
+    let attach = format!(
+        "#!/bin/sh\nif [ \"$1\" = -v ]; then mkdir -p '{0}/sys/loop5/loop'; echo '{1}' > '{0}/sys/loop5/loop/backing_file'; fi\n",
+        s.root.display(),
+        s.text(DISK)
+    );
+    s.stub("sudo", &real.replacen("#!/bin/sh\n", &attach, 1));
+    s.run(&["shared", "mount"]).failed("not free");
+    assert!(!s.exists("mounted"));
+}
+
+#[test]
+fn linux_failures_are_explained() {
+    let s = linux_box();
+    s.file("mount-fails", "mount: unknown filesystem type 'hfs'.\n");
+    s.run(&["shared", "mount"]).failed("linux-modules-extra");
+    fs::remove_file(s.path("mount-fails")).unwrap();
+    s.file("umount-fails", "");
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"])
+        .failed("still open")
+        .never("Copied to");
+    s.run(&["shared", "release"]).failed("still mounted");
+}
+
+#[test]
+fn another_disk_is_named_in_the_printed_commands() {
+    let s = linux_box();
+    s.file("my disk.img", "BD");
+    s.run(&["shared", "mount", "--disk", "my disk.img"])
+        .ok()
+        .says(&format!(
+            "shared release --disk '{}'",
+            s.text("my disk.img")
+        ));
+    s.run(&["shared", "release"])
+        .failed("is not shared/shared-disk.img");
+    s.run_env(&[("SHARED_DISK", "my disk.img")], &["shared", "release"])
+        .ok();
+}

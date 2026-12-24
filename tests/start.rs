@@ -1,0 +1,334 @@
+//! `run`: what is checked, what is written, and what QEMU is given.
+
+mod common;
+use common::Sandbox;
+use std::fs;
+
+const PPC: &str = "ARCH=\"ppc\"";
+const M68K: &str = "ARCH=\"m68k\"";
+
+#[test]
+fn a_quadra_starts() {
+    let s = Sandbox::new();
+    s.installed("q", &[M68K]);
+    let ran = s.run(&["run", "q"]).ok();
+    for a in [
+        "q800,audiodev=audio0",
+        "roms/800.ROM",
+        "file=vms/q/pram.img,format=raw,if=mtd",
+    ] {
+        assert!(ran.arg(a), "{a}\n{}", ran.out);
+    }
+    assert!(ran.arg("scsi-hd,scsi-id=6,drive=hd0"));
+    assert!(ran.arg("scsi-hd,scsi-id=4,drive=shared0"));
+    let pram = s.read("home/vms/q/pram.img");
+    assert_eq!(pram.len(), 256);
+    assert_eq!(&pram[120..124], &[0xff, 0xff, 0xff, 0xd9]);
+    assert!(s.exists("home/shared/shared-disk.img"), "made on first use");
+}
+
+#[test]
+fn a_powermac_starts_without_rom_or_pram() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    fs::remove_file(s.path("home/roms/800.ROM")).unwrap();
+    let ran = s.run(&["run", "p"]).ok();
+    assert!(ran.arg("mac99,via=pmu") && !ran.arg("roms/800.ROM"));
+    assert!(!s.exists("home/vms/p/pram.img"));
+}
+
+#[test]
+fn a_vm_is_named_by_name_or_by_file_from_where_you_are() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    s.file("elsewhere/cd.iso", "cd");
+    for name in ["p", "../home/vms/p/p.conf"] {
+        let mut c = s.command(&["run", name, "--iso", "cd.iso"]);
+        let out = c.current_dir(s.path("elsewhere")).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{name}: {text}");
+        assert!(
+            text.contains(&format!("file={},", s.text("elsewhere/cd.iso"))),
+            "{text}"
+        );
+    }
+    s.run(&["run", "nobody"]).failed("Config file not found");
+}
+
+#[test]
+fn booting_from_the_cd() {
+    let s = Sandbox::new();
+    s.installed("q", &[M68K]);
+    s.file("x.iso", "cd");
+    let ran = s
+        .run(&["run", "q", "--iso", "x.iso", "--boot-from-cd"])
+        .ok();
+    assert!(ran.arg("scsi-cd,scsi-id=3,drive=cd0"));
+    assert_eq!(
+        &s.read("home/vms/q/pram.img")[120..124],
+        &[0xff, 0xff, 0xff, 0xdc]
+    );
+    s.run(&["run", "q"]).ok();
+    assert_eq!(s.read("home/vms/q/pram.img")[123], 0xd9, "and back again");
+    s.run(&["run", "q", "--boot-from-cd"]).failed("needs a CD");
+    s.run(&["run", "q", "--iso", "none.iso"])
+        .failed("not found");
+}
+
+#[test]
+fn something_that_is_not_a_pram_file_is_not_patched() {
+    let s = Sandbox::new();
+    s.installed("q", &[M68K]);
+    s.file("home/vms/q/pram.img", "my notes");
+    s.run(&["run", "q"]).failed("is not a PRAM file");
+    assert_eq!(s.read("home/vms/q/pram.img"), b"my notes");
+}
+
+#[test]
+fn a_pram_that_cannot_be_written_leaves_no_disk() {
+    let s = Sandbox::new();
+    s.vm("q", &[M68K, "PRAM_FILE=\"vms/q/in-the-way/pram.img\""]);
+    s.file("home/vms/q/in-the-way", "");
+    s.run(&["run", "q"]).failed("Failed to create directory");
+    assert!(!s.exists("home/vms/q/hdd.qcow2"));
+}
+
+#[test]
+fn a_disk_qemu_img_cannot_make_leaves_nothing() {
+    let s = Sandbox::new();
+    s.vm("p", &[PPC]);
+    s.file("home/shared/shared-disk.img", "BD");
+    s.stub(
+        "qemu-img",
+        "#!/bin/sh\n[ \"$1\" = create ] && { echo half > \"$4\"; echo no space >&2; exit 1; }\n",
+    );
+    s.run(&["run", "p"])
+        .failed("Failed to create disk image")
+        .says("no space");
+    assert_eq!(s.names("home/vms/p"), ["hdd.qcow2.qemumac.lock", "p.conf"]);
+}
+
+#[test]
+fn nothing_is_made_when_a_check_fails() {
+    let s = Sandbox::new();
+    s.vm("old", &[PPC]);
+    s.run_env(&[("QEMU_STUB_VERSION", "8.1.0")], &["run", "old"])
+        .failed("too old");
+    s.vm("gpu", &[PPC, "DISPLAY_GPU=\"radeon9700\""]);
+    s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["run", "gpu"])
+        .failed("ati-radeon-9700");
+    s.vm("audio", &[M68K, "AUDIO_BACKEND=\"alsa\""]);
+    s.run(&["run", "audio"]).failed("AUDIO_BACKEND=\"alsa\"");
+    s.vm("bad", &[PPC, "RAM_SIZE=\"9G\""]);
+    s.run(&["run", "bad"]).failed("at most 2048M");
+    s.vm("installer", &[PPC, "DEFAULT_INSTALLER=\"nothing\""]);
+    s.run(&["run", "installer"])
+        .failed("not in the software database");
+    for vm in ["old", "gpu", "audio", "bad", "installer"] {
+        assert!(!s.exists(&format!("home/vms/{vm}/hdd.qcow2")), "{vm}");
+        assert!(!s.exists(&format!("home/vms/{vm}/pram.img")), "{vm}");
+    }
+    assert!(!s.exists("home/shared"), "no shared disk either");
+}
+
+#[test]
+fn settings_are_never_run_and_do_not_leak_between_vms() {
+    let s = Sandbox::new();
+    s.vm("evil", &[PPC, "DESCRIPTION=\"$(touch ran)\""]);
+    s.run(&["run", "evil"]).failed("line 2");
+    assert!(!s.exists("home/ran"));
+    s.installed("a", &[PPC, "SSH_PORT=\"2222\""]);
+    s.installed("b", &[PPC]);
+    let ran = s
+        .run_env(
+            &[("SSH_PORT", "1"), ("RAM_SIZE", "2G"), ("ARCH", "m68k")],
+            &["run", "b"],
+        )
+        .ok();
+    assert!(ran.arg("user,id=net0") && ran.arg("512M"), "{}", ran.out);
+}
+
+#[test]
+fn a_config_may_not_point_two_things_at_one_file() {
+    let s = Sandbox::new();
+    s.installed("a", &[PPC, "SHARED_DISK=\"vms/a/hdd.qcow2\""]);
+    s.run(&["run", "a"])
+        .failed("HD_IMAGE and SHARED_DISK are the same file");
+    s.installed("b", &[M68K, "PRAM_FILE=\"vms/b/hdd.qcow2\""]);
+    s.run(&["run", "b"])
+        .failed("PRAM_FILE and HD_IMAGE are the same file");
+    assert_eq!(s.read("home/vms/b/hdd.qcow2"), b"system");
+    s.vm("c", &[PPC, "HD_IMAGE=\"vms\""]);
+    s.run(&["run", "c"]).failed("not a disk image file");
+}
+
+#[test]
+fn a_first_run_downloads_the_default_installer_and_boots_it() {
+    let s = Sandbox::new();
+    s.file("installer.iso", "install me");
+    let custom = format!(
+        r#"{{"cds":{{"macos_x_tiger":{{"url":"file://{}","md5":null}}}}}}"#,
+        s.text("installer.iso")
+    );
+    s.file("home/iso/custom-software.json", custom);
+    s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
+    let ran = s.run(&["run", "t"]).ok();
+    assert!(
+        ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"),
+        "{}",
+        ran.out
+    );
+    ran.says("First boot")
+        .says("Disk Utility and erase the hard disk");
+    let isos: Vec<String> = s
+        .names("home/iso")
+        .into_iter()
+        .filter(|n| n.ends_with(".iso"))
+        .collect();
+    assert_eq!(isos.len(), 1);
+    // Stopped before installing: the disk is still empty, so it starts again.
+    s.run(&["run", "t"]).ok().says("First boot");
+    s.file("home/vms/t/hdd.qcow2", "system");
+    let ran = s.run(&["run", "t"]).ok().never("First boot");
+    assert!(!ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"));
+}
+
+#[test]
+fn an_iso_named_wins_over_the_default_installer() {
+    let s = Sandbox::new();
+    s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
+    s.file("x.iso", "cd");
+    s.run(&["run", "t", "--iso", "x.iso"])
+        .ok()
+        .says("instead of the default installer");
+    assert_eq!(s.names("home/iso"), Vec::<String>::new());
+}
+
+#[test]
+fn first_boot_help_for_each_installer() {
+    let s = Sandbox::new();
+    for (key, step) in [
+        ("macos_x_leopard", "installation failed: that is expected"),
+        ("macos_x_tiger", "close the window"),
+        ("apple_legacy_recovery", "Drive Setup"),
+        ("macos922", "Run the installer onto it"),
+    ] {
+        let custom = format!(
+            r#"{{"cds":{{"{key}":{{"url":"file://{}","md5":null}}}}}}"#,
+            s.text("cd")
+        );
+        s.file("cd", "cd");
+        s.file("home/iso/custom-software.json", custom);
+        s.vm(key, &[PPC, &format!("DEFAULT_INSTALLER=\"{key}\"")]);
+        s.run(&["run", key]).ok().says(step);
+    }
+}
+
+#[test]
+fn without_an_installer_the_command_to_use_is_printed() {
+    let s = Sandbox::new();
+    s.vm("my mac", &[PPC]);
+    s.run(&["run", "my mac"])
+        .ok()
+        .says("run 'my mac' --iso CD.iso --boot-from-cd");
+}
+
+#[test]
+fn a_missing_rom_is_downloaded() {
+    let s = Sandbox::new();
+    fs::remove_file(s.path("home/roms/800.ROM")).unwrap();
+    s.file("rom", "the rom");
+    s.file(
+        "home/iso/custom-software.json",
+        format!(
+            r#"{{"roms":{{"quadra800":{{"url":"file://{}","md5":null}}}}}}"#,
+            s.text("rom")
+        ),
+    );
+    s.installed("q", &[M68K]);
+    s.run(&["run", "q"]).ok();
+    assert_eq!(s.read("home/roms/800.ROM"), b"the rom");
+}
+
+#[test]
+fn radeon_firmware_is_written_and_left_alone() {
+    let s = Sandbox::new();
+    s.installed("g", &[PPC, "DISPLAY_GPU=\"radeon9700\""]);
+    s.file("home/roms/radeon/README.md", "mine");
+    let ran = s.run(&["run", "g"]).ok();
+    assert!(
+        ran.arg("ati-radeon-9700,addr=0e.0,vgamem_mb=128,romfile="),
+        "{}",
+        ran.out
+    );
+    assert!(s.exists("home/roms/radeon/openbios-ppc"));
+    assert_eq!(s.read("home/roms/radeon/README.md"), b"mine");
+}
+
+#[test]
+fn a_local_build_is_preferred() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    fs::create_dir_all(s.path("no-qemu/bin")).unwrap();
+    for tool in ["qemu-system-ppc", "qemu-img"] {
+        fs::copy(s.path("bin").join(tool), s.path("no-qemu/bin").join(tool)).unwrap();
+    }
+    s.run(&["run", "p"]).ok().says("Using the local QEMU build");
+}
+
+#[test]
+fn macos_display_and_audio() {
+    let s = Sandbox::macos();
+    s.installed("p", &[PPC, "DISPLAY_SMOOTH=\"true\""]);
+    let ran = s.run(&["run", "p"]).ok();
+    assert!(
+        ran.arg("cocoa,zoom-to-fit=on,zoom-interpolation=on"),
+        "{}",
+        ran.out
+    );
+    assert!(ran.arg("coreaudio,id=audio0"));
+    let ran = s
+        .run_env(&[("QEMU_STUB_NO_SMOOTH", "1")], &["run", "p"])
+        .ok();
+    assert!(ran.arg("cocoa,zoom-to-fit=on"), "{}", ran.out);
+}
+
+#[test]
+fn a_missing_qemu_says_how_to_get_one() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    fs::remove_file(s.path("bin/qemu-system-ppc")).unwrap();
+    let mut c = s.command(&["run", "p"]);
+    let out = c.env("PATH", s.path("bin")).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && text.contains("install"), "{text}");
+}
+
+#[test]
+fn menus() {
+    let s = Sandbox::new();
+    s.installed("a", &[PPC, "DESCRIPTION=\"First\""]);
+    s.installed("b", &[M68K]);
+    s.file("home/iso/x.iso", "cd");
+    // VM a, the ISO, boot from the CD.
+    let ran = s.typed("1\n2\n2\n", &[]).ok().says("a - First");
+    assert!(
+        ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"),
+        "{}",
+        ran.err
+    );
+    // VM a, back, VM b, no ISO.
+    let ran = s.typed("1\n3\n2\n1\n", &[]).ok();
+    assert!(ran.arg("q800,audiodev=audio0"), "{}", ran.err);
+    let ran = s.typed("9\nx\n\n3\n", &[]).ok().says("Invalid selection");
+    assert!(!ran.started());
+    s.typed("", &[]).failed("Exiting");
+}
+
+#[test]
+fn a_new_folder_gets_the_shipped_vms() {
+    let s = Sandbox::new();
+    fs::remove_dir(s.path("home/vms")).unwrap();
+    let ran = s.run(&["list"]).ok();
+    assert_eq!(ran.out.lines().count(), 6, "{}", ran.out);
+}
