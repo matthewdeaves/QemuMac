@@ -125,7 +125,8 @@ fn build_dependencies(host: &Host) -> Result<()> {
     let optional = |result: Result<()>| {
         if let Err(e) = result {
             proc::check_interrupt()?;
-            ui::error(&format!("Some optional packages could not be installed; the build goes on without those features. {}", e.message));
+            // Not an error: the build and the installation can still succeed.
+            ui::info(&format!("Some optional packages could not be installed; the build goes on without those features. {}", e.message));
         }
         Ok::<(), Fail>(())
     };
@@ -405,6 +406,7 @@ fn verify_qemu(m68k: &str, ppc: &str, method: Method) -> bool {
     )
     .contains("unknown display mode")
     {
+        complete = false;
         ui::error("This QEMU does not know the display modes QemuMac uses");
     }
     if method == Method::Radeon {
