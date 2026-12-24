@@ -38,8 +38,9 @@ and are never overwritten; the shipped VMs are written only when there is no
 ## Layers
 
 - Pure: `config` (parser, settings, writer), `db`, `qemu` (command line),
-  `hfs` (parsing what hfsutils and HFS volumes say), `cli`. No files, no
-  processes.
+  `hfs` (parsing what hfsutils and HFS volumes say). No files, no processes.
+- `cli` parses the command line without touching anything; its `list` command
+  reads the configs and the database.
 - Outside world: `files`, `lock`, `inuse`, `fetch`, `shared`, `install`,
   `doctor`, `run`.
 
@@ -124,7 +125,7 @@ of the scripts; the same behaviour is now tested in Rust. "unit x" is
 | library_guards | locks: what_cannot_be_read_about_attachments_is_unknown, a_disk_another_way_of_spelling_it_is_the_same_disk; unit db: entries_that_could_write_elsewhere_are_refused |
 | shared_disk_override | unit config: a_written_config_reads_back; shared: another_disk_is_named_in_the_printed_commands |
 | mount_shared_commands, linux_mounting, mount_refusals, shared_disk_refusals, shared_disk_write_guard | shared: linux_mount_and_release, linux_a_disk_you_mounted_stays_mounted, linux_read_only_is_said_and_nothing_is_written, linux_what_is_mounted_there_must_be_this_disk, linux_a_busy_disk_is_refused_before_the_password, linux_a_disk_taken_while_the_password_was_asked_for, linux_failures_are_explained, hfs_mount_and_release, no_shared_disk_yet |
-| unformatted_shared_disk | shared: an_unformatted_disk_is_named_as_such |
+| unformatted_shared_disk | shared: a_blank_disk_is_the_only_one_to_be_initialised |
 | put_and_get, shared_delivery_linux | shared: linux_put_and_get_mount_and_release_by_themselves, linux_failures_are_explained; unit hfs: names_the_shared_disk_takes |
 | hfs_put_and_get, hfs_never_releases_yours, hfs_disks_left_alone, hfs_downloader | shared: hfs_put_list_get, hfs_never_replaces_without_being_told, hfs_names_that_are_patterns_or_options, hfs_what_is_refused, hfs_full_disk_keeps_the_old_file_and_leaves_no_half, hfs_volumes_of_yours_are_left_alone; unit hfs |
 | failing_tools | shared: hfs_each_step_of_a_replacement_can_fail_without_loss; locks: fuser_answers_when_there_is_no_lsof |
@@ -153,7 +154,7 @@ already covered by the design are listed with the test that shows it.
 | E2.5 | A disk size that fails after files were made | start: a_disk_size_that_cannot_be_made_is_named_and_leaves_nothing |
 | E3.2 | Checks, tool list and download question written twice | One `require_volume`, one `HFS_TOOLS`, one `confirm_cd` |
 | E3.4 | False and misplaced comments, stale page | `docs/vm-tiger3d.md` rewritten; the comments went with the scripts |
-| E4.1 | Guards that could all be broken with every test passing | start: a_radeon_vm_says_what_each_system_can_do_about_it, a_radeon_vm_needs_every_firmware_file, menus (CD beside the disk, and booting from it); unit qemu: a_cd_is_read_on_threads_with_the_host_cache, powermac, powermac_options; shared: hfs_a_write_protected_disk_is_not_written_to, hfs_a_folder_of_that_name_is_in_the_way, hfs_each_step_of_a_replacement_can_fail_without_loss, hfs_never_replaces_without_being_told |
+| E4.1 | Guards that could all be broken with every test passing | start: a_radeon_vm_says_what_each_system_can_do_about_it, a_radeon_vm_needs_every_firmware_file, menus (CD beside the disk, and booting from it); unit qemu: every_drive_is_given_exactly, powermac, powermac_options; shared: hfs_a_write_protected_disk_is_not_written_to, hfs_a_folder_of_that_name_is_in_the_way, hfs_each_step_of_a_replacement_can_fail_without_loss, hfs_never_replaces_without_being_told |
 | E4.4 | One fixed wait covering ROM download and boot | `tests/ci/linux-integration.sh` waits for the QEMU process however long the ROM takes, then watches it stay up |
 | P2.3 | The Linux menu offered the Radeon | commands: the_radeon_card_is_not_offered_on_linux |
 | P3.1 | A failed `get` said it copied; a raw port error; a bare download failure | shared: linux_get_keeps_the_copy_when_the_release_fails, hfs_put_list_get (nothing was copied); start: a_taken_ssh_port_is_named_with_the_setting_before_any_disk; download: a_download_that_fails_or_is_interrupted_leaves_nothing |

@@ -242,7 +242,7 @@ leading `~/`; anything else a shell would act on is refused with the file and li
 ## Tests
 
 ```bash
-cargo test      # no network; needs curl and lsof, and hfsutils for the shared disk tests
+cargo test      # no network; needs curl, lsof and zip, and hfsutils for the shared disk tests
 ```
 
 See [docs/TESTING.md](docs/TESTING.md).
