@@ -2676,6 +2676,44 @@ linux_env() {
         QEMUMAC_MOUNTS="${MOUNT_TABLE:-$box/table}" "$@"
 }
 
+# What mount-shared.sh refuses before it touches anything.
+test_mount_refusals() {
+    suite "mount-shared.sh refusals" || return 0
+
+    local box out holder
+    box=$(tool_dir)
+    linux_box "$box"
+
+    out=$(linux_env "$box" ./mount-shared.sh --list --unmount 2>&1)
+    assert_contains "$out" "Give one option at most" "two options are refused"
+    out=$(linux_env "$box" ./mount-shared.sh --put 2>&1)
+    assert_contains "$out" "--put needs a value" "--put alone is refused"
+    assert_contains "$(linux_env "$box" ./mount-shared.sh --help)" "at: $box/mnt" "help names the mount point"
+    assert_contains "$(env OSTYPE=darwin ./mount-shared.sh --help)" "hfsutils" "or, on macOS, the tools"
+    out=$(env OSTYPE=darwin SHARED_DISK="$box/none.img" ./mount-shared.sh 2>&1)
+    assert_contains "$out" "Run a VM first" "macOS says how a missing disk is made"
+
+    : > "$box/mounted"
+    assert_contains "$(linux_env "$box" ./mount-shared.sh 2>&1)" "To unmount, run" "a second mount is refused"
+    echo "$box/shared.img" > "$box/backing"
+    mkdir -p "$box/sys/loop0/loop"
+    cp "$box/backing" "$box/sys/loop0/loop/backing_file"
+    echo "/dev/loop0 $box/mnt hfsplus rw 0 0" > "$box/table"
+    sleep 30 &
+    holder=$!
+    printf '%s\n\nheld\n' "$(uname -n)" > "$box/shared.img.lock.${holder}-1"
+    out=$(linux_env "$box" ./mount-shared.sh -u 2>&1)
+    assert_contains "$out" "Process ${holder} has it" "-u waits for a script that is using the disk"
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [[ -e "$box/mounted" ]]; then pass "and leaves it mounted"; else fail "and leaves it mounted"; fi
+    kill "$holder" 2>/dev/null
+
+    rm -rf "$box/mounted" "$box/sys/loop0" "$box/table" "$box/shared.img.lock."*
+    stub "$box/bin/sudo" 'exit 1'
+    assert_contains "$(linux_env "$box" ./mount-shared.sh 2>&1)" "Mounting needs sudo" "no sudo, no mount"
+    rm -rf "$box"
+}
+
 test_put_and_get() {
     suite "--put and --get" || return 0
 
@@ -3196,6 +3234,7 @@ main() {
     test_run_from_another_folder
     test_unknown_disk_state
     test_disk_locks
+    test_mount_refusals
     test_put_and_get
     test_linux_mounting
     test_hfs_put_and_get
