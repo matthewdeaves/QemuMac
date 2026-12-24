@@ -179,7 +179,7 @@ fn a_first_run_downloads_the_default_installer_and_boots_it() {
     );
     s.file("home/iso/custom-software.json", custom);
     s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
-    let ran = s.run(&["run", "t"]).ok();
+    let ran = s.run(&["run", "t"]).ok().says("will be downloaded to iso/");
     assert!(
         ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"),
         "{}",
@@ -221,7 +221,7 @@ fn first_boot_help_for_each_installer() {
     for (key, step) in [
         ("macos_x_leopard", "installation failed: that is expected"),
         ("macos_x_tiger", "close the window"),
-        ("apple_legacy_recovery", "Drive Setup"),
+        ("apple_legacy_recovery", "Install Mac OS 7.6.1 from the CD"),
         ("macos922", "Run the installer onto it"),
     ] {
         let custom = format!(
@@ -669,8 +669,10 @@ fn linux_picks_sound_only_where_there_is_some() {
             .ok()
     };
     // A card, and a QEMU that can play on it: each alone is not enough.
-    s.file("cards", "--- no soundcards ---\n");
-    assert!(alsa(&s).arg("none,id=audio0"));
+    for none in ["--- no soundcards ---\n", " 2 sound cards\n"] {
+        s.file("cards", none);
+        assert!(alsa(&s).arg("none,id=audio0"), "{none}");
+    }
     s.file("cards", " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n");
     assert!(s.run(&["run", "p"]).ok().arg("none,id=audio0"));
     assert!(alsa(&s).arg("alsa,id=audio0"));

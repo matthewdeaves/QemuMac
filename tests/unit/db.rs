@@ -129,11 +129,15 @@ fn where_each_kind_of_file_is_kept() {
     let db = shipped();
     let rom = db.find("quadra800", Kind::Rom).unwrap();
     assert_eq!(rom.destination(), crate::qemu::M68K_ROM);
-    let custom = r#"{"roms":{"other":{"filename":"o.rom","name":7}}}"#;
+    // Whatever the user's list calls the file it comes from.
+    let custom = r#"{"roms":{"other":{"filename":"o.rom","name":7},
+        "quadra800":{"filename":"dump.bin"}}}"#;
     let db = Database::load(BUILT_IN, Some(custom)).unwrap();
     let other = db.find("other", Kind::Rom).unwrap();
     assert_eq!(other.destination(), "roms/o.rom");
     assert_eq!(other.name, "7");
+    let rom = db.find("quadra800", Kind::Rom).unwrap();
+    assert_eq!(rom.destination(), crate::qemu::M68K_ROM);
 }
 
 #[test]
