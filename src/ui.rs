@@ -1,7 +1,8 @@
 //! Messages, menus and questions. Messages go to stderr.
 
 use crate::fail::{Fail, Result};
-use std::io::{BufRead, Write};
+use crate::proc::check_interrupt;
+use std::io::Write;
 
 fn coloured() -> bool {
     // SAFETY: isatty only reads the descriptor number.
@@ -59,15 +60,36 @@ pub fn shell_word(word: &str) -> String {
 
 /// This program, as the user typed it.
 pub fn me() -> String {
-    shell_word(&std::env::args().next().unwrap_or_else(|| "qemumac".into()))
+    let typed = std::env::args_os().next();
+    shell_word(&typed.map_or("qemumac".into(), |a| a.to_string_lossy().into_owned()))
 }
 
+/// A line from standard input; None at its end, or once Ctrl-C was noted. Read
+/// a byte at a time, so that a signal is seen while the question stands.
 fn read_line() -> Option<String> {
-    let mut answer = String::new();
-    match std::io::stdin().lock().read_line(&mut answer) {
-        Ok(0) | Err(_) => None,
-        Ok(_) => Some(answer.trim_end_matches(['\n', '\r']).to_string()),
+    let mut answer = Vec::new();
+    loop {
+        check_interrupt().ok()?;
+        let mut input = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one descriptor, and it lives on this stack.
+        if unsafe { libc::poll(&mut input, 1, 100) } <= 0 {
+            continue;
+        }
+        let mut byte = 0u8;
+        // SAFETY: reading at most one byte into one.
+        match unsafe { libc::read(0, std::ptr::from_mut(&mut byte).cast(), 1) } {
+            1 if byte == b'\n' => break,
+            1 => answer.push(byte),
+            0 if !answer.is_empty() => break,
+            _ => return None,
+        }
     }
+    let answer = String::from_utf8_lossy(&answer);
+    Some(answer.trim_end_matches('\r').to_string())
 }
 
 pub enum Choice {
@@ -92,6 +114,7 @@ pub fn menu(prompt: &str, items: &[String], back: bool) -> Result<Choice> {
     loop {
         let _ = write!(std::io::stderr(), "{} ", paint("33", prompt));
         let Some(answer) = read_line() else {
+            check_interrupt()?;
             info("Exiting");
             return Err(Fail::quiet(1));
         };
@@ -137,7 +160,9 @@ pub fn confirm(prompt: &str, default: bool, assume_yes: bool) -> bool {
 
 /// Stop unless the user agrees.
 pub fn require_yes(prompt: &str, default: bool, assume_yes: bool, refused: &str) -> Result<()> {
-    if confirm(prompt, default, assume_yes) {
+    let agreed = confirm(prompt, default, assume_yes);
+    check_interrupt()?;
+    if agreed {
         Ok(())
     } else {
         Err(Fail::new(refused))

@@ -18,27 +18,28 @@ const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
 /// While one of these lives, Ctrl-C is noted instead of ending the program, so
 /// that partial files and mounts are cleared away on the way out.
-pub struct Interruptible(());
+pub struct Interruptible([libc::sighandler_t; 3]);
 
 pub fn interruptible() -> Interruptible {
-    for s in SIGNALS {
+    let note = note_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    Interruptible(SIGNALS.map(|s| {
         // SAFETY: the handler only stores an atomic.
-        unsafe {
-            libc::signal(
-                s,
-                note_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-            )
-        };
-    }
-    Interruptible(())
+        let old = unsafe { libc::signal(s, note) };
+        // A signal ignored for us, as nohup does with SIGHUP, stays ignored.
+        if old == libc::SIG_IGN {
+            // SAFETY: putting back what was there.
+            unsafe { libc::signal(s, old) };
+        }
+        old
+    }))
 }
 
 impl Drop for Interruptible {
     fn drop(&mut self) {
         // Whoever noted a signal leaves by it: see `check_interrupt`.
-        for s in SIGNALS {
-            // SAFETY: restoring the default action.
-            unsafe { libc::signal(s, libc::SIG_DFL) };
+        for (s, old) in SIGNALS.into_iter().zip(self.0) {
+            // SAFETY: putting back what was there.
+            unsafe { libc::signal(s, old) };
         }
     }
 }
