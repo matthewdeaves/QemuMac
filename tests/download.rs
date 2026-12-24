@@ -1,0 +1,195 @@
+//! `download`: a file appears only complete and checked, and nothing of yours
+//! is replaced.
+
+mod common;
+use common::Sandbox;
+use std::fs;
+use std::process::Command;
+
+const GOOD: &str = "321c3cf486ed509164edec1e1981fec8"; // md5 of "payload"
+
+/// A list with one item, "t", served from a local file.
+fn item(s: &Sandbox, served: &str, filename: &str, md5: &str) {
+    let json = format!(
+        r#"{{"cds":{{"t":{{"name":"Test","filename":"{filename}","url":"file://{}","md5":"{md5}"}}}}}}"#,
+        s.text(served)
+    );
+    s.file("home/iso/custom-software.json", json);
+}
+
+fn isos(s: &Sandbox) -> Vec<String> {
+    let mut names = s.names("home/iso");
+    names.retain(|n| n != "custom-software.json");
+    names
+}
+
+#[test]
+fn a_good_download_is_put_in_place() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    item(&s, "src", "t.iso", GOOD);
+    s.run(&["download", "t", "-y"])
+        .ok()
+        .says("Checksum verified")
+        .says("run' and pick");
+    assert_eq!(isos(&s), ["t.iso"]);
+    assert_eq!(s.read("home/iso/t.iso"), b"payload");
+    s.run(&["download", "t"])
+        .ok()
+        .says("already there and its checksum matches");
+}
+
+#[test]
+fn a_wrong_checksum_keeps_nothing() {
+    let s = Sandbox::new();
+    s.file("src", "tampered");
+    item(&s, "src", "t.iso", GOOD);
+    s.run(&["download", "t", "-y"]).failed("Checksum mismatch");
+    assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+}
+
+#[test]
+fn a_damaged_file_that_is_there_is_refused_and_kept() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    s.file("home/iso/t.iso", "damaged");
+    item(&s, "src", "t.iso", GOOD);
+    s.run(&["download", "t"]).failed("does not match");
+    assert_eq!(s.read("home/iso/t.iso"), b"damaged");
+    // A link that goes nowhere is in the way too.
+    fs::remove_file(s.path("home/iso/t.iso")).unwrap();
+    std::os::unix::fs::symlink("/nowhere", s.path("home/iso/t.iso")).unwrap();
+    s.run(&["download", "t", "-y"]).failed("is not a file");
+}
+
+#[test]
+fn no_checksum_is_said_aloud() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    item(&s, "src", "t.iso", "");
+    s.run(&["download", "t", "-y"])
+        .ok()
+        .says("NOT verified")
+        .says(GOOD);
+}
+
+#[test]
+fn a_download_that_fails_or_is_interrupted_leaves_nothing() {
+    let s = Sandbox::new();
+    item(&s, "absent", "t.iso", GOOD);
+    s.run(&["download", "t", "-y"]).failed("Download failed");
+    assert!(isos(&s).is_empty());
+    // curl writes half the file, then Ctrl-C reaches QemuMac.
+    s.stub(
+        "curl",
+        "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo half > \"$2\"; shift; done\nkill -INT $PPID\nsleep 5\n",
+    );
+    let ran = s.run(&["download", "t", "-y"]);
+    assert_eq!(ran.code, 130, "{}", ran.err);
+    assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+}
+
+#[test]
+fn a_file_made_while_downloading_is_left_alone() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    item(&s, "src", "t.iso", GOOD);
+    let real = fs::read_to_string(s.path("bin/curl")).unwrap();
+    let meanwhile = format!("#!/bin/sh\necho theirs > '{}'\n", s.text("home/iso/t.iso"));
+    s.stub("curl", &real.replacen("#!/bin/sh\n", &meanwhile, 1));
+    s.run(&["download", "t", "-y"]).failed("left alone");
+    assert_eq!(s.read("home/iso/t.iso"), b"theirs\n");
+    assert_eq!(isos(&s), ["t.iso"]);
+}
+
+#[test]
+fn a_zip_is_unpacked_only_for_the_named_file() {
+    let s = Sandbox::new();
+    s.file("src/actual.iso", "payload");
+    let zipped = Command::new("zip")
+        .args(["-q", "../a.zip", "actual.iso"])
+        .current_dir(s.path("src"))
+        .status()
+        .unwrap();
+    assert!(zipped.success());
+    item(&s, "a.zip", "wrong.iso", "");
+    s.run(&["download", "t", "-y"])
+        .failed("does not contain 'wrong.iso'")
+        .says("actual.iso");
+    assert!(isos(&s).is_empty());
+    item(&s, "a.zip", "actual.iso", "");
+    s.run(&["download", "t", "-y"]).ok();
+    assert_eq!(s.read("home/iso/actual.iso"), b"payload");
+    s.file("junk.zip", "not a zip");
+    fs::remove_file(s.path("home/iso/actual.iso")).unwrap();
+    item(&s, "junk.zip", "actual.iso", "");
+    s.run(&["download", "t", "-y"]).failed("Failed to extract");
+    assert!(isos(&s).is_empty());
+}
+
+#[test]
+fn what_cannot_be_downloaded() {
+    let s = Sandbox::new();
+    s.run(&["download", "no_such_item"])
+        .failed("No item 'no_such_item'");
+    for (filename, url) in [("", "file:///x"), ("../x", "file:///x"), ("x", "")] {
+        let json = format!(r#"{{"cds":{{"t":{{"filename":"{filename}","url":"{url}"}}}}}}"#);
+        s.file("home/iso/custom-software.json", json);
+        let ran = s.run(&["download", "t", "-y"]);
+        assert_ne!(ran.code, 0);
+        ran.never("network:");
+    }
+    s.file("home/iso/custom-software.json", "{oops");
+    s.run(&["download", "t"])
+        .failed("not a usable software list");
+    assert_eq!(s.read("home/iso/custom-software.json"), b"{oops");
+}
+
+#[test]
+fn onto_the_shared_disk_it_is_checked_first() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    let json = format!(
+        r#"{{"cds":{{"t":{{"filename":"App","url":"file://{}","md5":"{GOOD}","delivery":"shared"}}}}}}"#,
+        s.text("src")
+    );
+    s.file("home/iso/custom-software.json", &json);
+    s.stub(
+        "curl",
+        "#!/bin/sh\necho downloaded >> \"$HOME/curl.log\"\nexit 1\n",
+    );
+    s.run(&["download", "t", "-y"])
+        .failed("Shared disk not found");
+    s.file("home/shared/shared-disk.img", vec![0u8; 8192]);
+    s.run(&["download", "t", "-y"]).failed("not formatted");
+    // Busy, and too small.
+    let mut hfs = vec![0u8; 8192];
+    hfs[1024..1026].copy_from_slice(b"BD");
+    s.file("home/shared/shared-disk.img", &hfs);
+    let open = fs::File::open(s.path("home/shared/shared-disk.img")).unwrap();
+    s.run(&["download", "t", "-y"]).failed("not free");
+    drop(open);
+    // The only call to curl was for the size.
+    s.stub(
+        "curl",
+        "#!/bin/sh\ncase $1 in -sIL) echo 'Content-Length: 5000000' ;; *) exit 1 ;; esac\n",
+    );
+    s.run(&["download", "t", "-y"]).failed("has 0 MB free");
+}
+
+#[test]
+fn menus() {
+    let s = Sandbox::new();
+    let ran = s
+        .typed("1\n99\n", &["download"])
+        .failed("Select a Category");
+    ran.says("Back").says("Invalid selection");
+    s.typed("", &["download"]).failed("Exiting");
+    // Category 1, back, then quit.
+    let ran = s.run(&["list", "software"]).ok();
+    assert!(
+        ran.out.contains("macos_x_tiger\tOperating Systems\t"),
+        "{}",
+        ran.out
+    );
+}

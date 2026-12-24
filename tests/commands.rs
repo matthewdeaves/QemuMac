@@ -1,0 +1,145 @@
+//! `new`, `list`, `doctor`, help, and the command line.
+
+mod common;
+use common::Sandbox;
+use std::fs;
+
+#[test]
+fn new_makes_a_config_and_no_disk() {
+    let s = Sandbox::new();
+    s.run(&[
+        "new",
+        "My Mac",
+        "--arch",
+        "ppc",
+        "--installer",
+        "macos_x_tiger",
+        "--gpu",
+        "radeon9700",
+        "--description",
+        "a \"quoted\" $thing",
+    ])
+    .ok()
+    .says("run 'My Mac'");
+    assert_eq!(s.names("home/vms/My Mac"), ["My Mac.conf"]);
+    let ran = s.run(&["list"]).ok();
+    assert_eq!(ran.out, "My Mac\tppc\ta \"quoted\" $thing\n");
+    let text = String::from_utf8(s.read("home/vms/My Mac/My Mac.conf")).unwrap();
+    assert!(text.contains("DISPLAY_GPU=\"radeon9700\""), "{text}");
+    s.run(&["new", "My Mac", "--arch", "m68k"])
+        .failed("already exists");
+    assert_eq!(s.read("home/vms/My Mac/My Mac.conf"), text.as_bytes());
+}
+
+#[test]
+fn new_from_the_menus_has_a_way_back() {
+    let s = Sandbox::new();
+    // ppc, then the number the menu gives "Back", then m68k.
+    let shown = s.typed("2\n", &["new", "q"]).err;
+    let back = shown
+        .lines()
+        .find_map(|l| l.strip_suffix(") Back"))
+        .expect(&shown);
+    s.typed(&format!("2\n{back}\n1\n1\nback again\n"), &["new", "q"])
+        .ok();
+    assert_eq!(s.run(&["list"]).out, "q\tm68k\tback again\n");
+    let s2 = Sandbox::new();
+    s2.typed("1\n1\nold one\n", &["new", "q"]).ok();
+    assert_eq!(s2.run(&["list"]).out, "q\tm68k\told one\n");
+    let s3 = Sandbox::new();
+    s3.typed("2\n1\n2\n\n", &["new", "g"]).ok();
+    let text = String::from_utf8(s3.read("home/vms/g/g.conf")).unwrap();
+    assert!(text.contains("radeon9700"), "{text}");
+    s3.typed("", &["new", "h"]).failed("Exiting");
+    assert!(!s3.exists("home/vms/h"));
+}
+
+#[test]
+fn new_refuses_before_making_anything() {
+    let s = Sandbox::new();
+    for (args, why) in [
+        (&["new", "../x", "--arch", "ppc"][..], "A VM name"),
+        (&["new", ".x", "--arch", "ppc"], "A VM name"),
+        (&["new", "a/b", "--arch", "ppc"], "A VM name"),
+        (&["new", "x", "--arch", "arm"], "--arch must be"),
+        (&["new", "x", "--installer", "macos_x_tiger"], "need --arch"),
+        (
+            &["new", "x", "--arch", "m68k", "--installer", "macos_x_tiger"],
+            "No m68k installer",
+        ),
+        (
+            &["new", "x", "--arch", "m68k", "--gpu", "radeon9700"],
+            "--gpu needs --arch ppc",
+        ),
+        (
+            &["new", "x", "--arch", "ppc", "--gpu", "voodoo"],
+            "--gpu must be",
+        ),
+        (
+            &["new", "x", "--arch", "ppc", "--description", "a\nb"],
+            "one line",
+        ),
+    ] {
+        s.run(args).failed(why);
+        assert!(s.names("home/vms").is_empty(), "{args:?}");
+    }
+    s.file("home/iso/custom-software.json", "[");
+    s.run(&["new", "x", "--arch", "ppc"])
+        .failed("custom-software.json");
+    assert!(s.names("home/vms").is_empty());
+}
+
+#[test]
+fn list_says_which_config_is_broken() {
+    let s = Sandbox::new();
+    s.vm("good", &["ARCH=\"ppc\"", "DESCRIPTION=\"Good\""]);
+    s.vm("bad", &["ARCH=\"ppc\"", "NONSENSE=1"]);
+    let ran = s.run(&["list"]).says("good\tppc\tGood").says("NONSENSE");
+    assert!(ran.out.contains("good"));
+}
+
+#[test]
+fn help_and_mistakes() {
+    let s = Sandbox::new();
+    s.run(&["--help"]).ok().says("Usage: qemumac");
+    s.run(&["run", "--help"]).ok().says("--boot-from-cd");
+    s.run(&["shared", "--help"]).ok().says("/tmp/qemu-shared");
+    s.run(&["--version"]).ok().says("qemumac 1.");
+    s.run(&["nonsense"]).failed("Unknown command: nonsense");
+    s.run(&["run", "--nonsense"])
+        .failed("Unknown option: --nonsense");
+    s.run(&["list", "a", "b"]).failed("Unknown argument: b");
+    s.run(&["run", "--iso"]).failed("--iso needs a value");
+    s.run(&["run", "--iso", "x"]).failed("No VM named");
+}
+
+#[test]
+fn a_closed_pipe_is_not_a_fault() {
+    let s = Sandbox::new();
+    let mut child = s
+        .command(&["list", "software"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panic") && !err.contains("fault"), "{err}");
+}
+
+#[test]
+fn doctor_reports_and_changes_nothing() {
+    let s = Sandbox::new();
+    s.vm("a", &["ARCH=\"ppc\""]);
+    let ran = s.run(&["doctor"]);
+    ran.says("ok      qemu-system-ppc 11.0.3")
+        .says("ok      VM a");
+    assert_eq!(s.names("home/vms/a"), ["a.conf"]);
+    s.vm("b", &["ARCH=\"pc\""]);
+    s.run_env(&[("QEMU_STUB_VERSION", "7.0.0")], &["doctor"])
+        .failed("too old")
+        .says("missing VM b");
+    fs::remove_file(s.path("home/roms/800.ROM")).unwrap();
+    s.run(&["doctor"]).says("downloaded when");
+}

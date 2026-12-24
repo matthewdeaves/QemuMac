@@ -332,3 +332,58 @@ fn a_new_folder_gets_the_shipped_vms() {
     let ran = s.run(&["list"]).ok();
     assert_eq!(ran.out.lines().count(), 6, "{}", ran.out);
 }
+
+/// A first run whose installer download does this meanwhile.
+fn meanwhile(what: &str) -> Sandbox {
+    let s = Sandbox::new();
+    s.file("installer.iso", "install me");
+    s.file(
+        "home/iso/custom-software.json",
+        format!(
+            r#"{{"cds":{{"macos_x_tiger":{{"url":"file://{}","md5":null}}}}}}"#,
+            s.text("installer.iso")
+        ),
+    );
+    s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
+    let real = String::from_utf8(s.read("bin/curl")).unwrap();
+    let hd = s.text("home/vms/t/hdd.qcow2");
+    let script = format!("#!/bin/sh\nhd='{hd}'\n{what}\n");
+    s.stub("curl", &real.replacen("#!/bin/sh\n", &script, 1));
+    s
+}
+
+#[test]
+fn a_disk_that_appears_during_the_download_is_not_used_as_new() {
+    let s = meanwhile("echo theirs > \"$hd\"");
+    let ran = s
+        .run(&["run", "t"])
+        .failed("appeared while QemuMac was waiting");
+    assert!(!ran.started());
+    assert_eq!(s.read("home/vms/t/hdd.qcow2"), b"theirs\n");
+}
+
+#[test]
+fn a_disk_written_or_opened_during_the_download_stops_the_start() {
+    let s = meanwhile("echo theirs > \"$hd\"");
+    s.file("home/vms/t/hdd.qcow2", "");
+    s.run(&["run", "t"])
+        .failed("was written to while QemuMac was waiting");
+    // Attached while waiting.
+    let s = meanwhile("d=$(dirname \"$0\")/../sys/loop0/loop; mkdir -p \"$d\"; echo \"$hd\" > \"$d/backing_file\"");
+    s.file("home/vms/t/hdd.qcow2", "");
+    s.run(&["run", "t"]).failed("already running");
+}
+
+#[test]
+fn ctrl_c_while_a_disk_is_made_leaves_none() {
+    let s = Sandbox::new();
+    s.vm("p", &[PPC]);
+    s.stub(
+        "qemu-img",
+        "#!/bin/sh\n[ \"$1\" = create ] && { echo half > \"$4\"; kill -INT $PPID; sleep 1; exit 0; }\n",
+    );
+    s.file("home/shared/shared-disk.img", "BD");
+    let ran = s.run(&["run", "p"]);
+    assert_eq!(ran.code, 130, "{}", ran.err);
+    assert_eq!(s.names("home/vms/p"), ["hdd.qcow2.qemumac.lock", "p.conf"]);
+}

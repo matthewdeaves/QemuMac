@@ -1,0 +1,203 @@
+//! `install`, with stand-ins for Homebrew, apt, sudo, git and make. Nothing is
+//! installed and nothing is asked of the network.
+
+mod common;
+use common::Sandbox;
+use std::fs;
+
+/// Each stand-in notes its arguments. git "downloads" a source folder with a
+/// configure script, and make "installs" the stub QEMU.
+fn box_with_tools(os: &'static str, commit: &str) -> Sandbox {
+    let mut s = Sandbox::new();
+    s.os = os;
+    let root = s.root.display().to_string();
+    let note = format!("#!/bin/sh\necho \"$(basename \"$0\") $*\" >> '{root}/log'\n");
+    for tool in ["brew", "apt-get", "pkg-config"] {
+        s.stub(tool, &note);
+    }
+    s.stub(
+        "sudo",
+        &format!("{note}[ \"$1\" = apt-get ] && \"$@\"\nexit 0\n"),
+    );
+    s.stub(
+        "git",
+        &format!(
+            r#"{note}case "$*" in
+*rev-parse*) echo {commit} ;;
+clone*|init*)
+    for last; do :; done
+    mkdir -p "$last"
+    printf '#!/bin/sh\necho "configure $*" >> "{root}/log"\n' > "$last/configure"
+    chmod +x "$last/configure" ;;
+esac
+"#
+        ),
+    );
+    s.stub(
+        "make",
+        &format!(
+            r#"{note}[ "$1" = install ] && {{
+    mkdir -p "{root}/no-qemu/bin"
+    cp "{root}/bin/qemu-system-m68k" "{root}/bin/qemu-system-ppc" "{root}/bin/qemu-img" "{root}/no-qemu/bin/"
+}}
+exit 0
+"#
+        ),
+    );
+    s
+}
+
+fn log(s: &Sandbox) -> String {
+    fs::read_to_string(s.path("log")).unwrap_or_default()
+}
+
+const STABLE: &str = "88504569ca0b866453260fbc01f7990bbbf40b47";
+const RADEON: &str = "d02ad6fcd318218202e9e833d566d95665abcee5";
+
+#[test]
+fn packages_on_macos() {
+    let s = box_with_tools("macos", STABLE);
+    s.run(&["install", "--method", "packages"])
+        .ok()
+        .says("+ brew install qemu")
+        .says("Installation Complete");
+    assert_eq!(log(&s), "brew install hfsutils\nbrew install qemu\n");
+}
+
+#[test]
+fn homebrew_is_asked_for_when_missing() {
+    let s = box_with_tools("macos", STABLE);
+    fs::remove_file(s.path("bin/brew")).unwrap();
+    let mut c = s.command(&["install", "--method", "packages"]);
+    let out = c.env("PATH", s.path("bin")).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && text.contains("Homebrew is not installed"),
+        "{text}"
+    );
+}
+
+#[test]
+fn packages_on_ubuntu_say_so_before_sudo() {
+    let s = box_with_tools("linux", STABLE);
+    s.run(&["install", "--method", "packages", "-y"])
+        .ok()
+        .says("need your password")
+        .says("+ sudo apt-get install -y qemu-system-misc qemu-system-ppc qemu-utils");
+    assert!(log(&s).starts_with("sudo apt-get update\n"));
+}
+
+#[test]
+fn a_package_that_fails_ends_the_installation() {
+    let s = box_with_tools("linux", STABLE);
+    s.stub("sudo", "#!/bin/sh\nexit 100\n");
+    s.run(&["install", "--method", "packages", "-y"])
+        .failed("This command failed: sudo apt-get update");
+}
+
+#[test]
+fn a_local_source_build_records_what_was_built() {
+    let s = box_with_tools("linux", STABLE);
+    s.run(&["install", "--method", "stable", "--location", "local", "-y"])
+        .ok();
+    let log = log(&s);
+    assert!(
+        log.contains("--branch v11.2.0") && log.contains("make install"),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!("--prefix={}", s.text("no-qemu"))),
+        "{log}"
+    );
+    let info = String::from_utf8(s.read("no-qemu/BUILD_INFO")).unwrap();
+    assert!(
+        info.contains(&format!("commit={STABLE}\nsha256=")),
+        "{info}"
+    );
+    assert!(s.exists("home/qemu-source"), "kept");
+}
+
+#[test]
+fn a_global_build_installs_with_sudo() {
+    let s = box_with_tools("linux", STABLE);
+    s.run(&[
+        "install",
+        "--method",
+        "stable",
+        "--location",
+        "global",
+        "-y",
+    ])
+    .ok();
+    let log = log(&s);
+    assert!(log.contains("--prefix=/usr/local"), "{log}");
+    assert!(log
+        .lines()
+        .any(|l| l.starts_with("sudo env PATH=") && l.ends_with("make install")));
+}
+
+#[test]
+fn a_moved_tag_is_not_built() {
+    let s = box_with_tools("linux", "0000000000000000000000000000000000000000");
+    s.run(&["install", "--method", "stable", "--location", "local", "-y"])
+        .failed("The tag moved");
+    assert!(!log(&s).contains("configure"));
+}
+
+#[test]
+fn the_radeon_build_is_pinned_and_for_macos() {
+    let s = box_with_tools("linux", RADEON);
+    s.run(&["install", "--method", "radeon", "--location", "local", "-y"])
+        .failed("for macOS");
+    let s = box_with_tools("macos", RADEON);
+    s.run(&["install", "--method", "radeon", "--location", "local", "-y"])
+        .ok();
+    assert!(log(&s).contains(&format!("fetch --depth 1 origin {RADEON}")));
+    // A build without the card is not reported as complete.
+    let s = box_with_tools("macos", RADEON);
+    s.run_env(
+        &[("QEMU_STUB_NO_RADEON", "1")],
+        &["install", "--method", "radeon", "--location", "local", "-y"],
+    )
+    .failed("does not have the ati-radeon-9700");
+}
+
+#[test]
+fn an_earlier_source_folder_is_never_deleted_by_yes() {
+    let s = box_with_tools("linux", STABLE);
+    s.file("home/qemu-source/my-patch", "work");
+    s.run(&["install", "--method", "stable", "--location", "local", "-y"])
+        .failed("Kept qemu-source/");
+    assert_eq!(s.read("home/qemu-source/my-patch"), b"work");
+    s.run(&[
+        "install",
+        "--method",
+        "stable",
+        "--location",
+        "local",
+        "-y",
+        "--replace",
+    ])
+    .ok();
+    assert!(!s.exists("home/qemu-source/my-patch"));
+}
+
+#[test]
+fn menus_and_an_old_qemu() {
+    let s = box_with_tools("linux", STABLE);
+    s.typed("1\n", &["install"]).says("Installation Complete");
+    s.run_env(
+        &[("QEMU_STUB_VERSION", "6.2.0")],
+        &["install", "--method", "packages", "-y"],
+    )
+    .failed("too old");
+    s.run(&["install", "--method", "brew"])
+        .failed("--method needs");
+}
+
+#[test]
+fn nothing_happens_when_the_answer_is_no_one() {
+    let s = box_with_tools("linux", STABLE);
+    s.typed("", &["install"]).failed("Exiting");
+    assert_eq!(log(&s), "");
+}
