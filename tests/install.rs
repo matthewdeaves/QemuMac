@@ -296,3 +296,36 @@ fn ubuntu_gets_lsof_and_an_unreadable_version_is_said_to_be_unreadable() {
         log(&s)
     );
 }
+
+/// Nothing runs, with or without sudo, after a no.
+#[test]
+fn a_no_at_the_terminal_installs_nothing() {
+    let s = box_with_tools("linux", STABLE);
+    s.answered("n\n", &["install", "--method", "packages"])
+        .says("need your password")
+        .failed("Nothing installed");
+    assert_eq!(log(&s), "");
+    s.answered("n\n", &BUILD[..5]).failed("Nothing installed");
+    assert_eq!(log(&s), "");
+    // A yes to the build is not a yes to the commands that need sudo.
+    s.answered("y\nn\n", &BUILD[..5])
+        .says("need your password")
+        .failed("Nothing installed");
+    assert_eq!(log(&s), "");
+}
+
+/// A source folder may hold the user's changes: only a yes, or --replace,
+/// deletes it.
+#[test]
+fn an_earlier_source_folder_is_deleted_only_on_a_yes() {
+    let s = box_with_tools("linux", STABLE);
+    s.file("home/qemu-source/my-patch", "work");
+    for answer in ["y\ny\nn\n", "y\ny\n\n"] {
+        s.answered(answer, &BUILD[..5])
+            .says("Delete it and download again?")
+            .failed("Kept qemu-source/");
+        assert_eq!(s.read("home/qemu-source/my-patch"), b"work");
+    }
+    s.answered("y\ny\ny\n", &BUILD[..5]).ok();
+    assert!(!s.exists("home/qemu-source/my-patch"));
+}

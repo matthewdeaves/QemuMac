@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -311,6 +312,25 @@ impl Sandbox {
         )
     }
 
+    /// Run at a terminal, so that questions are asked, with these lines typed
+    /// there before the first one.
+    pub fn answered(&self, input: &str, args: &[&str]) -> Ran {
+        let (keyboard, screen) = terminal();
+        fs::File::from(keyboard.try_clone().unwrap())
+            .write_all(input.as_bytes())
+            .unwrap();
+        let child = self
+            .command(args)
+            .stdin(screen)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ran = Ran::from(child.wait_with_output().unwrap());
+        drop(keyboard);
+        ran
+    }
+
     /// Run with these lines typed at the menus.
     pub fn typed(&self, input: &str, args: &[&str]) -> Ran {
         let mut child = self
@@ -330,6 +350,20 @@ impl Drop for Sandbox {
         if !std::thread::panicking() {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+}
+
+/// A new terminal: the end that types, and the end a program reads.
+pub fn terminal() -> (OwnedFd, OwnedFd) {
+    let (mut main, mut side) = (0, 0);
+    // SAFETY: openpty fills in two descriptors, which are then owned here.
+    unsafe {
+        let none = std::ptr::null_mut();
+        assert_eq!(
+            libc::openpty(&mut main, &mut side, none, none.cast(), none.cast()),
+            0
+        );
+        (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side))
     }
 }
 

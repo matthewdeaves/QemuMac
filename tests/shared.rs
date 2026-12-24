@@ -385,6 +385,16 @@ fn linux_mount_and_release() {
         .says("read-write")
         .says("+ sudo mount -t hfsplus");
     assert!(s.exists("mounted"));
+    // Whoever mounts it owns its files, and no more is asked of mount.
+    // SAFETY: these cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    assert_eq!(
+        sudo_log(&s),
+        format!(
+            "-v\nmount -t hfsplus -o loop,rw,uid={uid},gid={gid} shared/shared-disk.img {}\n",
+            s.text("mnt")
+        )
+    );
     s.run(&["shared", "mount"])
         .failed("already mounted")
         .says("shared release");
@@ -674,24 +684,14 @@ fn a_hangup_ignored_by_nohup_stays_ignored() {
 #[test]
 fn ctrl_c_at_a_question_ends_it_and_releases_the_disk() {
     use std::io::Read;
-    use std::os::fd::{FromRawFd, OwnedFd};
     let s = linux_box();
     s.file("f", "old");
     s.run(&["shared", "put", "f"]).ok();
     s.file("f", "new");
-    let (mut main, mut side) = (0, 0);
-    // SAFETY: openpty fills in two descriptors, which are then owned here.
-    let (_keyboard, terminal) = unsafe {
-        let none = std::ptr::null_mut();
-        assert_eq!(
-            libc::openpty(&raw mut main, &raw mut side, none, none.cast(), none.cast()),
-            0
-        );
-        (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side))
-    };
+    let (_keyboard, screen) = common::terminal();
     let mut child = s
         .command(&["shared", "put", "f"])
-        .stdin(terminal)
+        .stdin(screen)
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -802,4 +802,35 @@ fn linux_a_download_onto_the_disk_you_mounted() {
         .never("not free")
         .never("in use");
     assert!(s.exists("user/curl.log"));
+}
+
+/// The answers that are not a yes leave the file on the disk as it was, and so
+/// does having nobody to ask.
+#[test]
+fn a_file_is_replaced_only_on_a_yes() {
+    let s = linux_box();
+    s.file("mnt/f", "theirs");
+    s.file("f", "mine");
+    for answer in ["n\n", "no\n", "\n", "yess\n", "x\n", "\x04"] {
+        s.answered(answer, &["shared", "put", "f"])
+            .says("Replace it? [y/N]")
+            .failed("as it was");
+        assert_eq!(s.read("mnt/f"), b"theirs", "{answer:?}");
+    }
+    s.run(&["shared", "put", "f"]).failed("as it was");
+    assert_eq!(s.read("mnt/f"), b"theirs");
+    s.answered("Yes\n", &["shared", "put", "f"]).ok();
+    assert_eq!(s.read("mnt/f"), b"mine");
+}
+
+/// hfsutils would otherwise rewrite the line ends of what it takes for text.
+#[test]
+fn hfs_bytes_go_onto_the_disk_and_back_unchanged() {
+    let Some(s) = hfs_box() else { return };
+    let bytes = b"one\ntwo\r\nthree\r";
+    s.file("a.txt", bytes);
+    s.run(&["shared", "put", "a.txt"]).ok();
+    fs::remove_file(s.path("a.txt")).unwrap();
+    s.run(&["shared", "get", "a.txt"]).ok();
+    assert_eq!(s.read("a.txt"), bytes);
 }
