@@ -10,7 +10,7 @@ SHARED_PARTIAL=""
 HFS_PARTIAL=""
 HFS_ERRORS=""
 HFS_LOCKED=false
-# Only --replace lets a copy replace a different file; --yes is not enough.
+# Only --replace lets a copy replace a different file; --yes does not.
 REPLACE=false
 
 release_shared_linux() {
@@ -128,8 +128,7 @@ open_shared_disk() {
             require_file "$disk" "Shared disk not found. Run a VM first to create it."
             # A disk the user has already mounted is used, and left mounted.
             if mountpoint -q "$SHARED_MOUNT_POINT" 2>/dev/null; then
-                disk_loop_attached "$disk" \
-                    || die "Something other than ${disk} is mounted at ${SHARED_MOUNT_POINT}. Run $(mount_command) -u and retry."
+                require_mount_of "$disk"
                 info "The shared disk is already mounted at ${SHARED_MOUNT_POINT}"
             else
                 QEMUMAC_LOCK_PARENT=$$ ./mount-shared.sh || die "Failed to mount the shared disk"
@@ -140,6 +139,37 @@ open_shared_disk() {
             hfs_open "$disk" || mount_failure "$disk" "$HFS_ERRORS" "Is it a Mac OS Standard disk?"
             CLEANUP_HOOKS+=(release_shared_macos) ;;
         *) die "Unsupported OS" ;;
+    esac
+}
+
+# 0 when the mount at SHARED_MOUNT_POINT is this disk, 1 when it is something
+# else, 2 when that cannot be told.
+mount_holds() {
+    local table="${QEMUMAC_MOUNTS:-/proc/mounts}" sys="${QEMUMAC_SYSFS_BLOCK:-/sys/block}"
+    local point source dir _rest mounted="" backing=""
+    point=$(CDPATH='' cd "$SHARED_MOUNT_POINT" 2>/dev/null && pwd -P) || return 2
+    [[ -r "$table" ]] || return 2
+    while read -r source dir _rest; do
+        [[ "$dir" != "$point" ]] || mounted=$source
+    done < "$table"
+    case "$mounted" in
+        "") return 2 ;;
+        /dev/loop*) ;;
+        *) return 1 ;;
+    esac
+    { IFS= read -r backing < "${sys}/${mounted#/dev/}/loop/backing_file"; } 2>/dev/null \
+        || [[ -n "$backing" ]] || return 2
+    [[ "$backing" -ef "$1" ]]
+}
+
+# Stops unless what is mounted there is this disk.
+require_mount_of() {
+    local status=0
+    mount_holds "$1" || status=$?
+    case $status in
+        0) return 0 ;;
+        1) die "What is mounted at ${SHARED_MOUNT_POINT} is not ${1}, so it was left alone. Unmount it with: sudo umount $(shell_word "$SHARED_MOUNT_POINT")" ;;
+        *) die "Cannot tell whether what is mounted at ${SHARED_MOUNT_POINT} is ${1}, so it was left alone. If it is, unmount it with: sudo umount $(shell_word "$SHARED_MOUNT_POINT")" ;;
     esac
 }
 
@@ -170,12 +200,33 @@ check_shared_name() {
 
 confirm_replace() {
     [[ "$REPLACE" != true ]] || return 0
-    ASSUME_YES=false confirm "'${1}' is already on the shared disk and is different. Replace it?" no \
+    [[ "$ASSUME_YES" != true ]] \
+        && confirm "'${1}' is already on the shared disk and is different. Replace it?" no \
         || die "Left '${1}' on the shared disk as it was. Pass --replace to replace it."
 }
 
 refuse_folder() {
     die "'${1}' on the shared disk is a folder. Rename your file, or move the folder away inside a VM."
+}
+
+# Everything about the shared disk that can be known before a long download.
+check_shared_disk_ready() {
+    local disk
+    disk=$(shared_disk_path)
+    require_file "$disk" "Shared disk not found. Run a VM first to create it."
+    [[ -n "$(head -c 4096 "$disk" | tr -d '\0')" ]] \
+        || die "The shared disk is not formatted yet. Start a VM and initialise it there as Mac OS Standard."
+    case "$(detect_os)" in
+        linux)
+            if mountpoint -q "$SHARED_MOUNT_POINT" 2>/dev/null; then
+                require_mount_of "$disk"
+                return 0
+            fi ;;
+        macos)
+            require_commands hmount hpwd humount hls hcopy hdel hrename ;;
+    esac
+    shared_disk_is_writable "$disk" \
+        || die "The shared disk is not free. Shut down the VM using it, or run $(mount_command) -u, and retry."
 }
 
 # put_on_shared_disk <file> <name>. The file is only read. The copy is made
@@ -184,47 +235,15 @@ refuse_folder() {
 put_on_shared_disk() {
     local file="$1" name="$2" same=false
     check_shared_name "$name"
+    [[ ! -d "$file" ]] \
+        || die "'${file}' is a folder, and only single files can be copied. Pack it into one first, for example: zip -r folder.zip $(shell_word "$name")"
     require_file "$file" "No such file"
     open_shared_disk
 
     if [[ "$(detect_os)" == "linux" ]]; then
-        local dest="${SHARED_MOUNT_POINT}/${name}"
-        [[ "$(linux_mount_mode "$SHARED_MOUNT_POINT")" != ro ]] \
-            || die "The shared disk is mounted read-only, so nothing was copied. ${READ_ONLY_HELP}"
-        [[ ! -d "$dest" ]] || refuse_folder "$name"
-        if [[ -e "$dest" ]]; then
-            if cmp -s "$file" "$dest"; then same=true; else confirm_replace "$name"; fi
-        fi
-        if [[ "$same" == false ]]; then
-            SHARED_PARTIAL="${SHARED_MOUNT_POINT}/.partial-$$"
-            CLEANUP_HOOKS+=(remove_shared_partial)
-            cp "$file" "$SHARED_PARTIAL" || die "Could not copy the file to the shared disk (is it full?)"
-            mv -f "$SHARED_PARTIAL" "$dest" || die "Could not copy the file to the shared disk"
-            SHARED_PARTIAL=""
-        fi
+        put_on_mounted_disk "$file" "$name"
     else
-        [[ "$HFS_LOCKED" != true ]] \
-            || die "The shared disk can only be read (is the file write-protected?), so nothing was copied."
-        hfs_kind "$name"
-        [[ "$HFS_KIND" != folder ]] || refuse_folder "$name"
-        if [[ "$HFS_KIND" == file ]]; then
-            make_temp "${TMPDIR:-/tmp}" -d
-            hcopy -r "$(hfs_name "$name")" "${TEMP_PATH}/old" \
-                || die "Could not read '${name}' on the shared disk, so it was left alone"
-            if cmp -s "$file" "${TEMP_PATH}/old"; then same=true; else confirm_replace "$name"; fi
-        fi
-        if [[ "$same" == false ]]; then
-            HFS_PARTIAL=":.partial-$$"
-            CLEANUP_HOOKS+=(remove_hfs_partial)
-            hcopy -r "$file" "$HFS_PARTIAL" || die "Could not copy the file to the shared disk (is it full?)"
-            # From here the new copy is kept whatever happens.
-            local partial=$HFS_PARTIAL
-            HFS_PARTIAL=""
-            [[ "$HFS_KIND" == none ]] || hdel "$(hfs_name "$name")" \
-                || die "Could not replace '${name}'. The new copy is on the shared disk as ${partial#:}"
-            hrename "$partial" ":${name}" \
-                || die "Could not rename the new copy: it is on the shared disk as ${partial#:}"
-        fi
+        put_with_hfsutils "$file" "$name"
     fi
 
     close_shared_disk
@@ -235,6 +254,62 @@ put_on_shared_disk() {
     fi
 }
 
+# The two below set put_on_shared_disk's "same" when there is nothing to copy.
+put_on_mounted_disk() {
+    local file="$1" name="$2" dest="${SHARED_MOUNT_POINT}/${2}"
+    [[ "$(linux_mount_mode "$SHARED_MOUNT_POINT")" != ro ]] \
+        || die "The shared disk is mounted read-only, so nothing was copied. ${READ_ONLY_HELP}"
+    [[ ! -d "$dest" ]] || refuse_folder "$name"
+    if [[ -e "$dest" ]]; then
+        if cmp -s "$file" "$dest"; then
+            same=true
+            return 0
+        fi
+        confirm_replace "$name"
+    fi
+    SHARED_PARTIAL="${SHARED_MOUNT_POINT}/.partial-$$"
+    CLEANUP_HOOKS+=(remove_shared_partial)
+    cp "$file" "$SHARED_PARTIAL" || die "Could not copy the file to the shared disk (is it full?)"
+    mv -f "$SHARED_PARTIAL" "$dest" || die "Could not copy the file to the shared disk"
+    SHARED_PARTIAL=""
+}
+
+put_with_hfsutils() {
+    local file="$1" name="$2"
+    [[ "$HFS_LOCKED" != true ]] \
+        || die "The shared disk can only be read (is the file write-protected?), so nothing was copied."
+    hfs_kind "$name"
+    [[ "$HFS_KIND" != folder ]] || refuse_folder "$name"
+    if [[ "$HFS_KIND" == file ]]; then
+        make_temp "${TMPDIR:-/tmp}" -d
+        hcopy -r "$(hfs_name "$name")" "${TEMP_PATH}/old" \
+            || die "Could not read '${name}' on the shared disk, so it was left alone"
+        if cmp -s "$file" "${TEMP_PATH}/old"; then
+            same=true
+            return 0
+        fi
+        confirm_replace "$name"
+    fi
+    HFS_PARTIAL=":.partial-$$"
+    CLEANUP_HOOKS+=(remove_hfs_partial)
+    hcopy -r "$file" "$HFS_PARTIAL" || die "Could not copy the file to the shared disk (is it full?)"
+    # From here the new copy is kept whatever happens.
+    local partial=$HFS_PARTIAL
+    HFS_PARTIAL=""
+    [[ "$HFS_KIND" == none ]] || hdel "$(hfs_name "$name")" \
+        || die "Could not replace '${name}'. The new copy is on the shared disk as ${partial#:}"
+    hrename "$partial" ":${name}" \
+        || die "Could not rename the new copy: it is on the shared disk as ${partial#:}"
+}
+
+refuse_get_folder() {
+    die "'${1}' on the shared disk is a folder, and --get copies one file. Start a VM, pack the folder into one file there, then --get that."
+}
+
+not_on_shared_disk() {
+    die "Not on the shared disk: ${1}. See what is there with: $(mount_command) --list"
+}
+
 # get_from_shared_disk <name> <folder>. An existing file is never replaced.
 get_from_shared_disk() {
     local name="$1" dest="${2}/${1}"
@@ -243,12 +318,13 @@ get_from_shared_disk() {
     make_temp "$2" -d
 
     if [[ "$(detect_os)" == "linux" ]]; then
-        require_file "${SHARED_MOUNT_POINT}/${name}" "Not on the shared disk"
+        [[ ! -d "${SHARED_MOUNT_POINT}/${name}" ]] || refuse_get_folder "$name"
+        [[ -f "${SHARED_MOUNT_POINT}/${name}" ]] || not_on_shared_disk "$name"
         cp "${SHARED_MOUNT_POINT}/${name}" "${TEMP_PATH}/file" || die "Could not copy the file from the shared disk"
     else
         hfs_kind "$name"
-        [[ "$HFS_KIND" != none ]] || die "Not on the shared disk: ${name}"
-        [[ "$HFS_KIND" != folder ]] || die "'${name}' is a folder; --get copies one file"
+        [[ "$HFS_KIND" != none ]] || not_on_shared_disk "$name"
+        [[ "$HFS_KIND" != folder ]] || refuse_get_folder "$name"
         hcopy -r "$(hfs_name "$name")" "${TEMP_PATH}/file" || die "Could not copy '${name}' from the shared disk"
     fi
     close_shared_disk

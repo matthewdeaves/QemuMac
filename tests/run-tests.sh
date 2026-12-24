@@ -1224,7 +1224,7 @@ test_shared_delivery_linux() {
     sandbox=$(mktemp -d)
     mountpoint="$sandbox/mnt"
     mkdir -p "$sandbox/lib" "$mountpoint"
-    cp lib/common.sh lib/shared-disk.sh "$sandbox/lib/"
+    cp lib/common.sh lib/disk-lock.sh lib/shared-disk.sh "$sandbox/lib/"
 
     : > "$sandbox/shared.img"
     printf '#!/bin/sh\n[ "$1" = "-s" ] && echo Linux\n' > "$sandbox/uname"
@@ -2393,7 +2393,8 @@ test_hfs_never_releases_yours() {
 
     HOME="$box/home" hmount "$other" >/dev/null      # ours is no longer current
     out=$(mac "$REPO_ROOT/mount-shared.sh" --list)
-    assert_contains "$out" "not open" "--list does not list another volume as the shared disk"
+    assert_contains "$out" "not free" "--list does not list another volume as the shared disk"
+    assert_not_contains "$out" "Other:" "none of it"
     out=$(put "b" text)
     assert_contains "$out" "not free" "an open disk that is not current still counts"
     out=$(grep -o 'or run .*, and retry' <<<"$out")
@@ -2593,94 +2594,209 @@ test_disk_locks() {
     rm -rf "$box"
 }
 
+# A Linux host of pretend, in $1: sudo mount and umount record a loop device and
+# a mount table entry, as the kernel would. $1/mode sets ro or rw.
+linux_box() {
+    local box="$1"
+    mkdir -p "$box/bin" "$box/mnt" "$box/work" "$box/sys"
+    printf 'BD' > "$box/shared.img"
+    stub "$box/bin/uname" 'if [ "$1" = "-s" ]; then echo Linux; else exec /usr/bin/uname "$@"; fi'
+    stub "$box/bin/mountpoint" "[ -e '$box/mounted' ]"
+    stub "$box/bin/sudo" "case \"\$1\" in
+mount) : > '$box/mounted'
+    mkdir -p '$box/sys/loop0/loop'; echo '$box/shared.img' > '$box/sys/loop0/loop/backing_file'
+    echo \"/dev/loop0 $box/mnt hfsplus \$(cat '$box/mode' 2>/dev/null || echo rw),relatime 0 0\" > '$box/table' ;;
+umount) rm -rf '$box/mounted' '$box/sys/loop0' '$box/table' ;;
+esac"
+}
+
+# As linux_env <box> <command>...
+linux_env() {
+    local box="$1"; shift
+    env PATH="$box/bin:$PATH" OSTYPE=linux-gnu SHARED_DISK="$box/shared.img" \
+        QEMUMAC_MOUNT_POINT="$box/mnt" QEMUMAC_SYSFS_BLOCK="$box/sys" \
+        QEMUMAC_MOUNTS="${MOUNT_TABLE:-$box/table}" "$@"
+}
+
 test_put_and_get() {
     suite "--put and --get" || return 0
 
     local box out mnt
     box=$(tool_dir)
     mnt="$box/mnt"
-    mkdir -p "$box/bin" "$box/work" "$box/sys"
-    printf 'BD' > "$box/shared.img"
-    stub "$box/bin/uname" 'if [ "$1" = "-s" ]; then echo Linux; else exec /usr/bin/uname "$@"; fi'
-    stub "$box/bin/mountpoint" "[ -e '$box/mounted' ]"
-    stub "$box/bin/sudo" "case \"\$1\" in mount) : > '$box/mounted' ;; umount) rm -f '$box/mounted' ;; esac"
-    local env="env PATH=$box/bin:$PATH OSTYPE=linux-gnu SHARED_DISK=$box/shared.img"
-    env="$env QEMUMAC_MOUNT_POINT=$mnt QEMUMAC_SYSFS_BLOCK=$box/sys"
+    linux_box "$box"
 
     printf 'first' > "$box/work/My App.bin"
-    out=$(cd "$box/work" && $env "$REPO_ROOT/mount-shared.sh" --put "My App.bin" 2>&1)
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --put "My App.bin" 2>&1)
     assert_eq "$(cat "$mnt/My App.bin" 2>/dev/null)" "first" "--put copies a file given relative to the caller"
     assert_file_missing "$box/mounted" "and releases the disk"
-    out=$(cd "$box/work" && $env "$REPO_ROOT/mount-shared.sh" --put "My App.bin" 2>&1)
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --put "My App.bin" 2>&1)
     assert_contains "$out" "already on the shared disk" "putting the same file again succeeds"
 
     printf 'second' > "$box/work/My App.bin"
-    out=$(cd "$box/work" && $env "$REPO_ROOT/mount-shared.sh" --put "My App.bin" </dev/null 2>&1)
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --put "My App.bin" </dev/null 2>&1)
     assert_eq "$(cat "$mnt/My App.bin")" "first" "a different file is not replaced without a yes"
     assert_file_missing "$box/mounted" "the disk is released after the refusal"
-    out=$(cd "$box/work" && $env "$REPO_ROOT/mount-shared.sh" --put "My App.bin" --yes 2>&1)
-    assert_eq "$(cat "$mnt/My App.bin")" "second" "--yes replaces it"
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --put "My App.bin" --yes 2>&1)
+    assert_eq "$(cat "$mnt/My App.bin")" "first" "--yes does not replace it either"
+    assert_contains "$out" "Pass --replace" "and says what does"
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --put "My App.bin" --replace 2>&1)
+    assert_eq "$(cat "$mnt/My App.bin")" "second" "--replace replaces it"
 
-    mkdir "$mnt/Folder"
+    mkdir "$mnt/Folder" "$box/work/Dir"
     printf 'text' > "$box/work/Folder"
-    out=$(cd "$box/work" && $env "$REPO_ROOT/mount-shared.sh" --put Folder --replace 2>&1)
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --put Folder --replace 2>&1)
     assert_contains "$out" "is a folder" "--put onto a folder is refused"
     assert_eq "$(ls -A "$mnt/Folder")" "" "and nothing goes into it"
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --put Dir 2>&1)
+    assert_contains "$out" "only single files can be copied. Pack it into one first" "--put of a folder says what to do"
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --get Folder 2>&1)
+    assert_contains "$out" "'Folder' on the shared disk is a folder" "--get of a folder says so"
+
+    mkdir "$box/got"
+    out=$(cd "$box/got" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --get "My App.bin" 2>&1)
+    assert_eq "$(cat "$box/got/My App.bin" 2>/dev/null)" "second" "--get copies it to the current folder"
+    printf 'keep me' > "$box/got/My App.bin"
+    out=$(cd "$box/got" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --get "My App.bin" 2>&1)
+    assert_eq "$(cat "$box/got/My App.bin")" "keep me" "--get never replaces a different file"
+    assert_contains "$out" "already exists and is different" "and says why"
+    assert_eq "$(ls -A "$box/got")" "My App.bin" "and leaves nothing else"
+    assert_file_missing "$box/mounted" "the disk is released"
+    out=$(cd "$box/got" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --get "../x" 2>&1)
+    assert_contains "$out" "not a file name on the shared disk" "a path is not a name on the disk"
+    out=$(cd "$box/got" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --get "Missing" 2>&1)
+    assert_contains "$out" "mount-shared.sh --list" "a name that is not there says how to see what is"
+    out=$(linux_env "$box" ./mount-shared.sh --list 2>&1)
+    assert_contains "$out" "My App.bin" "--list opens the disk itself"
+    assert_file_missing "$box/mounted" "and releases it"
+    rm -rf "$box"
+}
+
+test_linux_mounting() {
+    suite "mounting on Linux" || return 0
+
+    local box out mnt
+    box=$(tool_dir)
+    mnt="$box/mnt"
+    linux_box "$box"
 
     # A volume that was not unmounted cleanly is mounted read-only by Linux.
-    printf '/dev/loop0 %s hfsplus ro,relatime 0 0\n' "$(cd "$mnt" && pwd -P)" > "$box/table"
-    out=$($env QEMUMAC_MOUNTS="$box/table" ./mount-shared.sh 2>&1)
+    echo ro > "$box/mode"
+    printf 'text' > "$box/work/file"
+    out=$(linux_env "$box" ./mount-shared.sh 2>&1)
     assert_contains "$out" "READ-ONLY" "a read-only mount is said to be one"
     assert_not_contains "$out" "read-write" "and not called read-write"
-    rm -f "$box/mounted"
-    out=$(cd "$box/work" && $env QEMUMAC_MOUNTS="$box/table" "$REPO_ROOT/mount-shared.sh" --put Folder 2>&1)
+    linux_env "$box" ./mount-shared.sh -u 2>/dev/null
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --put file 2>&1)
     assert_contains "$out" "read-only, so nothing was copied" "--put says why it cannot write"
-    rm -f "$box/mounted"
-    printf '/dev/loop0 %s hfsplus rw,relatime 0 0\n' "$(cd "$mnt" && pwd -P)" > "$box/table"
-    out=$($env QEMUMAC_MOUNTS="$box/table" ./mount-shared.sh 2>&1)
+    echo rw > "$box/mode"
+    out=$(linux_env "$box" ./mount-shared.sh 2>&1)
     assert_contains "$out" "(read-write)" "a writable mount is reported as such"
-    rm -f "$box/mounted"
-    out=$($env QEMUMAC_MOUNTS="$box/no-table" ./mount-shared.sh 2>&1)
+    assert_contains "$out" "Release it before starting a VM" "with what to do before starting a VM"
+    linux_env "$box" ./mount-shared.sh -u 2>/dev/null
+    out=$(MOUNT_TABLE="$box/no-table" linux_env "$box" ./mount-shared.sh 2>&1)
     assert_contains "$out" "could not check" "without the table nothing is claimed"
     assert_not_contains "$out" "read-write" "least of all read-write"
-    rm -f "$box/mounted"
+
+    # Something else is mounted there: it is neither listed nor unmounted.
+    linux_env "$box" ./mount-shared.sh -u >/dev/null 2>&1
+    linux_env "$box" ./mount-shared.sh >/dev/null 2>&1
+    printf 'BD' > "$box/per-vm.img"
+    out=$(linux_env "$box" env SHARED_DISK="$box/per-vm.img" ./mount-shared.sh -u 2>&1)
+    assert_contains "$out" "is not $box/per-vm.img, so it was left alone" "another disk's mount is not unmounted"
+    assert_eq "$([[ -e "$box/mounted" ]] && echo there)" "there" "and stays mounted"
+    out=$(linux_env "$box" env SHARED_DISK="$box/per-vm.img" ./mount-shared.sh --list 2>&1)
+    assert_contains "$out" "is not $box/per-vm.img" "nor listed as this one"
+    echo "/dev/sdz1 $mnt hfsplus rw 0 0" > "$box/table"
+    out=$(linux_env "$box" ./mount-shared.sh -u 2>&1)
+    assert_contains "$out" "left alone" "nor is a mount of something that is no image"
+    linux_env "$box" sudo umount
+
+    # A failed unmount says what holds it.
+    linux_env "$box" ./mount-shared.sh >/dev/null 2>&1
+    cp "$box/bin/sudo" "$box/sudo.good"
+    stub "$box/bin/sudo" 'echo "umount: target is busy." >&2; exit 32'
+    out=$(linux_env "$box" ./mount-shared.sh -u 2>&1)
+    assert_contains "$out" "cd out of it), then run again: SHARED_DISK=" "a failed unmount says what to do"
+    cp "$box/sudo.good" "$box/bin/sudo"
+    linux_env "$box" sudo umount
 
     # A VM starts while sudo waits for the password.
     stub "$box/bin/sudo" "case \"\$1\" in -v) mkdir -p '$box/sys/loop0/loop'; echo '$box/shared.img' > '$box/sys/loop0/loop/backing_file' ;; mount) : > '$box/mounted' ;; esac"
-    out=$($env ./mount-shared.sh 2>&1)
+    out=$(linux_env "$box" ./mount-shared.sh 2>&1)
     assert_contains "$out" "in use" "the disk is checked again after sudo's prompt"
     assert_file_missing "$box/mounted" "and not mounted"
     rm -rf "$box/sys/loop0"
 
     # The kernel cannot mount it: the advice is a whole command.
     stub "$box/bin/sudo" "case \"\$1\" in mount) echo \"mount: unknown filesystem type 'hfsplus'.\" >&2; exit 32 ;; apt) echo \"\$*\" > '$box/apt' ;; esac"
-    out=$($env ./mount-shared.sh 2>&1)
+    out=$(linux_env "$box" ./mount-shared.sh 2>&1)
     printf '%s\n' "$out" > "$box/said"
     out=$(grep -o 'sudo apt install [a-z0-9.+_-]*' "$box/said")
-    $env bash -c "$out" 2>/dev/null
+    linux_env "$box" bash -c "$out" 2>/dev/null
     assert_eq "$(cat "$box/apt" 2>/dev/null)" "apt install linux-modules-extra-$(uname -r)" \
         "a kernel without HFS gets the package that has it"
-    stub "$box/bin/sudo" "case \"\$1\" in mount) : > '$box/mounted' ;; umount) rm -f '$box/mounted' ;; esac"
-    rm -f "$box/mounted"
-
-    mkdir "$box/got"
-    out=$(cd "$box/got" && $env "$REPO_ROOT/mount-shared.sh" --get "My App.bin" 2>&1)
-    assert_eq "$(cat "$box/got/My App.bin" 2>/dev/null)" "second" "--get copies it to the current folder"
-    printf 'keep me' > "$box/got/My App.bin"
-    out=$(cd "$box/got" && $env "$REPO_ROOT/mount-shared.sh" --get "My App.bin" 2>&1)
-    assert_eq "$(cat "$box/got/My App.bin")" "keep me" "--get never replaces a different file"
-    assert_contains "$out" "already exists and is different" "and says why"
-    assert_eq "$(ls -A "$box/got")" "My App.bin" "and leaves nothing else"
-    assert_file_missing "$box/mounted" "the disk is released"
-    out=$(cd "$box/got" && $env "$REPO_ROOT/mount-shared.sh" --get "../x" 2>&1)
-    assert_contains "$out" "not a file name on the shared disk" "a path is not a name on the disk"
 
     # A mount that fails is explained even when the folder cannot be removed.
     stub "$box/bin/sudo" '[ "$1" = "-v" ] && exit 0; echo "mount: wrong fs type" >&2; exit 32'
     : > "$mnt/left-over"
-    out=$($env ./mount-shared.sh 2>&1)
+    out=$(linux_env "$box" ./mount-shared.sh 2>&1)
     assert_contains "$out" "Failed to mount the shared disk" "the mount error is shown"
     rm -rf "$box"
+}
+
+test_database_fields() {
+    suite "database entries with empty fields" || return 0
+
+    local out conf
+    printf 'payload' > src.iso
+    printf '{"cds":{"bare":{"name":"","description":"","url":"file://%s/src.iso","filename":"bare.iso","md5":"","category":"AAA","architectures":["ppc"]},"nourl":{"name":"No URL","filename":"nourl.iso","category":"Operating Systems","architectures":["ppc"]}}}\n' \
+        "$REPO_ROOT" > iso/custom-software.json
+    out=$(./iso-downloader.sh --get bare 2>&1)
+    assert_eq "$(cat iso/bare.iso 2>/dev/null)" "payload" "an empty name, description and checksum shift nothing"
+    assert_contains "$out" "Next: run ./run-mac.sh" "and it says what to do next"
+    assert_eq "$(grep -c 'iso/bare.iso' <<<"$out")" "1" "success is reported once"
+    out=$(printf '1\n1\n' | ./iso-downloader.sh 2>&1)
+    assert_contains "$out" "Preparing to download 'bare'" "the menus find their item too"
+    out=$(./iso-downloader.sh --get nourl 2>&1)
+    assert_contains "$out" "'nourl' has no download URL" "the downloader names an entry with no URL"
+    conf=$(make_vm nourl 'ARCH="ppc"' 'HD_IMAGE="vms/_test_nourl/hdd.qcow2"' 'DEFAULT_INSTALLER="nourl"')
+    out=$(run_mac_stderr --config "$conf")
+    assert_contains "$out" "'nourl' has no download URL" "and so does run-mac.sh, without running curl"
+    assert_not_contains "$out" "Downloading from" "nothing is fetched"
+    rm -rf iso/custom-software.json iso/bare.iso src.iso vms/_test_nourl
+}
+
+# A download meant for the shared disk is not made when the disk cannot take it.
+test_shared_disk_checked_first() {
+    suite "the shared disk is checked before a download" || return 0
+
+    local box out
+    box=$(tool_dir)
+    linux_box "$box"
+    printf 'payload' > src.bin
+    printf '{"cds":{"sh":{"name":"Shared thing","url":"file://%s/src.bin","filename":"Thing","delivery":"shared","category":"Games"}}}\n' \
+        "$REPO_ROOT" > iso/custom-software.json
+    get_sh() { linux_env "$box" "$REPO_ROOT/iso-downloader.sh" --get sh 2>&1; }
+
+    dd if=/dev/zero of="$box/shared.img" bs=4096 count=1 2>/dev/null
+    out=$(get_sh)
+    assert_contains "$out" "not formatted yet" "a blank disk is said to be blank"
+    assert_not_contains "$out" "Downloading from" "before anything is downloaded"
+    rm -f "$box/shared.img"
+    out=$(get_sh)
+    assert_contains "$out" "Shared disk not found" "a missing disk too"
+    assert_not_contains "$out" "Downloading from" "before anything is downloaded either"
+    printf 'BD' > "$box/shared.img"
+    mkdir -p "$box/sys/loop0/loop"; echo "$box/shared.img" > "$box/sys/loop0/loop/backing_file"
+    out=$(get_sh)
+    assert_contains "$out" "not free" "and a disk that is in use"
+    assert_not_contains "$out" "Downloading from" "before the download"
+    rm -rf "$box/sys/loop0"
+    out=$(get_sh)
+    assert_eq "$(cat "$box/mnt/Thing" 2>/dev/null)" "payload" "a free disk gets it"
+    unset -f get_sh
+    rm -rf "$box" iso/custom-software.json src.bin
 }
 
 test_downloader_again() {
@@ -2889,10 +3005,13 @@ main() {
     test_unknown_disk_state
     test_disk_locks
     test_put_and_get
+    test_linux_mounting
     test_hfs_put_and_get
     test_hfs_never_releases_yours
     test_hfs_disks_left_alone
     test_hfs_downloader
+    test_database_fields
+    test_shared_disk_checked_first
     test_downloader_again
     test_menus
     test_missing_tools

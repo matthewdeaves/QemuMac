@@ -157,6 +157,7 @@ setup_first_run_installer() {
     find_software "$installer_key" "cd" \
         || die "DEFAULT_INSTALLER=\"${installer_key}\" in ${CONFIG_FILE} is not in the software database. Fix or remove that line, or pass --iso."
 
+    require_download_fields
     iso_path=$(resolve_download_path "cd" "$installer_key" "$ITEM_FILENAME" "$ITEM_NICE")
     if ! file_exists "$iso_path"; then
         info "'${ITEM_NAME}' will be downloaded to ${iso_path}."
@@ -182,6 +183,7 @@ setup_rom_if_missing() {
     info "ROM file not found - downloading automatically"
     find_software "quadra800" "rom" \
         || die "The software database has no Quadra 800 ROM. Put it at '${rom_path}' yourself."
+    require_download_fields
     download_and_place_file "$ITEM_URL" "$ITEM_MD5" "$rom_path" "$ITEM_FILENAME"
 }
 

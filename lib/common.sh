@@ -500,19 +500,34 @@ shared_disk_is_writable() {
 }
 
 # find_software <key> <cd|rom>: sets ITEM_NAME, ITEM_FILENAME, ITEM_NICE,
-# ITEM_URL, ITEM_MD5, ITEM_DELIVERY and ITEM_SERIAL. Returns 1 when the database has no such item.
+# ITEM_URL, ITEM_MD5, ITEM_DELIVERY, ITEM_SERIAL and ITEM_DESCRIPTION. Returns 1 when the database has no such item.
 find_software() {
     local db item
     db=$(load_software_db) || die "Could not read the software database"
     item=$(db_item "$db" "$1" "$2")
     [[ -n "$item" && "$item" != "null" ]] || return 1
-    ITEM_NAME=$(jq -r '.name' <<<"$item")
-    ITEM_FILENAME=$(jq -r '.filename' <<<"$item")
-    ITEM_NICE=$(jq -r '.nice_filename // .filename' <<<"$item")
-    ITEM_URL=$(jq -r '.url' <<<"$item")
-    ITEM_MD5=$(jq -r '.md5' <<<"$item")
+    ITEM_KEY=$1
+    ITEM_NAME=$(jq -r '.name // ""' <<<"$item")
+    ITEM_NAME=${ITEM_NAME:-$1}
+    ITEM_FILENAME=$(jq -r '.filename // ""' <<<"$item")
+    ITEM_NICE=$(jq -r '.nice_filename // ""' <<<"$item")
+    ITEM_NICE=${ITEM_NICE:-$ITEM_FILENAME}
+    ITEM_URL=$(jq -r '.url // ""' <<<"$item")
+    ITEM_MD5=$(jq -r '.md5 // ""' <<<"$item")
     ITEM_DELIVERY=$(jq -r '.delivery // "iso"' <<<"$item")
     ITEM_SERIAL=$(jq -r '.serial // ""' <<<"$item")
+    ITEM_DESCRIPTION=$(jq -r '.description // ""' <<<"$item")
+}
+
+# The item found must say where it comes from and what the file is called.
+require_download_fields() {
+    local name
+    [[ -n "$ITEM_URL" ]] || die "Database entry '${ITEM_KEY}' has no download URL (\"url\")."
+    for name in "$ITEM_FILENAME" "$ITEM_NICE"; do
+        case "$name" in
+            ""|.|..|*/*) die "Database entry '${ITEM_KEY}' needs a \"filename\" (and any \"nice_filename\") that is a plain file name." ;;
+        esac
+    done
 }
 
 # Menu utility functions for consistent user interaction
@@ -567,22 +582,16 @@ menu() {
 # Sets global arrays FOUND_FILES and FOUND_NAMES
 find_files_with_names() {
     local find_path="$1" pattern="$2" name_extractor="$3" 
-    local extra_args="${4:-}"
+    local extra_args="$4"
     
     local files=()
     local line
-    if [[ -n "$extra_args" ]]; then
-        # extra_args is deliberately unquoted: it carries several find flags
-        # that must word-split into separate arguments.
-        # shellcheck disable=SC2086
-        while IFS= read -r line; do
-            files+=("$line")
-        done < <(find "$find_path" $extra_args -name "$pattern" | sort)
-    else
-        while IFS= read -r line; do
-            files+=("$line")
-        done < <(find "$find_path" -name "$pattern" | sort)
-    fi
+    # extra_args is deliberately unquoted: it carries several find flags
+    # that must word-split into separate arguments.
+    # shellcheck disable=SC2086
+    while IFS= read -r line; do
+        files+=("$line")
+    done < <(find "$find_path" $extra_args -name "$pattern" | sort)
     
     [[ ${#files[@]} -eq 0 ]] && return 1
     
@@ -667,16 +676,20 @@ db_categories() {
     echo "$db" | jq -r '[(.cds, .roms) | .[] | .category // "Miscellaneous"] | unique | sort[]'
 }
 
-# Get items for category (returns tab-delimited "key\tname\tdescription\ttype" format)
+# The items of a category, one "type<tab>key<tab>name" line each, by name. No
+# field is empty: read would otherwise close the gap and shift the rest.
 db_items() {
     local db="$1"
     local category="$2"
 
     echo "$db" | jq -r --arg cat "$category" '
-        [
-            (.cds | to_entries[] | select(.value.category == $cat or ($cat == "Miscellaneous" and (.value.category == null or .value.category == ""))) | "\(.key)\t\(.value.name)\t\(.value.description // " ")\tcd"),
-            (.roms | to_entries[] | select(.value.category == $cat or ($cat == "Miscellaneous" and (.value.category == null or .value.category == ""))) | "\(.key)\t\(.value.name)\t\(.value.description // " ")\trom")
-        ] | sort[]'
+        [("cd", "rom") as $type
+         | .[$type + "s"] | to_entries[]
+         | select((.value.category // "" | if . == "" then "Miscellaneous" else . end) == $cat)
+         | {type: $type, key: .key,
+            name: (.value.name // "" | if . == "" then null else . end)}]
+        | sort_by(.name // .key)[]
+        | [.type, .key, .name // .key] | @tsv'
 }
 
 # Get item details (single call gets everything)

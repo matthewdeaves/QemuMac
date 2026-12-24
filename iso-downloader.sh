@@ -29,42 +29,30 @@ select_category() {
 }
 
 
+# Echoes "type<tab>key" for the item chosen, or "back" or "quit".
 select_item() {
     local software_db="$1"
     local category="$2"
 
     header "Select an item to download"
 
-    local software_options=()
-    local line list
-    list=$(db_items "$software_db" "$category" | sort) || die "Could not read the software database"
-    while IFS= read -r line; do
-        software_options+=("$line")
+    local ids=() names=() type key name list
+    list=$(db_items "$software_db" "$category") || die "Could not read the software database"
+    while IFS=$'\t' read -r type key name; do
+        ids+=("${type}"$'\t'"${key}")
+        names+=("$name")
     done <<< "$list"
 
-    # Extract display names for menu (tab-delimited: key\tname\tdescription\ttype)
-    local display_options=()
-    for item in "${software_options[@]}"; do
-        local tab_name
-        tab_name=$(printf '%s' "$item" | cut -f2)
-        display_options+=("$tab_name")
-    done
-
-    local options=("${display_options[@]}" "Back")
-
-    local choice
-    choice=$(menu "Select the software you want to download:" "${options[@]}") || return 1
+    local choice i
+    choice=$(menu "Select the software you want to download:" "${names[@]}" "Back") || return 1
 
     case "$choice" in
         "QUIT") echo "quit" ;;
         "BACK") echo "back" ;;
         *)
-            # Find matching original item by comparing the name part
-            for item in "${software_options[@]}"; do
-                local item_name
-                item_name=$(printf '%s' "$item" | cut -f2)
-                if [[ "$item_name" == "$choice" ]]; then
-                    echo "$item"
+            for i in "${!names[@]}"; do
+                if [[ "${names[$i]}" == "$choice" ]]; then
+                    echo "${ids[$i]}"
                     return
                 fi
             done
@@ -72,46 +60,48 @@ select_item() {
     esac
 }
 
+# download_file <cd|rom> <key>
 download_file() {
-    local software_db="$1"
-    local choice="$2"
+    local item_type="$1" key="$2"
 
-    # A selection that matched nothing arrives here empty. Without this guard
-    # every lookup below yields the literal string "null" and the failure
-    # surfaces as a baffling `curl: Could not resolve host: null`.
-    [[ -n "$choice" ]] || die "No item selected"
+    # A selection that matched nothing arrives here empty.
+    [[ -n "$key" ]] || die "No item selected"
+    find_software "$key" "$item_type" || die "'${key}' is not in the software database"
+    require_download_fields
 
-    # Parse choice (tab-delimited: key\tname\tdescription\ttype)
-    IFS=$'\t' read -r selected_key selected_name selected_description item_type <<< "$choice"
-
-    info "Preparing to download '${C_BLUE}${selected_name}${C_RESET}'"
-
-    find_software "$selected_key" "$item_type" || die "'${selected_key}' is not in the software database"
-    [[ -n "$ITEM_URL" && "$ITEM_URL" != "null" ]] || die "Database entry '${selected_key}' has no download URL"
-
+    info "Preparing to download '${C_BLUE}${ITEM_NAME}${C_RESET}'"
     [[ -z "$ITEM_SERIAL" ]] || info "Serial number: ${C_GREEN}${ITEM_SERIAL}${C_RESET}"
 
-    local dest_path=""
-    [[ "$ITEM_DELIVERY" == "shared" ]] \
-        || dest_path=$(resolve_download_path "$item_type" "$selected_key" "$ITEM_FILENAME" "$ITEM_NICE")
-
-    if [[ "$item_type" == "cd" && ! -f "$dest_path" ]]; then
-        info "CD images range from a few hundred MB to several GB."
-        confirm "Download '${selected_name}' now?" yes || die "Nothing downloaded."
-    fi
-
     if [[ "$ITEM_DELIVERY" == "shared" ]]; then
-        make_temp "${TMPDIR:-/tmp}"
-        local temp_file=$TEMP_PATH
-        download_to "$ITEM_URL" "$ITEM_MD5" "$temp_file"
-        put_on_shared_disk "$temp_file" "$ITEM_FILENAME"
-        rm -f "$temp_file"
+        download_to_shared_disk
     else
-        download_and_place_file "$ITEM_URL" "$ITEM_MD5" "$dest_path" "$ITEM_FILENAME"
-        success "Downloaded:"
-        echo "  ${C_BLUE}${dest_path}${C_RESET}"
+        download_to_folder "$item_type" "$key"
     fi
-    about_item "$selected_name" "$selected_description"
+    about_item "$ITEM_NAME" "$ITEM_DESCRIPTION"
+}
+
+download_to_shared_disk() {
+    # Before the download: a disk that cannot take the file is known now.
+    check_shared_disk_ready
+    make_temp "${TMPDIR:-/tmp}"
+    local temp_file=$TEMP_PATH
+    download_to "$ITEM_URL" "$ITEM_MD5" "$temp_file"
+    put_on_shared_disk "$temp_file" "$ITEM_FILENAME"
+    rm -f "$temp_file"
+}
+
+# download_to_folder <cd|rom> <key>
+download_to_folder() {
+    local dest_path
+    dest_path=$(resolve_download_path "$1" "$2" "$ITEM_FILENAME" "$ITEM_NICE")
+
+    if [[ "$1" == "cd" && ! -f "$dest_path" ]]; then
+        info "CD images range from a few hundred MB to several GB."
+        confirm "Download '${ITEM_NAME}' now?" yes || die "Nothing downloaded."
+    fi
+
+    download_and_place_file "$ITEM_URL" "$ITEM_MD5" "$dest_path" "$ITEM_FILENAME"
+    [[ "$1" != "cd" ]] || info "Next: run ./run-mac.sh and pick it in the ISO list."
 }
 
 about_item() {
@@ -142,12 +132,11 @@ list_items() {
         | [.key, .value.category // "Miscellaneous", .value.name] | @tsv'
 }
 
-# The same "key<tab>name<tab>description<tab>type" line the menus produce.
+# The "type<tab>key" of a key, as the menus produce it.
 item_for_key() {
     echo "$1" | jq -r --arg key "$2" '
-        (.cds[$key] // empty | [$key, .name, .description // " ", "cd"]),
-        (.roms[$key] // empty | [$key, .name, .description // " ", "rom"])
-        | join("\t")' | head -n1
+        (.cds[$key] // empty | "cd\t" + $key),
+        (.roms[$key] // empty | "rom\t" + $key)' | head -n1
 }
 
 browse() {
@@ -161,7 +150,7 @@ browse() {
             "back") continue ;;
             "quit") exit 0 ;;
         esac
-        download_file "$software_db" "$choice"
+        download_file "${choice%%$'\t'*}" "${choice#*$'\t'}"
         return
     done
 }
@@ -192,7 +181,7 @@ main() {
         get)
             choice=$(item_for_key "$software_db" "$key")
             [[ -n "$choice" ]] || die "No item '${key}' in the database (see --list)"
-            download_file "$software_db" "$choice" ;;
+            download_file "${choice%%$'\t'*}" "${choice#*$'\t'}" ;;
         browse) browse "$software_db" ;;
     esac
 }

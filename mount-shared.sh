@@ -20,7 +20,7 @@ enter_script_dir
 SHARED_DISK=$(shared_disk_path)
 
 # The directory on the host system where the shared disk will be mounted.
-# This can be changed to any path you prefer (e.g., "~/qemu-shared").
+# Set QEMUMAC_MOUNT_POINT to use another.
 MOUNT_POINT="$SHARED_MOUNT_POINT"
 OPERATION="mount"
 HOST_OS=""
@@ -35,7 +35,8 @@ usage() {
     echo "  --get <name>   Copy a file from the shared disk into the current folder"
     echo "  -u, --unmount  Unmount/release the shared disk"
     echo "  -l, --list     List files on the shared disk"
-    echo "  -y, --replace  With --put: replace a different file of the same name (also --yes)"
+    echo "  --replace      With --put: replace a different file of the same name"
+    echo "  -y, --yes      Answer yes to prompts (never replaces a file)"
     echo "  -h, --help     Show this help message"
     echo ""
     echo "Set SHARED_DISK to target a per-VM shared disk instead of the default:"
@@ -60,7 +61,8 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -y|--yes|--replace) REPLACE=true; shift; continue ;;
+        -y|--yes) ASSUME_YES=true; shift; continue ;;
+        --replace) REPLACE=true; shift; continue ;;
         -h|--help) usage; exit 0 ;;
         -u|--unmount|-l|--list|--put|--get) ;;
         *) die "Unknown option: $1 (see --help)" ;;
@@ -131,7 +133,7 @@ mount_shared_linux() {
         *) info "Mounted as ${type} (could not check whether it can be written to)" ;;
     esac
     success "Shared disk mounted at: $MOUNT_POINT"
-    info "This disk is accessible from all your Mac VMs"
+    info "Release it before starting a VM, or the VM runs without it: $(mount_command) -u"
 }
 
 unmount_shared_linux() {
@@ -139,22 +141,23 @@ unmount_shared_linux() {
         info "Shared disk not currently mounted"
         exit 0
     fi
+    require_mount_of "$SHARED_DISK"
 
     # Not while another script is copying to or from it.
     require_shared_lock "$SHARED_DISK"
     info "Unmounting shared disk"
-    sudo umount "$MOUNT_POINT" || die "Failed to unmount shared disk"
+    sudo umount "$MOUNT_POINT" \
+        || die "The shared disk is still mounted. Close any window, terminal or program using ${MOUNT_POINT} (cd out of it), then run again: $(mount_command) -u"
     rmdir "$MOUNT_POINT" 2>/dev/null || true
 
     success "Shared disk unmounted"
 }
 
+# A disk that is not mounted is opened for the listing and released again.
 list_shared_linux() {
-    if ! mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
-        die "Shared disk not mounted. Run first: $(mount_command)"
-    fi
-
+    open_shared_disk
     ls -la "$MOUNT_POINT"
+    close_shared_disk
 }
 
 # ============================================================================
@@ -188,7 +191,8 @@ unmount_shared_macos() {
 
     require_shared_lock "$SHARED_DISK"
     info "Releasing shared disk"
-    humount "$HFS_PATH" || die "Failed to release shared disk"
+    humount "$HFS_PATH" \
+        || die "Could not release the shared disk. Try again, or run humount yourself."
 
     success "Shared disk released"
 }
@@ -196,10 +200,13 @@ unmount_shared_macos() {
 list_shared_macos() {
     require_commands hls
 
-    hfs_listed "$SHARED_DISK" && [[ "$HFS_IS_CURRENT" == true ]] \
-        || die "The shared disk is not open. Run first: $(mount_command)"
-
+    if hfs_listed "$SHARED_DISK" && [[ "$HFS_IS_CURRENT" == true ]]; then
+        hls -la
+        return
+    fi
+    open_shared_disk
     hls -la
+    close_shared_disk
 }
 
 # ============================================================================
