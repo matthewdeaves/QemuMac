@@ -5,5 +5,8 @@ iso/custom-software.json
 qemu-source
 qemu-install
 shared/*.img
+# Disk locks (lib/disk-lock.sh)
+*.lock.*
+*.lock-new.*
 # Codex CLI state
 .codex/

@@ -3,6 +3,9 @@
 # QemuMac Common Library - Shared utilities for all QemuMac scripts
 #
 
+# shellcheck source=lib/disk-lock.sh
+source "$(dirname "${BASH_SOURCE[0]}")/disk-lock.sh"
+
 # Configuration constants. Consumed by the scripts that source this library,
 # which shellcheck analyses separately - hence the directive.
 # shellcheck disable=SC2034

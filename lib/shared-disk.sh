@@ -14,7 +14,7 @@ HFS_LOCKED=false
 REPLACE=false
 
 release_shared_linux() {
-    ./mount-shared.sh -u || error "The shared disk is still mounted: run $(mount_command) -u"
+    QEMUMAC_LOCK_PARENT=$$ ./mount-shared.sh -u || error "The shared disk is still mounted: run $(mount_command) -u"
 }
 
 release_shared_macos() {
@@ -43,6 +43,10 @@ mount_failure() {
     die "Failed to mount the shared disk. $3"
 }
 
+require_shared_lock() {
+    lock_disk "$1" || die "The shared disk is in use. ${LOCK_WHY}"
+}
+
 # The one way a disk is opened with hfsutils (macOS). Refuses when the disk is
 # busy, and when hfsutils already has a volume open: releasing ours afterwards
 # would leave the user's no longer current. Sets HFS_LOCKED for a disk that
@@ -50,6 +54,7 @@ mount_failure() {
 hfs_open() {
     local out
     require_commands hmount hpwd humount hls hcopy hdel hrename
+    require_shared_lock "$1"
     shared_disk_is_writable "$1" \
         || die "The shared disk is not free. Shut down the VM using it, or run $(mount_command) -u, and retry."
     if hpwd >/dev/null 2>&1; then
@@ -117,6 +122,7 @@ open_shared_disk() {
     local disk
     disk=$(shared_disk_path)
     arm_cleanup
+    require_shared_lock "$disk"
     case "$(detect_os)" in
         linux)
             require_file "$disk" "Shared disk not found. Run a VM first to create it."
@@ -126,7 +132,7 @@ open_shared_disk() {
                     || die "Something other than ${disk} is mounted at ${SHARED_MOUNT_POINT}. Run $(mount_command) -u and retry."
                 info "The shared disk is already mounted at ${SHARED_MOUNT_POINT}"
             else
-                ./mount-shared.sh || die "Failed to mount the shared disk"
+                QEMUMAC_LOCK_PARENT=$$ ./mount-shared.sh || die "Failed to mount the shared disk"
                 CLEANUP_HOOKS+=(release_shared_linux)
             fi ;;
         macos)
@@ -146,7 +152,7 @@ close_shared_disk() {
     CLEANUP_HOOKS=()
     case "$release" in
         release_shared_linux)
-            ./mount-shared.sh -u \
+            QEMUMAC_LOCK_PARENT=$$ ./mount-shared.sh -u \
                 || die "The file was copied, but the shared disk is still mounted: run $(mount_command) -u" ;;
         release_shared_macos)
             hfs_release "$(shared_disk_path)" >/dev/null \

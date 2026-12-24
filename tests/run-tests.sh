@@ -2466,6 +2466,133 @@ JSON
 
 # --put and --get through the real mount-shared.sh; the mount itself is faked
 # as an ordinary folder.
+# A QEMU that stays running, as the real one does. It notes its process id in
+# $HOLD_LOG and its arguments in $HOLD_LOG.<pid>.
+holding_qemu() {
+    stub "$1" 'for a in "$@"; do case "$a" in
+    --version) echo "QEMU emulator version 11.0.3"; exit 0 ;;
+    help|*,help) exit 0 ;;
+esac; done
+printf "%s\n" "$@" > "$HOLD_LOG.$$"
+echo $$ >> "$HOLD_LOG"
+exec sleep 120'
+}
+
+lines_in() {
+    if [[ -f "$1" ]]; then grep -c . "$1"; else echo 0; fi
+}
+
+# start_many <box> <count> <conf>: start the VM that many times at once, and
+# return when each has either ended or become QEMU.
+start_many() {
+    local box="$1" n=0 waited=0
+    : > "$box/ended"; : > "$box/held"
+    while [[ $n -lt $2 ]]; do
+        { PATH="$box/bin:$PATH" HOLD_LOG="$box/held" QEMUMAC_QEMU_INSTALL_DIR="$box/none" \
+              ./run-mac.sh --config "$3" > "$box/out.$n" 2>&1; echo . >> "$box/ended"; } &
+        n=$((n + 1))
+    done
+    while [[ $(($(lines_in "$box/held") + $(lines_in "$box/ended"))) -lt $2 && $waited -lt 600 ]]; do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+}
+
+# Ends the holding QEMUs, by the process ids they noted.
+stop_holders() {
+    local pid waited
+    while read -r pid; do
+        kill "${2:--TERM}" "$pid" 2>/dev/null
+        waited=0
+        while kill -0 "$pid" 2>/dev/null && [[ $waited -lt 100 ]]; do
+            sleep 0.1
+            waited=$((waited + 1))
+        done
+    done < "$1/held"
+}
+
+test_disk_locks() {
+    suite "one user of a disk at a time" || return 0
+
+    local box conf other out pid disk
+    box=$(tool_dir)
+    mkdir -p "$box/bin"
+    holding_qemu "$box/bin/qemu-system-ppc"
+    cp "$STUB_DIR/qemu-img" "$box/bin/qemu-img"
+    conf=$(make_vm lock 'ARCH="ppc"' 'HD_IMAGE="vms/_test_lock/hdd.qcow2"' "SHARED_DISK=\"$box/shared.img\"")
+    other=$(make_vm lock2 'ARCH="ppc"' 'HD_IMAGE="vms/_test_lock2/hdd.qcow2"' "SHARED_DISK=\"$box/shared.img\"")
+
+    start_many "$box" 20 "$conf"
+    assert_eq "$(lines_in "$box/held")" "1" "of twenty starts at once, one runs"
+    assert_contains "$(cat "$box"/out.*)" "This VM is being started or is running already" \
+        "and the others are told why"
+    pid=$(cat "$box/held")
+    assert_contains "$(cat "$box/held.$pid")" "shared0" "the one running has the shared disk"
+
+    out=$(PATH="$box/bin:$PATH" HOLD_LOG="$box/held" QEMUMAC_QEMU_INSTALL_DIR="$box/none" \
+        ./run-mac.sh --config "$conf" 2>&1)
+    assert_contains "$out" "Process ${pid} has it" "the lock lasts as long as QEMU, and names it"
+    out=$(SHARED_DISK="$box/shared.img" ./mount-shared.sh 2>&1)
+    assert_contains "$out" "The shared disk is in use. Process ${pid} has it" \
+        "mount-shared.sh takes the same lock"
+    ln -s shared.img "$box/link.img"
+    out=$(SHARED_DISK="$box/link.img" ./mount-shared.sh 2>&1)
+    assert_contains "$out" "Process ${pid} has it" "a link to the disk is the same disk"
+
+    # Another VM meanwhile runs, without the shared disk.
+    { PATH="$box/bin:$PATH" HOLD_LOG="$box/held2" QEMUMAC_QEMU_INSTALL_DIR="$box/none" \
+        ./run-mac.sh --config "$other" > "$box/other" 2>&1; } &
+    local waited=0
+    while [[ ! -s "$box/held2" && $waited -lt 300 ]]; do sleep 0.1; waited=$((waited + 1)); done
+    assert_contains "$(cat "$box/other")" "is NOT attached" "a second VM is not given the shared disk"
+    assert_not_contains "$(cat "$box/held2.$(cat "$box/held2")")" "shared0" "and runs without it"
+    assert_eq "$(ls "$box"/shared.img.lock.* | wc -l | tr -d ' ')" "1" "and leaves no lock on it"
+
+    stop_holders "$box" -KILL
+    kill "$(cat "$box/held2")" 2>/dev/null
+    start_many "$box" 1 "$conf"
+    assert_eq "$(lines_in "$box/held")" "1" "a VM that was killed leaves nobody locked out"
+    assert_contains "$(cat "$box/held.$(cat "$box/held")")" "shared0" "nor the shared disk"
+    assert_eq "$(ls "$box"/shared.img.lock.* | wc -l | tr -d ' ')" "1" "the dead lock is cleared away"
+    stop_holders "$box"
+    rm -f "$box"/shared.img.lock.*
+
+    # Entries made by hand. A sleep of ours stands for the other process.
+    sleep 60 &
+    pid=$!
+    disk="$box/shared.img"
+    lock_try() {
+        bash -c 'source lib/common.sh; lock_disk "$1"; s=$?; echo "$s $LOCK_WHY"' - "$disk"
+    }
+    printf '%s\n%s\nheld\n' "$(uname -n)" "" > "$disk.lock.$pid-1"
+    assert_contains "$(lock_try)" "1 Process $pid has it" "a process that cannot be identified holds it"
+    printf '%s\n%s\nheld\n' "$(uname -n)" "some earlier process" > "$disk.lock.$pid-1"
+    assert_eq "$(lock_try)" "0 " "its number now belongs to another: stale"
+    assert_file_missing "$disk.lock.$pid-1" "and removed"
+    printf 'elsewhere\nx\nheld\n' > "$disk.lock.999999-1"
+    assert_contains "$(lock_try)" "1 Process 999999" "a lock from another computer is not judged"
+    rm -f "$disk.lock.999999-1"
+    : > "$disk.lock.$pid-1"
+    assert_contains "$(lock_try)" "1 " "an entry that cannot be read holds it"
+    rm -f "$disk.lock.$pid-1"
+    printf '%s\n\n' "$(uname -n)" > "$disk.lock.$pid-1"
+    assert_contains "$(lock_try)" "1 " "one still trying with a lower name goes first"
+    mv "$disk.lock.$pid-1" "$disk.lock.999999999-1"
+    assert_eq "$(lock_try)" "0 " "a dead one that was still trying is stale"
+    local mv_name="$disk.lock.$pid-1"
+    printf 'keep' > "$disk.lock.old"
+    printf '%s\n\n' "$(uname -n)" > "$mv_name"
+    assert_contains "$(lock_try)" "1 " "a file that only looks alike changes nothing"
+    assert_eq "$(cat "$disk.lock.old")" "keep" "and is left alone"
+    rm -f "$mv_name"
+    assert_eq "$(ls "$disk".lock.* "$disk".lock-new.* 2>/dev/null)" "$disk.lock.old" \
+        "a script that ends leaves no lock"
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    unset -f lock_try
+    rm -rf "$box"
+}
+
 test_put_and_get() {
     suite "--put and --get" || return 0
 
@@ -2760,6 +2887,7 @@ main() {
     test_blank_disk_gets_installer
     test_run_from_another_folder
     test_unknown_disk_state
+    test_disk_locks
     test_put_and_get
     test_hfs_put_and_get
     test_hfs_never_releases_yours

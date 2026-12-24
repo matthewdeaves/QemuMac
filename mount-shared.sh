@@ -102,6 +102,7 @@ mount_shared_linux() {
     fi
     # Refuse a busy disk before asking for a password, and look again after
     # it: the prompt may have waited a long time.
+    require_shared_lock "$SHARED_DISK"
     assert_disk_free
     sudo -v || die "Mounting needs sudo"
     ensure_directory "$MOUNT_POINT"
@@ -139,6 +140,8 @@ unmount_shared_linux() {
         exit 0
     fi
 
+    # Not while another script is copying to or from it.
+    require_shared_lock "$SHARED_DISK"
     info "Unmounting shared disk"
     sudo umount "$MOUNT_POINT" || die "Failed to unmount shared disk"
     rmdir "$MOUNT_POINT" 2>/dev/null || true
@@ -183,6 +186,7 @@ unmount_shared_macos() {
         exit 0
     fi
 
+    require_shared_lock "$SHARED_DISK"
     info "Releasing shared disk"
     humount "$HFS_PATH" || die "Failed to release shared disk"
 

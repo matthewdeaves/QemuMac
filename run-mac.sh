@@ -335,13 +335,20 @@ prepare_pram() {
 setup_shared_disk() {
     SHARED_DISK_AVAILABLE=false
 
+    # Held by QEMU when the disk is attached, and given back when it is not.
+    if ! lock_disk "$SHARED_DISK"; then
+        SHARED_DISK_WARNING="The shared disk ${SHARED_DISK} is NOT attached: something else is opening or using it. ${LOCK_WHY}"
+        return 0
+    fi
     disk_in_use "$SHARED_DISK"
     case $? in
         0)
+            unlock_disk "$SHARED_DISK"
             SHARED_DISK_WARNING="The shared disk ${SHARED_DISK} is NOT attached: another VM or the host is using it. Close that (or run $(mount_command) -u) and restart this VM."
             return 0
             ;;
         2)
+            unlock_disk "$SHARED_DISK"
             SHARED_DISK_WARNING="The shared disk ${SHARED_DISK} is NOT attached: cannot tell whether it is in use. ${DISK_UNKNOWN_WHY}"
             return 0
             ;;
@@ -771,6 +778,8 @@ find_qemu() {
 # Checked before anything of this VM's is written: a second start would patch
 # the PRAM under the running one.
 refuse_if_running() {
+    # Held until this script, and then the QEMU it becomes, ends.
+    lock_disk "$HD_IMAGE" || die "This VM is being started or is running already. ${LOCK_WHY}"
     disk_in_use "$HD_IMAGE"
     case $? in
         0) die "This VM is already running (something has ${HD_IMAGE} open). Shut it down first." ;;
