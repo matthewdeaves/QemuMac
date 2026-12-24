@@ -18,6 +18,8 @@ pub fn md5_of(path: &Path) -> Result<String> {
     let mut hash = Md5::new();
     let mut buf = vec![0; 1 << 16];
     loop {
+        // A gigabyte takes a while: Ctrl-C must not be answered by going on.
+        proc::check_interrupt()?;
         let n = file.read(&mut buf).context(cannot)?;
         if n == 0 {
             break;
@@ -35,6 +37,8 @@ pub fn to_file(url: &str, md5: &str, file: &Path) -> Result<()> {
     let status = proc::run(
         Command::new("curl")
             .args([
+                // Brackets and braces in an address are themselves.
+                "--globoff",
                 "--fail",
                 "-L",
                 "--progress-bar",
@@ -152,7 +156,8 @@ pub fn confirm_cd(question: &str, yes: bool, refused: &str) -> Result<()> {
 
 /// The size the server says the download is, following redirects.
 pub fn size_of(url: &str) -> Option<u64> {
-    let out = proc::capture("curl", ["-sIL", "--max-time", "20", "--url", url])?;
+    let args = ["-sIL", "--globoff", "--max-time", "20", "--url", url];
+    let out = proc::capture("curl", args)?;
     out.stdout
         .lines()
         .filter_map(|l| l.split_once(':'))

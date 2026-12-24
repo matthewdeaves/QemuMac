@@ -79,7 +79,7 @@ const OPTIONAL: [&str; 11] = [
     "hrename",
 ];
 
-fn find(tool: &str) -> Option<PathBuf> {
+pub fn find(tool: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     // lsof is in an sbin folder, which not every PATH has.
     std::env::split_paths(&path)

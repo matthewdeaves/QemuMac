@@ -195,3 +195,37 @@ fn menus() {
         ran.out
     );
 }
+
+/// curl would otherwise fetch `a[1-3]` as three files.
+#[test]
+fn brackets_and_braces_in_an_address_are_the_address() {
+    let s = Sandbox::new();
+    s.file("a[1-3]{x,y}", "payload");
+    item(&s, "a[1-3]{x,y}", "t.iso", GOOD);
+    s.run(&["download", "t", "-y"]).ok();
+    assert_eq!(s.read("home/iso/t.iso"), b"payload");
+}
+
+/// The download is swapped for a pipe, so that the signal comes while the
+/// checksum is being read and not before.
+#[test]
+fn ctrl_c_while_the_checksum_is_verified_stops_there() {
+    let s = Sandbox::new();
+    item(&s, "src", "macos_x_tiger.iso", GOOD);
+    let json = String::from_utf8(s.read("home/iso/custom-software.json")).unwrap();
+    s.file("home/iso/custom-software.json", json.replace("\"t\"", "\"macos_x_tiger\""));
+    s.vm("t", &["ARCH=\"ppc\"", "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
+    let mkfifo = common::find("mkfifo").expect("mkfifo");
+    s.stub(
+        "curl",
+        &format!(
+            "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && out=$2; shift; done\nrm \"$out\"\n'{}' \"$out\"\n( exec 3>\"$out\"; kill -INT $PPID; sleep 1; printf payload >&3 ) >/dev/null 2>&1 &\n",
+            mkfifo.display()
+        ),
+    );
+    let ran = s.run(&["run", "t", "-y"]);
+    assert_eq!(ran.code, 130, "{}{}", ran.out, ran.err);
+    assert!(!ran.started(), "{}", ran.out);
+    assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+    assert!(!s.exists("home/vms/t/hdd.qcow2"));
+}
