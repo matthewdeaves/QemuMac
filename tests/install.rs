@@ -182,6 +182,53 @@ fn an_earlier_source_folder_is_never_deleted_by_yes() {
     assert!(!s.exists("home/qemu-source/my-patch"));
 }
 
+const BUILD: [&str; 6] = ["install", "--method", "stable", "--location", "local", "-y"];
+
+#[test]
+fn a_fetch_that_fails_or_is_interrupted_is_simply_run_again() {
+    // git leaves half a clone and fails, or Ctrl-C reaches QemuMac.
+    for (then, code) in [("exit 128", 1), ("kill -INT $PPID; sleep 5", 130)] {
+        let s = box_with_tools("linux", STABLE);
+        let real = fs::read_to_string(s.path("bin/git")).unwrap();
+        let half = format!(
+            "#!/bin/sh\ncase \"$1\" in clone) for d; do :; done; echo half > \"$d/half\"; {then} ;; esac\n"
+        );
+        s.stub("git", &real.replacen("#!/bin/sh\n", &half, 1));
+        let ran = s.run(&BUILD);
+        assert_eq!(ran.code, code, "{}{}", ran.out, ran.err);
+        let left = s.names("home");
+        assert!(
+            !left
+                .iter()
+                .any(|n| n.starts_with(".qemumac") || n == "qemu-source"),
+            "{left:?}"
+        );
+        s.stub("git", &real);
+        s.run(&BUILD).ok();
+    }
+}
+
+#[test]
+fn an_earlier_source_folder_stays_until_the_new_one_has_arrived() {
+    let s = box_with_tools("linux", "0000000000000000000000000000000000000000");
+    s.file("home/qemu-source/my-patch", "work");
+    s.run(&[&BUILD[..], &["--replace"]].concat())
+        .failed("The tag moved");
+    assert_eq!(s.read("home/qemu-source/my-patch"), b"work");
+}
+
+#[test]
+fn no_build_info_is_written_when_the_commit_cannot_be_read() {
+    let s = box_with_tools("linux", STABLE);
+    let real = fs::read_to_string(s.path("bin/git")).unwrap();
+    let blind = "#!/bin/sh\ncase \"$*\" in *rev-parse*) exit 128 ;; esac\n";
+    s.stub("git", &real.replacen("#!/bin/sh\n", blind, 1));
+    // With a tag of the user's choosing there is no commit to compare with.
+    s.run_env(&[("QEMU_STABLE_TAG", "v11.1.0")], &BUILD)
+        .failed("BUILD_INFO was not written");
+    assert!(!s.exists("no-qemu/BUILD_INFO"));
+}
+
 #[test]
 fn menus_and_an_old_qemu() {
     let s = box_with_tools("linux", STABLE);

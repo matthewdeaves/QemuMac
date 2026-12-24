@@ -12,3 +12,5 @@ shared/*.img
 .codex/
 *.qemumac.lock
 /target
+# Temporary files of a run that was killed
+.qemumac.*

@@ -2,7 +2,7 @@
 //! Ubuntu/Debian (apt). Every command is shown before it runs.
 
 use crate::fail::{Context, Fail, Result};
-use crate::files;
+use crate::files::{self, Temp};
 use crate::host::Host;
 use crate::proc::{self, capture, which};
 use crate::ui::{self, Choice};
@@ -148,41 +148,42 @@ fn git(args: &[&str]) -> Result<()> {
     step(Command::new("git").args(args))
 }
 
-/// Put the source in qemu-source/ and return its commit.
+/// Put the source in qemu-source/ and return its commit. It is fetched into a
+/// folder of this run's own and renamed when complete, so a fetch that fails or
+/// is interrupted leaves nothing in the way of the next one.
 fn fetch_source(o: &Options, method: Method) -> Result<String> {
-    if files::occupied(Path::new(SOURCE)) {
+    let earlier = files::occupied(Path::new(SOURCE));
+    if earlier {
         ui::info("qemu-source/ is from an earlier build. It will be deleted, with any changes made in it.");
         // --yes answers questions, but never deletes.
         if !(o.replace || (!o.yes && confirm("Delete it and download again?", false, false))) {
             crate::fail!("Kept qemu-source/. Move it away, or pass --replace to replace it.");
         }
+    }
+    let _guard = proc::interruptible();
+    let temp = Temp::folder(Path::new("."))?;
+    let head = clone_source(method, &temp.path.to_string_lossy())?;
+    // The earlier one goes only now that its successor is here.
+    if earlier {
         fs::remove_dir_all(SOURCE).context(|| "Could not delete qemu-source/".into())?;
     }
+    fs::rename(&temp.path, SOURCE).context(|| "Could not put qemu-source/ in place".into())?;
+    Ok(head)
+}
+
+/// Clone into the empty folder `into` and check what arrived.
+fn clone_source(method: Method, into: &str) -> Result<String> {
+    let clone =
+        |branch: &str, repo: &str| git(&["clone", "--depth", "1", "--branch", branch, repo, into]);
     let expected = if method == Method::Radeon {
         if let Ok(branch) = std::env::var("RADEON_QEMU_BRANCH") {
-            git(&[
-                "clone",
-                "--depth",
-                "1",
-                "--branch",
-                &branch,
-                RADEON_REPO,
-                SOURCE,
-            ])?;
+            clone(&branch, RADEON_REPO)?;
             None
         } else {
-            git(&["init", "-q", SOURCE])?;
-            git(&["-C", SOURCE, "remote", "add", "origin", RADEON_REPO])?;
-            git(&[
-                "-C",
-                SOURCE,
-                "fetch",
-                "--depth",
-                "1",
-                "origin",
-                RADEON_COMMIT,
-            ])?;
-            git(&["-C", SOURCE, "checkout", "-q", "FETCH_HEAD"])?;
+            git(&["init", "-q", into])?;
+            git(&["-C", into, "remote", "add", "origin", RADEON_REPO])?;
+            git(&["-C", into, "fetch", "--depth", "1", "origin", RADEON_COMMIT])?;
+            git(&["-C", into, "checkout", "-q", "FETCH_HEAD"])?;
             Some(RADEON_COMMIT)
         }
     } else {
@@ -190,18 +191,10 @@ fn fetch_source(o: &Options, method: Method) -> Result<String> {
             .ok()
             .filter(|t| !t.is_empty());
         let tag = chosen.as_deref().unwrap_or(STABLE_TAG);
-        git(&[
-            "clone",
-            "--depth",
-            "1",
-            "--branch",
-            tag,
-            STABLE_REPO,
-            SOURCE,
-        ])?;
+        clone(tag, STABLE_REPO)?;
         chosen.is_none().then_some(STABLE_COMMIT)
     };
-    let head = head_of(SOURCE);
+    let head = head_of(into);
     if let Some(expected) = expected {
         if head != expected {
             crate::fail!("QEMU source is at commit '{head}', not {expected}. The tag moved; nothing was built.");
