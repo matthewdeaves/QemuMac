@@ -41,7 +41,8 @@ qemu-img create -f raw "$DISK" 64M >/dev/null
 # access to the image, so a host write underneath a guest corrupts the
 # catalog - this refusal is the only thing preventing that.
 exec 9<>"$DISK"
-out=$("$QEMUMAC" shared mount 2>&1 || true)
+# Without descriptor 9 itself: the holder must be another process.
+out=$("$QEMUMAC" shared mount 2>&1 9>&- || true)
 exec 9>&-
 echo "$out" | tail -3
 

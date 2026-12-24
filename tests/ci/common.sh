@@ -46,12 +46,33 @@ start_vm() {
 vm_process() {
     [[ -n "$VM_PID" ]] && pgrep -a -g "$VM_PID" -f "qemu-system-$1" | head -1
 }
+# Wait for QEMU to appear in the group and to stay. The ROM and the media are
+# fetched first, however long that takes, so wait for QEMU or for the starter
+# to give up (at most five minutes), not for a fixed time. $1 = arch.
+wait_vm() {
+    for _ in $(seq 300); do
+        vm_process "$1" >/dev/null && break
+        kill -0 "$VM_PID" 2>/dev/null || break
+        sleep 1
+    done
+    sleep 15
+    vm_process "$1" >/dev/null
+}
+
+# Returns once the whole group has gone, so that QEMU's disk lock has too. The
+# starter ends with 143 from the signal, which `set -e` must not take for ours.
 stop_vm() {
     [[ -n "$VM_PID" ]] || return 0
-    kill -- "-$VM_PID" 2>/dev/null
-    wait "$VM_PID" 2>/dev/null
+    kill -- "-$VM_PID" 2>/dev/null || true
+    wait "$VM_PID" 2>/dev/null || true
+    local tries=0
+    while kill -0 -- "-$VM_PID" 2>/dev/null; do
+        tries=$((tries + 1))
+        [[ "$tries" -lt 150 ]] || kill -KILL -- "-$VM_PID" 2>/dev/null || true
+        [[ "$tries" -lt 200 ]] || fail "what this test started would not stop (process group $VM_PID)"
+        sleep 0.1
+    done
     VM_PID=""
-    return 0
 }
 
 fail() { echo "::error::$1"; exit 1; }
@@ -143,16 +164,74 @@ assert_guest_draws() {
             -m 128M -g 800x600x8 -bios roms/800.ROM \
             -display none -monitor stdio >/dev/null 2>&1 || true
 
-    [[ -s "$shot" ]] || fail "no framebuffer dump - the guest did not run"
+    assert_screen_drawn "$shot"
+    echo "  the Quadra ROM booted and rendered"
+}
 
-    # A blank screen has almost no distinct byte rows; a rendered one has many.
-    local distinct
+# A blank screen has almost no distinct byte rows; a rendered one has many.
+assert_screen_drawn() {
+    local shot="$1" distinct
+    [[ -s "$shot" ]] || fail "no framebuffer dump - the guest did not run"
     distinct=$(od -An -v -tx1 "$shot" | sort -u | wc -l | tr -d ' ')
     echo "  framebuffer: $(wc -c < "$shot" | tr -d ' ') bytes, ${distinct} distinct rows"
     [[ "$distinct" -gt 20 ]] \
         || fail "framebuffer looks blank (${distinct} distinct rows) - the guest did not draw"
     rm -f "$shot"
-    echo "  the Quadra ROM booted and rendered"
+}
+
+# Boot a VM with `qemumac run` on the real QEMU of this machine, its window
+# replaced by none so that a runner without a window server can do it: the
+# config, disks, PRAM, lock and command line are all qemumac's own. $1 = m68k
+# or ppc; the m68k needs roms/800.ROM.
+assert_qemumac_boots() {
+    local arch="$1" name="ci_run_$1" real rec log pid shot
+    real=$(command -v "qemu-system-$arch") || fail "no qemu-system-$arch"
+    rec=$(mktemp -d)
+    mkdir -p "$rec/bin" "vms/$name"
+    ln -s "$(command -v qemu-img)" "$rec/bin/qemu-img"
+    # Probes go to QEMU as they are; a start gets "-display none".
+    cat > "$rec/bin/qemu-system-$arch" <<WRAP
+#!/usr/bin/env bash
+[[ " \$* " == *" -monitor "* ]] || exec "$real" "\$@"
+args=()
+while [[ \$# -gt 0 ]]; do
+    if [[ "\$1" == -display ]]; then shift 2; continue; fi
+    args+=("\$1")
+    shift
+done
+exec "$real" "\${args[@]}" -display none
+WRAP
+    chmod +x "$rec/bin/qemu-system-$arch"
+    printf 'ARCH="%s"\nHD_SIZE="512M"\nHD_IMAGE="vms/%s/hdd.qcow2"\nAUDIO_BACKEND="none"\n' \
+        "$arch" "$name" > "vms/$name/$name.conf"
+
+    log="$rec/log"
+    QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run "$name" --yes </dev/null >"$log" 2>&1 &
+    pid=$!
+    sleep 25
+    kill -0 "$pid" 2>/dev/null \
+        || { cat "$log"; fail "qemumac run $arch: no QEMU is running"; }
+    [[ "$(ps -p "$pid" -o command=)" == *"qemu-system-$arch"* ]] \
+        || { cat "$log"; kill "$pid"; fail "qemumac run $arch did not become QEMU"; }
+    if QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run "$name" --yes </dev/null >"$log.again" 2>&1; then
+        fail "a second start of a running VM was not refused"
+    fi
+    grep -q "running already" "$log.again" \
+        || { cat "$log.again"; kill "$pid"; fail "the second start was refused for another reason"; }
+
+    shot="$rec/screen.ppm"
+    ( printf 'screendump %s\nquit\n' "$shot"; sleep 5 ) | nc -U "vms/$name/monitor.sock" >/dev/null || true
+    for _ in $(seq 30); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+    done
+    kill "$pid" 2>/dev/null && fail "QEMU did not quit when told to"
+    wait "$pid" || { cat "$log"; fail "qemumac run $arch ended with an error"; }
+    assert_screen_drawn "$shot"
+    [[ -f "vms/$name/hdd.qcow2" && -f shared/shared-disk.img ]] \
+        || fail "qemumac run $arch did not make its disks"
+    rm -rf "$rec"
+    echo "  qemumac run booted the $arch VM, and it drew"
 }
 
 # The checks above must be capable of failing. QEMU validates -device only

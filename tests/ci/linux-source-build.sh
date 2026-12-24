@@ -48,10 +48,9 @@ CONF
 
 log="${TMPDIR:-/tmp}/qemumac-src.log"
 start_vm "$log" xvfb-run -a "$QEMUMAC" run vms/src_m68k/src_m68k.conf --yes
-sleep 25
+wait_vm m68k || { cat "$log"; fail "the source-built QEMU did not start"; }
 
 grep -q "local QEMU build" "$log" || { cat "$log"; fail "did not use qemu-install/"; }
-vm_process m68k >/dev/null || { cat "$log"; fail "the source-built QEMU did not start"; }
 stop_vm
 
 printf '\nLinux source build: OK\n'

@@ -6,9 +6,8 @@
 # The tests stub QEMU and brew, so a wrong formula name or a
 # broken feature probe would only surface on a user's machine.
 #
-# qemumac run is deliberately not launched here: it selects the Cocoa
-# display, which needs a window server that a CI runner may not provide. The
-# macOS launcher path is covered by the tests and by interactive use.
+# qemumac run then boots a 68k and a PowerPC VM on it, with only the Cocoa
+# window replaced by none: a CI runner may have no window server.
 #
 # Usage: ./tests/ci/macos-integration.sh
 #
@@ -71,10 +70,16 @@ qemu-system-m68k -M q800,help 2>&1 | grep audiodev >/dev/null \
     || fail "this QEMU has no q800 audiodev - qemumac's audio selection assumes it"
 echo "  audiodev supported"
 
+step "qemumac run boots a PowerPC VM"
+assert_qemumac_boots ppc
+
 step "The guest actually executes and draws"
 rom_kind=$(ensure_rom)
 if [[ "$rom_kind" == "real" ]]; then
     assert_guest_draws qemu-system-m68k
+
+    step "qemumac run boots a 68k VM"
+    assert_qemumac_boots m68k
 
     step "Negative control"
     assert_rejects_bad_device qemu-system-m68k

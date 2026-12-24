@@ -65,15 +65,7 @@ boot_vm() {
     local conf="$1" arch="$2"
     stop_vm
     start_vm "$RUN_LOG" xvfb-run -a "$QEMUMAC" run "$conf" --yes
-    # The ROM is fetched before QEMU starts, however long that takes: wait for
-    # QEMU or for the starter to give up, then see that it stays up.
-    for _ in $(seq 300); do
-        vm_process "$arch" >/dev/null && break
-        kill -0 "$VM_PID" 2>/dev/null || break
-        sleep 1
-    done
-    sleep 15
-    vm_process "$arch" >/dev/null
+    wait_vm "$arch"
 }
 
 # ---------------------------------------------------------------------------
