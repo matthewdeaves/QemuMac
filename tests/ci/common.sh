@@ -214,6 +214,7 @@ WRAP
     [[ "$(ps -p "$pid" -o command=)" == *"qemu-system-$arch"* ]] \
         || { cat "$log"; kill "$pid"; fail "qemumac run $arch did not become QEMU"; }
     if QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run "$name" --yes </dev/null >"$log.again" 2>&1; then
+        kill "$pid"
         fail "a second start of a running VM was not refused"
     fi
     grep -q "running already" "$log.again" \

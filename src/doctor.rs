@@ -116,7 +116,14 @@ fn host_tools(host: &Host, report: &mut Report, install: &str) {
         if which(tool).is_some() {
             Report::ok(tool);
         } else {
-            report.problem("missing", tool, format!("run: {install}"));
+            // What install does not bring, the system's own packages do.
+            let fix = match tool {
+                "sudo" => "install the package sudo".into(),
+                "mount" | "umount" => "install the package mount".into(),
+                "mountpoint" => "install the package util-linux".into(),
+                _ => format!("run: {install}"),
+            };
+            report.problem("missing", tool, fix);
         }
     }
     let line = "lsof or fuser (to tell whether a disk is in use)";

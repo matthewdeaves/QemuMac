@@ -497,7 +497,8 @@ pub fn parse(args: &[String]) -> Result<Command> {
         return Ok(Command::Run(run::Options::default()));
     };
     let rest = &args[1..];
-    if asks_for_help(args) {
+    // Help for a word that is no command would hide that it is none.
+    if asks_for_help(args) && (spec(first).is_some() || first == "help" || first.starts_with('-')) {
         return Ok(Command::Help(help_for(first)));
     }
     if let Some(command) = spec(first) {

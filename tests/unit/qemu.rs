@@ -78,7 +78,7 @@ fn quadra() {
     assert!(has(
         &args,
         "-monitor",
-        "unix:vms/p/monitor.sock,server,nowait"
+        "unix:vms/p/monitor.sock,server=on,wait=off"
     ));
     assert!(!args.iter().any(|a| a.contains("cd0") || a.contains("ide-")));
 }

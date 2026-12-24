@@ -12,7 +12,7 @@
 
 ## Maintainer notes
 
-Start with the task map in `CLAUDE.md`; open a reference only when that task needs it.
+Start with the task map in `AGENTS.md`; open a reference only when that task needs it.
 History lookup uses a ticket or date in the active ledger, then `docs/archive/`.
 
 - [BENCH.md](BENCH.md): Profile and benchmark the emulator

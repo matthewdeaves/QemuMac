@@ -109,7 +109,7 @@ fn push(args: &mut Vec<String>, items: &[&str]) {
 /// The whole command line, the program first.
 pub fn command(s: &Start) -> Vec<String> {
     let mut args = vec![s.binary.to_string()];
-    let monitor = format!("unix:{},server,nowait", value(s.monitor_socket));
+    let monitor = format!("unix:{},server=on,wait=off", value(s.monitor_socket));
     push(&mut args, &["-monitor", &monitor, "-display", &display(s)]);
     match s.config.arch {
         Arch::M68k => m68k(&mut args, s),

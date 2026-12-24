@@ -219,6 +219,17 @@ fn the_url_check_fails_only_for_a_gone_address() {
             .unwrap();
         assert_eq!(out.status.success(), passes, "{answer}");
     }
+    // FTP has no 404: curl's exit status says a file is not there.
+    s.stub("jq", "#!/bin/sh\necho ftp://example.invalid/a\n");
+    for (status, passes) in [(0, true), (7, true), (9, false), (78, false)] {
+        s.stub("curl", &format!("#!/bin/sh\necho 000\nexit {status}\n"));
+        let out = std::process::Command::new("bash")
+            .arg(script)
+            .env("PATH", s.search_path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), passes, "exit {status}");
+    }
 }
 
 #[test]
@@ -393,4 +404,29 @@ fn a_full_disk_leaves_no_half_made_vm() {
     // With room again, the same command works.
     s.run(&new).ok();
     assert_eq!(s.names("home/vms/full"), ["full.conf"]);
+}
+
+#[test]
+fn help_for_a_word_that_is_no_command_says_so() {
+    let s = Sandbox::new();
+    s.run(&["frob", "--help"]).failed("Unknown command: frob");
+}
+
+#[test]
+fn doctor_names_the_package_for_what_install_does_not_bring() {
+    let s = Sandbox::new();
+    // Neither sudo nor the mount tools are in a sandbox until they are stubbed.
+    for (package, then) in [
+        ("sudo", &["sudo"][..]),
+        ("mount", &["mount", "umount"]),
+        ("util-linux", &["mountpoint"]),
+    ] {
+        let ran = s.run(&["doctor"]);
+        let said = format!("{}{}", ran.out, ran.err);
+        let next = format!("Next: install the package {package}\n");
+        assert!(said.contains(&next), "{said}");
+        for tool in then {
+            s.stub(tool, "#!/bin/sh\n");
+        }
+    }
 }
