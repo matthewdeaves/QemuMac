@@ -368,3 +368,11 @@ fn the_menus_answers_are_the_vms() {
     s.typed("1\n1\nold one\n", &["new", "q"]).ok();
     assert!(s.run(&["list"]).out.contains("q\tm68k\told one\n"));
 }
+
+/// With --arch nothing is asked: what is on stdin is not read.
+#[test]
+fn new_from_options_asks_nothing() {
+    let s = Sandbox::new();
+    s.typed("other\n", &["new", "x", "--arch", "ppc"]).ok();
+    assert_eq!(s.run(&["list"]).out, "x\tppc\tx\n");
+}
