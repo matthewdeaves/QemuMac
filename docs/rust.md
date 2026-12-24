@@ -2,7 +2,7 @@
 
 One binary, `qemumac`, replaces the four shell scripts and their libraries.
 
-## Commands
+## Old to new
 
 | Old | New |
 |---|---|
@@ -21,7 +21,7 @@ One binary, `qemumac`, replaces the four shell scripts and their libraries.
 
 No shims named like the old scripts are kept. A shim could only work after the
 binary has been fetched, so it would save one line of typing and keep the shell
-the rewrite removes. The table is in the README instead.
+the rewrite removes. The README links here.
 
 ## The QemuMac folder
 

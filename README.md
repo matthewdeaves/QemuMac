@@ -2,15 +2,25 @@
 
 One program, `qemumac`, that runs classic Macs in QEMU on macOS or Ubuntu: a 68k Quadra 800
 and a PowerPC Power Mac G4, with a shared disk for moving files between your computer and
-the Mac. Three commands to a running Mac:
+the Mac. Three commands to a running Mac. The first, on **macOS**:
 
 ```bash
-mkdir ~/QemuMac && cd ~/QemuMac && curl -L https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-macos-universal.tar.gz | tar xz
+mkdir ~/QemuMac && cd ~/QemuMac && curl -fL https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-macos-universal.tar.gz | tar xz
+```
+
+on **Ubuntu** (x86_64 or aarch64; Ubuntu Desktop does not come with `curl`):
+
+```bash
+sudo apt-get install -y curl && mkdir ~/QemuMac && cd ~/QemuMac && curl -fL https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-linux-$(uname -m).tar.gz | tar xz
+```
+
+then on both:
+
+```bash
 ./qemumac install     # choose "Package manager"
 ./qemumac             # choose 68k_quadra_800
 ```
 
-On Ubuntu the file is `qemumac-linux-x86_64.tar.gz` or `qemumac-linux-aarch64.tar.gz`.
 Each release lists checksums in `SHA256SUMS`.
 
 Use it to run old software, or for classic Mac development: build on your own computer with
@@ -26,6 +36,7 @@ modern tools, put the result on the shared disk, and run it under Mac OS 7, 8, 9
 
 - macOS with [Homebrew](https://brew.sh) installed, or Ubuntu 24.04 / Debian 13 or later with
   `sudo`. Older releases ship a QEMU older than the 8.2 this needs.
+- `curl`, to fetch the program and what it downloads. macOS has it.
 - A desktop session: QEMU opens a window.
 - About 5 GB of free disk for the first VM. The download is about 600 MB.
 - About half an hour, mostly downloading and the Mac OS installer. A slow connection
@@ -219,21 +230,10 @@ on a QEMU without the card.
 
 ## Moving from the scripts
 
-Versions before 1.0 were shell scripts. Your `vms/` folder, disks, shared disk, downloads and
+Versions before 2.0 were shell scripts. Your `vms/` folder, disks, shared disk, downloads and
 `qemu-install/` are used as they are. Put `qemumac` in the folder you cloned (or build it
 there), or set `QEMUMAC_HOME` to that folder. Shut down VMs the scripts started first.
-
-| Script | Now |
-|---|---|
-| `./run-mac.sh` | `./qemumac` |
-| `./run-mac.sh --config C [--iso F] [--boot-from-cd] [--yes]` | `./qemumac run C [--iso F] [--boot-from-cd] [--yes]` |
-| `./run-mac.sh --create-config NAME` | `./qemumac new NAME` |
-| `./iso-downloader.sh` | `./qemumac download` |
-| `./iso-downloader.sh --list` | `./qemumac list software` |
-| `./iso-downloader.sh --get KEY` | `./qemumac download KEY` |
-| `./mount-shared.sh`, `-u` | `./qemumac shared mount`, `shared release` |
-| `./mount-shared.sh --list`, `--put F`, `--get N` | `./qemumac shared list`, `put F`, `get N` |
-| `./install-deps.sh` | `./qemumac install` |
+[What each script became](docs/rust.md#old-to-new).
 
 A config is now read, never run. It may use quotes, comments, `export`, `$HOME` and a
 leading `~/`; anything else a shell would act on is refused with the file and line.
@@ -241,7 +241,7 @@ leading `~/`; anything else a shell would act on is refused with the file and li
 ## Tests
 
 ```bash
-cargo test      # everything, no network
+cargo test      # no network; needs curl and lsof, and hfsutils for the shared disk tests
 ```
 
 See [docs/TESTING.md](docs/TESTING.md).
@@ -263,8 +263,8 @@ volume" are different: do not initialise the disk then, the message says what to
 **"Port ... cannot be used".** Another VM or program has that port. Change `SSH_PORT` in the
 VM's config, or remove the line.
 
-**"... is already running".** Shut that VM down first. If the message names a lock file
-and you are sure nothing uses the disk, delete that file.
+**"... is running already".** Shut that Mac down. The lock is gone when its QEMU ends,
+however it ends, so there is never a file to delete.
 
 **The VM boots to a flashing question mark.** The system is not installed yet. Start it
 again, choose the installer and boot from it.
