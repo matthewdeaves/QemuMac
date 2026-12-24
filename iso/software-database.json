@@ -5,8 +5,7 @@
       "description": "The October 1999 Apple Legacy Recovery disc is a bootable CD with Mac OS 7.6.1 and software for classic Apple computers and peripherals.",
       "category": "Operating Systems",
       "architectures": [
-        "m68k",
-        "ppc"
+        "m68k"
       ],
       "url": "http://old.mac.gdn/apps/Apple_Legacy_Recovery.iso_.zip",
       "filename": "Apple Legacy Recovery.iso",

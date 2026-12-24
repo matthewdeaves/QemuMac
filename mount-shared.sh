@@ -148,7 +148,7 @@ unmount_shared_linux() {
 
 list_shared_linux() {
     if ! mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
-        die "Shared disk not mounted. Run ./mount-shared.sh first."
+        die "Shared disk not mounted. Run first: $(mount_command)"
     fi
 
     ls -la "$MOUNT_POINT"

@@ -142,7 +142,7 @@ generate_config() {
 
     success "Config created at: ${C_BLUE}${conf_file}${C_RESET}"
     info "Start it with:"
-    >&2 echo "  ./run-mac.sh --config \"${conf_file}\""
+    >&2 echo "  ./run-mac.sh --config $(shell_word "$conf_file")"
 }
 
 # --- Before starting ---------------------------------------------------------
@@ -261,14 +261,25 @@ attached_installer() {
     [[ "$(basename "$CD_ISO_FILE")" != "$(basename "$path")" ]] || echo "$DEFAULT_INSTALLER"
 }
 
+# An installer shows two blank disks, and only their sizes tell them apart.
+describe_disks() {
+    [[ "$SHARED_DISK_AVAILABLE" == true ]] || return 0
+    local shared=$(($(wc -c < "$SHARED_DISK") / 1048576))
+    info "Two disks are offered: the hard disk is the ${HD_SIZE} one, the ${shared}M one is the shared disk."
+    info "Do not install onto the shared disk. Erase it only while it is blank, as Mac OS Standard."
+}
+
 first_boot_help() {
     header "First boot"
     if [[ -z "$CD_ISO_FILE" ]]; then
-        info "The hard disk is empty and no installer is attached."
-        info "Shut down, then run again with --iso <installer> --boot-from-cd"
+        info "The hard disk is empty and no installer is attached. Shut down, then run this,"
+        info "with the path of your CD image in place of CD.iso:"
+        >&2 echo "  ./run-mac.sh --config $(shell_word "$CONFIG_FILE") --iso CD.iso --boot-from-cd"
         return
     fi
-    info "The hard disk is empty. In the window that opens:"
+    info "The hard disk is empty."
+    describe_disks
+    info "In the window that opens:"
     case "$(attached_installer)" in
         macos_x_leopard)
             info "  1. In the installer, open Disk Utility and erase the hard disk"
@@ -292,7 +303,12 @@ first_boot_help() {
             info "  2. Run the installer onto it"
             info "  3. Shut down, run again and choose 'None (Boot from hard disk)'" ;;
     esac
-    info "If you stop before installing, run again, pick the ISO and boot from it."
+    if [[ -n "$(attached_installer)" ]]; then
+        info "If you stop before erasing the hard disk, run again: the installer starts by itself."
+        info "After that, pick it in the ISO list and boot from it."
+    else
+        info "If you stop before installing, run again, pick the ISO and boot from it."
+    fi
 }
 
 prepare_pram() {
@@ -395,8 +411,8 @@ require_qemu_version() {
         return 0
     fi
     if ! version_at_least "$version" "$QEMU_MIN_VERSION"; then
-        die "QEMU ${version} is too old - QemuMac needs ${QEMU_MIN_VERSION} or later.
-       Run ./install-deps.sh to install a current build."
+        die "QEMU ${version} is too old - QemuMac needs ${QEMU_MIN_VERSION} or later. Build a current one with:
+  ./install-deps.sh --method stable --location local"
     fi
 }
 
@@ -562,8 +578,11 @@ require_audiodev() {
 # in roms/radeon. Checked before preflight_checks creates the disk, so a
 # missing build cannot leave a VM looking installed.
 require_radeon() {
+    local how="Build one with:
+  ./install-deps.sh --method radeon --location local"
+    [[ "$(detect_os)" == "macos" ]] || how="That build is for macOS: set DISPLAY_GPU=\"std\" in ${CONFIG_FILE}."
     qemu_has_radeon "$1" || die "DISPLAY_GPU=\"radeon9700\" needs a QEMU with the ${RADEON_DEVICE} device, and '${1}' does not have it.
-       Run ./install-deps.sh and choose the Radeon 9700 source build."
+       ${how}"
     local f
     for f in openbios-ppc ppc-ndrvloader qemu_vga.ndrv; do
         require_file "${RADEON_FIRMWARE_DIR}/${f}" "Radeon firmware is missing"
@@ -635,7 +654,7 @@ build_ppc_args() {
 choose_vm() {
     if ! find_files_with_names "vms" "*.conf" "parent_dir" "-mindepth 2 -maxdepth 2 -type f"; then
         error "No VM configurations found in 'vms/' directory"
-        info "Create one with: ./run-mac.sh --create-config <vm-name>"
+        info "Create one with: ./run-mac.sh --create-config my_mac"
         die "No VM configurations found"
     fi
 

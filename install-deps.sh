@@ -56,12 +56,9 @@ install_runtime_dependencies() {
             command_exists hmount || error "hfsutils is missing - ./mount-shared.sh will not work until it is installed"
         }
     else
-        info "Installing via apt: jq, curl, unzip, lsof, hfsprogs"
+        info "Installing via apt: jq, curl, unzip, lsof"
         sudo apt-get update
         sudo apt-get install -y jq curl unzip lsof || die "Could not install jq, curl, unzip and lsof"
-        # hfsprogs lives in universe and may be unavailable on some derivatives
-        sudo apt-get install -y hfsprogs || \
-            error "hfsprogs unavailable - ./mount-shared.sh will not work until it is installed"
     fi
 
     success "Required runtime dependencies are installed"
@@ -365,7 +362,7 @@ check_qemu_features() {
 
     header "Feature Check"
 
-    local version
+    local version too_old=false
     version=$(qemu_version "$qemu_m68k")
     if [[ -z "$version" ]]; then
         info "Could not read the QEMU version - not checked against ${QEMU_MIN_VERSION}"
@@ -373,7 +370,9 @@ check_qemu_features() {
         success "✓ Version supports all QemuMac features"
     else
         error "✗ QEMU ${version} is older than ${QEMU_MIN_VERSION} - run-mac.sh will refuse to launch"
-        error "  Re-run this installer and choose the source build to get the pinned release"
+        error "  Build a current one with:"
+        echo "  ./install-deps.sh --method stable --location local" >&2
+        too_old=true
     fi
 
     # 24-bit colour on the Quadra framebuffer
@@ -408,6 +407,8 @@ check_qemu_features() {
     else
         info "ATI Radeon 9700 PRO not in this build - Mac OS X 3D needs the Radeon source build"
     fi
+
+    [[ "$too_old" == false ]]
 }
 
 # $2 = "radeon" when the Radeon build was installed, which must then have it.

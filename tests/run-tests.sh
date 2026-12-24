@@ -766,8 +766,113 @@ test_first_boot_help() {
     out=$(run_mac_stderr --config "$conf" --iso iso/software-database.json --boot-from-cd)
     assert_contains "$(tail -n 8 <<<"$out")" "Initialise the hard disk" \
         "they are printed just before QEMU starts"
+    printf 'system' > vms/_test_first/hdd.qcow2
     out=$(run_mac_stderr --config "$conf")
-    assert_not_contains "$out" "new hard disk is empty" "and only on the first boot"
+    assert_not_contains "$out" "hard disk is empty" "and only on the first boot"
+
+    # Two blank disks look alike in an installer: their sizes are given.
+    printf 'installer' > iso/_test_cd.iso
+    truncate_disk=$(mktemp -d)/shared.img
+    dd if=/dev/zero of="$truncate_disk" bs=1048576 count=3 2>/dev/null
+    conf=$(make_vm sizes 'ARCH="ppc"' 'HD_IMAGE="vms/_test_sizes/hdd.qcow2"' 'HD_SIZE="7G"' \
+        "SHARED_DISK=\"$truncate_disk\"")
+    out=$(run_mac_stderr --config "$conf" --iso iso/_test_cd.iso --boot-from-cd)
+    assert_contains "$out" "the hard disk is the 7G one, the 3M one is the shared disk" \
+        "the two disks are told apart by size"
+    rm -rf iso/_test_cd.iso "$(dirname "$truncate_disk")"
+}
+
+# printed <text>: the first command in it, exactly as it was printed.
+printed() {
+    grep -o "$1.*\$" | head -n1
+}
+
+# Every command the scripts advise is run here just as printed.
+test_printed_commands() {
+    suite "printed commands work as printed" || return 0
+
+    local out cmd conf box dir="vms/_test printed"
+    out=$(run_mac_stderr --create-config "_test printed" --arch ppc)
+    cmd=$(printed '\./run-mac\.sh --config' <<<"$out")
+    assert_contains "$(run_mac_stderr --config "$dir/_test printed.conf")" "installer" \
+        "a VM with no installer says so"
+    out=$(PATH="$STUB_DIR:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$STUB_DIR/no-install" bash -c "$cmd" 2>/dev/null)
+    assert_contains "$out" "_test printed/hdd.qcow2" "the command after --create-config starts that VM"
+
+    rm -f "$dir/hdd.qcow2"
+    out=$(run_mac_stderr --config "$dir/_test printed.conf")
+    cmd=$(printed '\./run-mac\.sh --config' <<<"$out")
+    printf 'installer' > CD.iso
+    out=$(PATH="$STUB_DIR:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$STUB_DIR/no-install" bash -c "$cmd" 2>/dev/null)
+    assert_contains "$out" "CD.iso" "the advice for an empty disk attaches the CD"
+    assert_contains "$out" "drive=cd0,bootindex=1" "and boots from it"
+    rm -rf CD.iso "$dir"
+
+    box=$(tool_dir)
+    cp -R run-mac.sh install-deps.sh iso-downloader.sh lib iso "$box/"
+    out=$(cd "$box" && ./run-mac.sh </dev/null 2>&1)
+    cmd=$(printed '\./run-mac\.sh --create-config' <<<"$out")
+    (cd "$box" && printf '2\n1\n1\n\n' | PATH="$STUB_DIR:$PATH" bash -c "$cmd" >/dev/null 2>&1)
+    assert_eq "$(ls "$box/vms")" "my_mac" "the command offered when there is no VM makes one"
+
+    # What the installer is told to do is parsed by the installer itself.
+    sed '$d' "$box/install-deps.sh" > "$box/parse.sh"
+    printf 'local METHOD= INSTALL_TYPE= 2>/dev/null\nMETHOD= INSTALL_TYPE=\nparse_args "$@"\necho "$METHOD $INSTALL_TYPE"\n' \
+        > "$box/call.sh"
+    stub "$box/qemu-system-ppc" 'echo "QEMU emulator version 7.2.0"'
+    conf=$(make_vm old 'ARCH="ppc"' 'HD_IMAGE="vms/_test_old/hdd.qcow2"')
+    out=$(PATH="$box:$STUB_DIR:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$box/none" ./run-mac.sh --config "$conf" 2>&1)
+    cmd=$(printed '\./install-deps\.sh' <<<"$out")
+    cmd=${cmd#./install-deps.sh }
+    assert_eq "$(cd "$box" && bash -c "set -- $cmd; source ./parse.sh; METHOD= INSTALL_TYPE=; parse_args \"\$@\"; echo \$METHOD \$INSTALL_TYPE" 2>&1)" \
+        "stable local" "the advice for an old QEMU is what the installer takes"
+
+    conf=$(make_vm radeon 'ARCH="ppc"' 'HD_IMAGE="vms/_test_radeon/hdd.qcow2"' 'DISPLAY_GPU="radeon9700"')
+    stub "$box/uname" 'echo Darwin'
+    stub "$box/qemu-system-ppc" 'echo "QEMU emulator version 9.0.0"'
+    out=$(PATH="$box:$STUB_DIR:$PATH" OSTYPE=darwin QEMUMAC_QEMU_INSTALL_DIR="$STUB_DIR/no-install" \
+        ./run-mac.sh --config "$conf" 2>&1)
+    cmd=$(printed '\./install-deps\.sh' <<<"$out")
+    cmd=${cmd#./install-deps.sh }
+    assert_eq "$(cd "$box" && bash -c "set -- $cmd; source ./parse.sh; METHOD= INSTALL_TYPE=; parse_args \"\$@\"; echo \$METHOD \$INSTALL_TYPE" 2>&1)" \
+        "radeon local" "so is the advice for a missing Radeon build"
+
+    # install-deps.sh's next steps.
+    cp -R mount-shared.sh "$box/"
+    out=$(cd "$box" && bash -c 'source ./parse.sh >/dev/null 2>&1
+        install_runtime_dependencies() { :; }; install_qemu_from_packages() { :; }
+        verify_installation() { :; }; main --method packages' 2>&1)
+    assert_contains "$out" "./run-mac.sh --create-config my-vm" "the next steps are given"
+    rm -rf "$box/vms"
+    (cd "$box" && printf '2\n1\n1\n\n' | PATH="$STUB_DIR:$PATH" ./run-mac.sh --create-config my-vm >/dev/null 2>&1)
+    assert_eq "$(ls "$box/vms")" "my-vm" "the last step makes that VM"
+    for cmd in ./run-mac.sh ./iso-downloader.sh; do
+        out=$(cd "$box" && PATH="$STUB_DIR:$PATH" $cmd </dev/null 2>&1)
+        assert_contains "$out" "Exiting" "$cmd opens its menu"
+    done
+    rm -rf "$box" vms/_test_old vms/_test_radeon
+}
+
+# An installer that leaves a QEMU too old to use has not succeeded.
+test_install_old_qemu() {
+    suite "installing a QEMU that is too old" || return 0
+
+    local box out status=0
+    box=$(tool_dir)
+    cp -R install-deps.sh lib "$box/"
+    local name
+    for name in m68k ppc img; do
+        stub "$box/qemu-system-$name" 'case "$1" in --version) echo "QEMU emulator version 7.2.0" ;; esac'
+    done
+    mv "$box/qemu-system-img" "$box/qemu-img"
+    sed '$d' "$box/install-deps.sh" > "$box/lib.sh"
+    out=$(cd "$box" && PATH="$box:$PATH" bash -c 'source ./lib.sh
+        install_runtime_dependencies() { :; }; install_qemu_from_packages() { :; }
+        main --method packages' 2>&1) || status=$?
+    assert_eq "$status" "1" "the installer fails"
+    assert_contains "$out" "./install-deps.sh --method stable --location local" "and gives the next step"
+    assert_not_contains "$out" "Installation Complete" "and does not claim to be done"
+    rm -rf "$box"
 }
 
 test_minimal_config() {
@@ -1845,7 +1950,9 @@ test_radeon_gpu() {
     conf=$(make_vm gpu_nobuild "${base[@]}" 'HD_IMAGE="vms/_test_gpu_nobuild/hdd.qcow2"' \
         'DISPLAY_GPU="radeon9700"')
     err=$(QEMU_STUB_NO_RADEON=1 run_mac_stderr --config "$conf")
-    assert_contains "$err" "install-deps.sh" "a QEMU without the Radeon says how to get one"
+    local want='set DISPLAY_GPU="std"'
+    [[ "$(uname -s)" != "Darwin" ]] || want="--method radeon"
+    assert_contains "$err" "$want" "a QEMU without the Radeon says what to do"
     assert_file_missing "vms/_test_gpu_nobuild/hdd.qcow2" "and creates no disk"
 
     conf=$(make_vm gpu_m68k 'ARCH="m68k"' 'MACHINE_TYPE="q800"' 'RAM_SIZE="128M"' \
@@ -2584,6 +2691,8 @@ main() {
     test_already_running
     test_nothing_left_after_failure
     test_first_boot_help
+    test_printed_commands
+    test_install_old_qemu
     test_minimal_config
     test_create_config
     test_download_verification

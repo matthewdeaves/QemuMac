@@ -17,6 +17,9 @@ A source build takes 20 to 40 minutes and several GB. It is downloaded into
 `--yes`. A local build goes to `qemu-install/`, which `run-mac.sh` prefers over the QEMU
 on `PATH`. The script prints the commit it built.
 
+To build by hand on macOS, keep Apple's tools first: `PATH=/usr/bin:$PATH make`. Another
+Mac toolchain's `Rez` on `PATH` breaks the signing step. `install-deps.sh` handles this.
+
 ## Versions
 
 Both source builds are fixed to a commit and check it after downloading.

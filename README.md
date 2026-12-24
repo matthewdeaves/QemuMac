@@ -14,7 +14,8 @@ modern tools, put the result on the shared disk, and run it under Mac OS 7, 8, 9
 
 **You need**
 
-- macOS with [Homebrew](https://brew.sh) installed, or Ubuntu/Debian with `sudo`.
+- macOS with [Homebrew](https://brew.sh) installed, or Ubuntu 24.04 / Debian 13 or later with
+  `sudo`. Older releases ship a QEMU older than the 8.2 this needs.
 - `git`. On macOS, `xcode-select --install` provides it.
 - A desktop session: QEMU opens a window.
 - About 5 GB of free disk for the first VM. The download is about 600 MB.
@@ -41,16 +42,16 @@ shared disk, and boots from the CD.
 
 **At the first boot**, in the window that opens:
 
-1. Start Drive Setup and initialise the hard disk. It is new and blank.
-2. There is a second blank disk, the shared one. Initialise it too. Mac OS 7.6.1 offers no
-   choice of format; what it makes is what later systems call **Mac OS Standard**, which
-   your computer can read.
+1. Start Drive Setup and initialise the hard disk, the **2 GB** one.
+2. The **512 MB** disk is the shared one. Initialise it too. Mac OS 7.6.1 offers no choice of
+   format; what it makes is what later systems call **Mac OS Standard**, which your computer
+   can read.
 3. Run the installer and choose the hard disk.
 4. Shut down from the Finder's Special menu.
 5. Run `./run-mac.sh` again, choose the VM, then **None (Boot from hard disk)**.
 
-If you stop before installing, the empty hard disk is kept. Run again, pick the installer
-in the ISO list and boot from it.
+If you stop before initialising the hard disk, run again and the installer starts by itself.
+After that, choose the installer in the ISO list and boot from it.
 
 ## The VMs
 
@@ -64,6 +65,11 @@ in the ISO list and boot from it.
 | `power_mac_g4_tiger_3d` | Tiger with 3D graphics and sound (macOS, [Radeon build](#3d-acceleration-mac-os-x)) | 3.8 GB | 20 GB |
 
 The last column is the size the hard disk can grow to. It starts small.
+
+| Machine | Runs |
+|---|---|
+| Quadra 800 | Mac OS 7.1 to 8.1 |
+| Power Mac G4 | Mac OS 9 and Mac OS X up to 10.5 |
 
 ### First boot of the other VMs
 
@@ -107,8 +113,8 @@ The last column is the size the hard disk can grow to. It starts small.
 ## What gets installed
 
 `./install-deps.sh` installs QEMU, `jq`, `curl`, `unzip`, a tool to reach the shared disk
-(`hfsutils` on macOS, `hfsprogs` on Ubuntu) and, on Ubuntu, `lsof` to tell whether a disk
-is in use (macOS has it already). It offers your package manager, a source build of a
+(`hfsutils`, on macOS only; Ubuntu mounts it with its kernel) and, on Ubuntu, `lsof` to tell
+whether a disk is in use. It offers your package manager, a source build of a
 fixed QEMU release, and on macOS a build with the Radeon card. See
 [QEMU builds](docs/QEMU-BUILDS.md).
 
@@ -136,8 +142,12 @@ The shared disk is also the way to move files between VMs.
 
 Classic Mac files have a data fork and a resource fork. A copy from Ubuntu or macOS
 takes only the data, so an application arrives broken. Pack it first, as a `.sit` or
-MacBinary (`.bin`) file, and unpack it inside the guest with StuffIt Expander. Plain data
-files (text, source, pictures) copy as they are.
+MacBinary (`.bin`) file. Plain data files (text, source, pictures) copy as they are.
+
+To unpack inside the guest you need StuffIt Expander. With the VM shut down, run
+`./iso-downloader.sh --get stuffit_expander_55_img`: it lands on the shared disk as
+`stuffit_expander_5.5.img`. On Mac OS 7 to 9, open that image with Disk Copy (Mac OS 9 has
+it; for the Quadra it is on the Apple Legacy Recovery CD) and run the installer in it.
 
 ### One writer at a time
 
@@ -191,27 +201,6 @@ work.
 It needs a [source build](docs/QEMU-BUILDS.md). `run-mac.sh` will not start a Radeon VM
 on a QEMU without the card.
 
-## Installing an OS by hand
-
-To give a VM of your own a CD:
-
-```bash
-./run-mac.sh --create-config my_mac --arch ppc --installer none --description "OS 9"
-./iso-downloader.sh --get macos922
-./run-mac.sh --config vms/my_mac/my_mac.conf --iso "iso/MacOS 922 Universal.iso" --boot-from-cd
-```
-
-Initialise the hard disk, install, then start without `--boot-from-cd`.
-
-**Tip:** copy Disk Copy 6.3.3 from the Apple Legacy Recovery CD to your hard disk. It
-opens disk images in classic Mac OS.
-
-## Storage layout
-
-![Storage layout for m68k SCSI and PowerPC IDE virtual machines](docs/storage.svg)
-
-The Quadra uses SCSI disks and the Power Mac IDE disks.
-
 ## Tests
 
 ```bash
@@ -239,10 +228,6 @@ again, choose the installer and boot from it.
 
 **"needs a QEMU with the ati-radeon-9700 device".** Run `./install-deps.sh` and choose the
 Radeon build (Local), or set `DISPLAY_GPU="std"`.
-
-**Building QEMU fails at the last step on macOS with a `Rez` error.** Another Mac toolchain
-put its own `Rez` first on `PATH`. `install-deps.sh` handles this; for a hand build use
-`PATH=/usr/bin:$PATH make`.
 
 **Checksum mismatch.** The download is damaged or the file at the source has changed. Try
 again. If it persists, do not use the file until you have checked where it comes from.
