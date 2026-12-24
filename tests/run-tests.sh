@@ -2692,6 +2692,7 @@ test_mount_refusals() {
     assert_contains "$(env OSTYPE=darwin ./mount-shared.sh --help)" "hfsutils" "or, on macOS, the tools"
     out=$(env OSTYPE=darwin SHARED_DISK="$box/none.img" ./mount-shared.sh 2>&1)
     assert_contains "$out" "Run a VM first" "macOS says how a missing disk is made"
+    assert_contains "$(./iso-downloader.sh --get 2>&1)" "needs an item key" "--get alone is refused"
 
     : > "$box/mounted"
     assert_contains "$(linux_env "$box" ./mount-shared.sh 2>&1)" "To unmount, run" "a second mount is refused"
