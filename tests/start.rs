@@ -158,6 +158,9 @@ fn a_config_may_not_point_two_things_at_one_file() {
     s.installed("a", &[PPC, "SHARED_DISK=\"vms/a/hdd.qcow2\""]);
     s.run(&["run", "a"])
         .failed("HD_IMAGE and SHARED_DISK are the same file");
+    s.installed("c", &[M68K, "PRAM_FILE=\"one\"", "SHARED_DISK=\"one\""]);
+    s.run(&["run", "c"])
+        .failed("PRAM_FILE and SHARED_DISK are the same file");
     s.installed("b", &[M68K, "PRAM_FILE=\"vms/b/hdd.qcow2\""]);
     s.run(&["run", "b"])
         .failed("PRAM_FILE and HD_IMAGE are the same file");
@@ -519,12 +522,12 @@ fn a_printed_command_works_as_printed() {
 #[test]
 fn a_disk_size_that_cannot_be_made_is_named_and_leaves_nothing() {
     let s = Sandbox::new();
-    s.vm("big", &["ARCH=\"ppc\"", "HD_SIZE=\"99999999T\""]);
+    s.vm("big", &["ARCH=\"ppc\"", "HD_SIZE=\"2T\""]);
     s.stub(
         "qemu-img",
         "#!/bin/sh\n[ \"$1\" = create ] && { echo too large >&2; exit 1; }\nexit 0\n",
     );
-    s.run(&["run", "big"]).failed("HD_SIZE");
+    s.run(&["run", "big"]).failed("HD_SIZE").says("too large");
     assert!(!s.exists("home/shared/shared-disk.img"));
     assert!(!s.exists("home/vms/big/hdd.qcow2"));
 }
@@ -626,4 +629,25 @@ fn a_disk_already_in_a_folder_of_that_name_is_used() {
     s.file("home/~/disk.qcow2", "system");
     let ran = s.run(&["run", "p"]).ok();
     assert!(ran.out.contains("file=~/disk.qcow2,"), "{}", ran.out);
+}
+
+#[test]
+fn a_pram_that_cannot_be_used_stops_before_the_disk_is_made() {
+    let s = Sandbox::new();
+    s.vm("q", &[M68K, "PRAM_FILE=\"notes\""]);
+    s.file("home/notes", "not a PRAM");
+    s.run(&["run", "q"]).failed("notes");
+    assert!(!s.exists("home/vms/q/hdd.qcow2"));
+    assert!(!s.exists("home/shared/shared-disk.img"));
+}
+
+/// No AUDIO_BACKEND: PulseAudio where there is one, else no sound, not a
+/// QEMU that stops.
+#[test]
+fn linux_picks_sound_only_where_there_is_some() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    assert!(s.run(&["run", "p"]).ok().arg("none,id=audio0"));
+    s.stub("pactl", "#!/bin/sh\nexit 0\n");
+    assert!(s.run(&["run", "p"]).ok().arg("pa,id=audio0"));
 }

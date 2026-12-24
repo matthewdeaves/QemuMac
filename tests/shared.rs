@@ -3,6 +3,7 @@
 
 mod common;
 use common::{mac_disk, Sandbox};
+use qemumac::lock::DiskLock;
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
@@ -708,4 +709,27 @@ fn ctrl_c_at_a_question_ends_it_and_releases_the_disk() {
     assert_eq!(status.expect("Ctrl-C was ignored").code(), Some(130));
     assert_eq!(s.read("mnt/f"), b"old");
     assert!(!s.exists("mounted"));
+}
+
+/// Another command is copying to or from the disk: releasing it would cut that
+/// copy short.
+fn release_waits_its_turn(s: &Sandbox) {
+    s.run(&["shared", "mount"]).ok();
+    let copying = DiskLock::take(&s.path(DISK)).ok().expect("free");
+    s.run(&["shared", "release"])
+        .failed("The shared disk is in use");
+    drop(copying);
+    s.run(&["shared", "release"]).ok().says("released");
+}
+
+#[test]
+fn linux_release_does_not_cut_a_copy_short() {
+    let s = linux_box();
+    release_waits_its_turn(&s);
+}
+
+#[test]
+fn hfs_release_does_not_cut_a_copy_short() {
+    let Some(s) = hfs_box() else { return };
+    release_waits_its_turn(&s);
 }
