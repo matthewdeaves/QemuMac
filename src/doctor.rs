@@ -46,7 +46,9 @@ pub fn doctor(host: &Host, inside: bool) -> Result<()> {
     let vms = if inside { run::vms() } else { Vec::new() };
     for (name, path) in &vms {
         match run::start_problem(host, &path.to_string_lossy()) {
-            Ok(()) => report.ok(&format!("VM {name}")),
+            Ok(None) => report.ok(&format!("VM {name}")),
+            // Not a fault of this computer's setup, so not counted as one.
+            Ok(Some(why)) => Report::line("n/a", &format!("VM {name}: not available here. {why}")),
             Err(e) => report.problem(
                 "broken",
                 &format!("VM {name}: {e}"),

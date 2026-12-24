@@ -98,7 +98,7 @@ fn defaults_fill_what_is_not_said() {
     let c = load("c.conf", &minimal("RAM_SIZE=\"\""), HOME).unwrap();
     assert_eq!(c.machine_type, "mac99");
     assert_eq!((c.ram_size.as_str(), c.hd_size.as_str()), ("512M", "10G"));
-    assert_eq!(c.pram_file, "vms/a/pram.img");
+    assert_eq!(c.pram_file, "", "found when the VM starts");
     assert_eq!(c.shared_disk, DEFAULT_SHARED_DISK);
     assert_eq!(c.display_res, "1024x768x32");
     assert_eq!(c.mac_address, "");
@@ -110,7 +110,7 @@ fn defaults_fill_what_is_not_said() {
     assert_eq!(c.ram_size, "128M");
     assert_eq!(c.display_res, "1152x870x8");
     assert_eq!(c.mac_address, "08:00:07:12:34:56");
-    assert_eq!(c.pram_file, "./pram.img");
+    assert_eq!(c.hd_image, "disk");
 }
 
 #[test]

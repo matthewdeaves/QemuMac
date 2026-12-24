@@ -86,7 +86,7 @@ const SETTINGS: &[(&str, &str, &str, Check, &str)] = &[
         "1152x870x8",
         "1024x768x32",
         resolution,
-        "WIDTHxHEIGHTxDEPTH, such as 1024x768x32",
+        "WIDTHxHEIGHTxDEPTH, such as 1024x768x32, width and height up to 8192",
     ),
     ("DISPLAY_ZOOM", "true", "true", boolean, BOOLEANS),
     ("DISPLAY_SMOOTH", "false", "false", boolean, BOOLEANS),
@@ -111,6 +111,8 @@ const SETTINGS: &[(&str, &str, &str, Check, &str)] = &[
     ("DESCRIPTION", "", "", any, ""),
 ];
 
+/// No display is wider or taller, and QEMU takes no number a u32 cannot hold.
+const MAX_PIXELS: u32 = 8192;
 const SIZES: &str = "a number of K, M, G or T from 1M to 2T, such as 10G or 1.5G";
 const SCSI: &str = "0 to 6";
 const BOOLEANS: &str = "true or false";
@@ -182,7 +184,8 @@ fn scsi_id(v: &str) -> bool {
 
 fn resolution(v: &str) -> bool {
     let parts: Vec<&str> = v.split('x').collect();
-    parts.len() == 3 && parts.iter().all(|p| whole(p))
+    let dot = |p: &&str| whole(p) && p.parse::<u32>().is_ok_and(|n| n <= MAX_PIXELS);
+    parts.len() == 3 && parts[..2].iter().all(dot) && whole(parts[2])
 }
 
 fn audio_name(v: &str) -> bool {
@@ -396,14 +399,6 @@ pub fn default_of(name: &str, arch: Arch) -> &'static str {
         .map_or("", |s| if arch == Arch::M68k { s.1 } else { s.2 })
 }
 
-fn parent_of(path: &str) -> &str {
-    match path.rfind('/') {
-        Some(0) => "/",
-        Some(i) => &path[..i],
-        None => ".",
-    }
-}
-
 /// A path every tool takes for a path: a leading "-" reads as an option, and a
 /// colon before the first "/" as a protocol to QEMU.
 fn plain_path(path: String) -> String {
@@ -471,14 +466,15 @@ pub fn load(conf: &str, text: &str, home: &str) -> Result<Config> {
         default_installer: get("DEFAULT_INSTALLER"),
         description: get("DESCRIPTION"),
     };
-    if c.pram_file.is_empty() {
-        c.pram_file = format!("{}/pram.img", parent_of(&c.hd_image));
-    }
     if c.shared_disk.is_empty() {
         c.shared_disk = DEFAULT_SHARED_DISK.into();
     }
+    // An unset PRAM_FILE stays unset: which file it then is depends on what is
+    // there when the VM starts.
     for path in [&mut c.hd_image, &mut c.pram_file, &mut c.shared_disk] {
-        *path = plain_path(std::mem::take(path));
+        if !path.is_empty() {
+            *path = plain_path(std::mem::take(path));
+        }
     }
     check_machine(conf, &c)?;
     check_agreement(conf, &c)?;

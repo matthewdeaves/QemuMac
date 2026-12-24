@@ -12,7 +12,7 @@ struct Case {
 }
 
 const PPC: &str = "ARCH=ppc\nHD_IMAGE=vms/p/hdd.qcow2\n";
-const M68K: &str = "ARCH=m68k\nHD_IMAGE=vms/q/hdd.qcow2\n";
+const M68K: &str = "ARCH=m68k\nHD_IMAGE=vms/q/hdd.qcow2\nPRAM_FILE=vms/q/pram.img\n";
 
 fn case(conf: &'static str) -> Case {
     Case {

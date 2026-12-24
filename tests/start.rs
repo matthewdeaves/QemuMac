@@ -15,13 +15,13 @@ fn a_quadra_starts() {
     for a in [
         "q800,audiodev=audio0",
         "roms/800.ROM",
-        "file=vms/q/pram.img,format=raw,if=mtd",
+        "file=vms/q/hdd.qcow2.pram,format=raw,if=mtd",
     ] {
         assert!(ran.arg(a), "{a}\n{}", ran.out);
     }
     assert!(ran.arg("scsi-hd,scsi-id=6,drive=hd0"));
     assert!(ran.arg("scsi-hd,scsi-id=4,drive=shared0"));
-    let pram = s.read("home/vms/q/pram.img");
+    let pram = s.read("home/vms/q/hdd.qcow2.pram");
     assert_eq!(pram.len(), 256);
     assert_eq!(&pram[120..124], &[0xff, 0xff, 0xff, 0xd9]);
     assert!(s.exists("home/shared/shared-disk.img"), "made on first use");
@@ -34,7 +34,7 @@ fn a_powermac_starts_without_rom_or_pram() {
     fs::remove_file(s.path("home/roms/800.ROM")).unwrap();
     let ran = s.run(&["run", "p"]).ok();
     assert!(ran.arg("mac99,via=pmu") && !ran.arg("roms/800.ROM"));
-    assert!(!s.exists("home/vms/p/pram.img"));
+    assert!(!s.exists("home/vms/p/hdd.qcow2.pram"));
 }
 
 #[test]
@@ -65,11 +65,15 @@ fn booting_from_the_cd() {
         .ok();
     assert!(ran.arg("scsi-cd,scsi-id=3,drive=cd0"));
     assert_eq!(
-        &s.read("home/vms/q/pram.img")[120..124],
+        &s.read("home/vms/q/hdd.qcow2.pram")[120..124],
         &[0xff, 0xff, 0xff, 0xdc]
     );
     s.run(&["run", "q"]).ok();
-    assert_eq!(s.read("home/vms/q/pram.img")[123], 0xd9, "and back again");
+    assert_eq!(
+        s.read("home/vms/q/hdd.qcow2.pram")[123],
+        0xd9,
+        "and back again"
+    );
     s.run(&["run", "q", "--boot-from-cd"]).failed("needs a CD");
     s.run(&["run", "q", "--iso", "none.iso"])
         .failed("not found");
@@ -471,7 +475,7 @@ fn the_oldest_version_starts_and_an_unreadable_one_does_not_block() {
 fn a_socket_left_by_an_earlier_run_is_removed_and_nothing_else() {
     let s = Sandbox::new();
     s.installed("p", &[PPC]);
-    let socket = "home/vms/p/monitor.sock";
+    let socket = "home/vms/p/hdd.qcow2.sock";
     drop(std::os::unix::net::UnixListener::bind(s.path(socket)).unwrap());
     s.run(&["run", "p"]).ok();
     assert!(!s.exists(socket));
@@ -591,4 +595,35 @@ fn a_running_vm_that_has_the_shared_disk_is_named() {
     s.run(&["shared", "mount"])
         .failed("VM 'tiger' is running with it")
         .says("shut down the Mac in it");
+}
+
+/// Nothing that QEMU would refuse, or that would be made in the wrong place, is
+/// found out after a disk has been made.
+#[test]
+fn a_path_or_display_no_start_can_use_stops_before_any_disk() {
+    let s = Sandbox::new();
+    let long = format!("HD_IMAGE=\"{}/hdd.qcow2\"", "d".repeat(100));
+    for (vm, line, said) in [
+        ("home", "HD_IMAGE=~bob/disk.qcow2", "is not expanded"),
+        ("quoted", "HD_IMAGE=\"~/disk.qcow2\"", "is not expanded"),
+        ("shared", "SHARED_DISK=~bob/shared.img", "is not expanded"),
+        ("long", long.as_str(), "too long"),
+        ("wide", "DISPLAY_RES=\"99999x768x32\"", "up to 8192"),
+    ] {
+        s.vm(vm, &[PPC, line]);
+        s.run(&["run", vm]).failed(said);
+        assert_eq!(s.names(&format!("home/vms/{vm}")), [format!("{vm}.conf")]);
+    }
+    assert!(!s.exists("home/~bob") && !s.exists("home/~"));
+    assert!(!s.exists("home/shared"));
+}
+
+/// An earlier QemuMac may have made a disk in a folder of such a name.
+#[test]
+fn a_disk_already_in_a_folder_of_that_name_is_used() {
+    let s = Sandbox::new();
+    s.vm("p", &[PPC, "HD_IMAGE=\"~/disk.qcow2\""]);
+    s.file("home/~/disk.qcow2", "system");
+    let ran = s.run(&["run", "p"]).ok();
+    assert!(ran.out.contains("file=~/disk.qcow2,"), "{}", ran.out);
 }

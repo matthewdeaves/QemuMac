@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::Kind;
 
 /// A first use that stops part way leaves no folder, so the next one does it
 /// all.
@@ -18,4 +19,20 @@ fn a_folder_is_made_whole_or_not_at_all() {
     new_folder(&folder, &whole).unwrap();
     assert_eq!(fs::read(folder.join("a")).unwrap(), b"1");
     fs::remove_dir_all(root).unwrap();
+}
+
+/// What the shipped configs name is there to be downloaded.
+#[test]
+fn every_shipped_vm_loads_and_names_an_installer_that_exists() {
+    let db = Database::load(crate::db::BUILT_IN, None).unwrap();
+    for (name, bytes) in SHIPPED_VMS {
+        let text = std::str::from_utf8(bytes).unwrap();
+        let config = crate::config::load(name, text, "/home/u").unwrap();
+        let key = config.default_installer;
+        if !key.is_empty() {
+            let item = db.find(&key, Kind::Cd);
+            assert!(item.is_some(), "{name}: {key}");
+            item.unwrap().require_download_fields().unwrap();
+        }
+    }
 }

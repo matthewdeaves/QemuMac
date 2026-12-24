@@ -220,7 +220,7 @@ WRAP
         || { cat "$log.again"; kill "$pid"; fail "the second start was refused for another reason"; }
 
     shot="$rec/screen.ppm"
-    ( printf 'screendump %s\nquit\n' "$shot"; sleep 5 ) | nc -U "vms/$name/monitor.sock" >/dev/null || true
+    ( printf 'screendump %s\nquit\n' "$shot"; sleep 5 ) | nc -U "vms/$name/hdd.qcow2.sock" >/dev/null || true
     for _ in $(seq 30); do
         kill -0 "$pid" 2>/dev/null || break
         sleep 1

@@ -260,11 +260,31 @@ fn doctor_ends_with_a_verdict_and_the_next_step() {
     s.vm("s", &["ARCH=\"m68k\"", "AUDIO_BACKEND=\"nosuch\""]);
     s.vm("t", &["ARCH=\"ppc\"", "HD_IMAGE=\"vms\""]);
     s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["doctor"])
-        .failed("broken  VM r")
+        .failed("n/a     VM r: not available here")
         .says("broken  VM s")
         .says("broken  VM t")
         .says("ok      VM a")
-        .says("3 problems. Next: put right what is said above about VM r");
+        .says("2 problems. Next: put right what is said above about VM s");
+}
+
+#[test]
+fn doctor_on_a_healthy_install_is_ready_with_the_shipped_vms() {
+    let s = Sandbox::new();
+    for tool in ["sudo", "mount", "umount", "mountpoint"] {
+        s.stub(tool, "#!/bin/sh\nexit 0\n");
+    }
+    s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["list"]).ok();
+    std::fs::remove_dir(s.path("home/vms")).unwrap();
+    s.run(&["list"]).ok();
+    s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["doctor"])
+        .ok()
+        .says("n/a     VM power_mac_g4_tiger_3d: not available here")
+        .says("All is ready.");
+    // A default installer that no list has is a fault of the config.
+    s.vm("z", &["ARCH=\"ppc\"", "DEFAULT_INSTALLER=\"nonsense\""]);
+    s.run(&["doctor"])
+        .failed("broken  VM z")
+        .says("not in the software database");
 }
 
 #[test]

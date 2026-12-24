@@ -149,10 +149,8 @@ fn require_version(bin: &str) -> Result<()> {
     Ok(())
 }
 
-/// Checked before any disk exists, so a missing build cannot leave a VM looking
-/// installed.
-fn require_radeon(host: &Host, conf: &str, bin: &str) -> Result<()> {
-    require_radeon_card(host, conf, bin)?;
+/// The card's firmware, put in place if this folder does not have it yet.
+fn require_radeon_firmware() -> Result<()> {
     catalog::radeon_firmware()?;
     for name in qemu::RADEON_FILES {
         let path = format!("{}/{name}", qemu::RADEON_DIR);
@@ -163,22 +161,23 @@ fn require_radeon(host: &Host, conf: &str, bin: &str) -> Result<()> {
     Ok(())
 }
 
-fn require_radeon_card(host: &Host, conf: &str, bin: &str) -> Result<()> {
-    if !qemu::has_radeon(&probe(bin, &["-device", "help"])) {
-        let how = if host.macos {
-            format!(
-                "Build one with:\n  {} install --method radeon --location local",
-                ui::me()
-            )
-        } else {
-            format!("That build is for macOS: set DISPLAY_GPU=\"std\" in {conf}.")
-        };
-        crate::fail!(
-            "DISPLAY_GPU=\"radeon9700\" needs a QEMU with the {} device, and '{bin}' does not have it.\n{how}",
-            qemu::RADEON_DEVICE
-        );
+/// Why this QEMU cannot offer the card the config asks for, if it cannot.
+fn radeon_missing(host: &Host, conf: &str, c: &Config, bin: &str) -> Option<String> {
+    if !c.radeon || qemu::has_radeon(&probe(bin, &["-device", "help"])) {
+        return None;
     }
-    Ok(())
+    let how = if host.macos {
+        format!(
+            "Build one with:\n  {} install --method radeon --location local",
+            ui::me()
+        )
+    } else {
+        format!("That build is for macOS: set DISPLAY_GPU=\"std\" in {conf}.")
+    };
+    Some(format!(
+        "DISPLAY_GPU=\"radeon9700\" needs a QEMU with the {} device, and '{bin}' does not have it.\n{how}",
+        qemu::RADEON_DEVICE
+    ))
 }
 
 fn require_disk_file(c: &Config) -> Result<()> {
@@ -189,20 +188,67 @@ fn require_disk_file(c: &Config) -> Result<()> {
     Ok(())
 }
 
-/// What would stop a start of this VM and can be seen without changing
-/// anything.
-pub fn start_problem(host: &Host, conf: &str) -> Result<()> {
+/// A "~user", or a "~/" inside quotes, is not expanded: the disk would be made
+/// blank in a folder of that name. One that is there already is used.
+fn require_expanded(conf: &str, c: &Config) -> Result<()> {
+    for (name, path) in [
+        ("HD_IMAGE", &c.hd_image),
+        ("PRAM_FILE", &c.pram_file),
+        ("SHARED_DISK", &c.shared_disk),
+    ] {
+        if path.starts_with('~') && !files::occupied(Path::new(path)) {
+            crate::fail!(
+                "Config '{conf}': {name}=\"{path}\" is not expanded. Write the whole path, or $HOME/ and the rest."
+            );
+        }
+    }
+    Ok(())
+}
+
+/// QEMU's monitor, beside the hard disk and named for it, so that two disks in
+/// one folder never share one.
+fn monitor_socket(c: &Config) -> String {
+    format!("{}.sock", c.hd_image)
+}
+
+/// The system holds a socket's path in a small fixed space, and QEMU gives up
+/// on a longer one when the disks have already been made.
+fn require_socket_path(host: &Host, conf: &str, c: &Config) -> Result<()> {
+    let most = if host.macos { 103 } else { 107 };
+    let socket = monitor_socket(c);
+    if socket.len() > most {
+        crate::fail!(
+            "Config '{conf}': the path of HD_IMAGE is too long: '{socket}' has {} characters and may have {most}. Use a shorter path.",
+            socket.len()
+        );
+    }
+    Ok(())
+}
+
+/// Everything that would stop a start and can be seen without changing
+/// anything. `run` and `doctor` both ask here. Some: the config is sound, but
+/// asks for a card this QEMU does not have.
+fn preflight(host: &Host, conf: &str, c: &Config, bin: &str) -> Result<Option<String>> {
+    require_version(bin)?;
+    require_audiodev(conf, c, bin)?;
+    require_disk_file(c)?;
+    require_expanded(conf, c)?;
+    require_socket_path(host, conf, c)?;
+    Ok(radeon_missing(host, conf, c, bin))
+}
+
+/// What `doctor` says of a VM: broken, not available on this computer, or fine.
+pub fn start_problem(host: &Host, conf: &str) -> Result<Option<String>> {
     let config = load_config(conf)?;
     let name = format!("qemu-system-{}", config.arch.name());
     let Some(bin) = local_or_path(host, &name) else {
         crate::fail!("needs {name}, which is not installed");
     };
-    require_version(&bin)?;
-    if config.radeon {
-        require_radeon_card(host, conf, &bin)?;
+    let key = &config.default_installer;
+    if !key.is_empty() && catalog::database()?.find(key, Kind::Cd).is_none() {
+        crate::fail!("DEFAULT_INSTALLER=\"{key}\" in {conf} is not in the software database");
     }
-    require_audiodev(conf, &config, &bin)?;
-    require_disk_file(&config)
+    preflight(host, conf, &config, &bin)
 }
 
 /// A backend this QEMU was not built with stops it after the disks are made.
@@ -316,6 +362,40 @@ fn require_free_port(conf: &str, c: &Config) -> Result<()> {
 struct Media {
     cd: Option<String>,
     boot_cd: bool,
+}
+
+/// The PRAM file beside a disk, used when the config names none: the disk's
+/// own, or the pram.img that was there first, for one VM at a time.
+fn claim_pram(conf: &str, c: &mut Config) -> Result<DiskLock> {
+    let take = |path: &str| {
+        files::ensure_directory(files::parent(Path::new(path)))?;
+        Ok::<_, Fail>(DiskLock::take(Path::new(path)))
+    };
+    let named = !c.pram_file.is_empty();
+    if !named {
+        let own = format!("{}.pram", c.hd_image);
+        let shared = files::parent(Path::new(&c.hd_image)).join("pram.img");
+        let shared = shared.to_string_lossy().into_owned();
+        c.pram_file = own.clone();
+        if !files::occupied(Path::new(&own)) && files::occupied(Path::new(&shared)) {
+            if let Ok(lock) = take(&shared)? {
+                c.pram_file = shared;
+                check_files_differ(conf, c)?;
+                return Ok(lock);
+            }
+            ui::info(&format!(
+                "Another running VM has {shared}: this one gets its own."
+            ));
+        }
+    }
+    check_files_differ(conf, c)?;
+    take(&c.pram_file)?.map_err(|r| {
+        Fail::new(format!(
+            "PRAM_FILE '{}' of {conf} is in use by another VM. {} Give each VM its own.",
+            c.pram_file,
+            r.why()
+        ))
+    })
 }
 
 struct Vm<'a> {
@@ -544,19 +624,22 @@ impl Vm<'_> {
     }
 
     /// Check, prepare, and become QEMU. Returns only on failure.
-    fn start(&self, mut media: Media) -> Result<()> {
-        let c = &self.config;
-        require_version(&self.qemu.bin)?;
-        if c.radeon {
-            require_radeon(self.host, &self.conf, &self.qemu.bin)?;
+    fn start(mut self, mut media: Media) -> Result<()> {
+        if let Some(why) = preflight(self.host, &self.conf, &self.config, &self.qemu.bin)? {
+            return Err(Fail::new(why));
         }
-        require_audiodev(&self.conf, c, &self.qemu.bin)?;
+        if self.config.radeon {
+            require_radeon_firmware()?;
+        }
 
-        require_disk_file(c)?;
+        let mut locks = vec![lock_vm(&self.config)?];
+        refuse_if_running(self.host, &self.config)?;
+        require_free_port(&self.conf, &self.config)?;
+        if self.config.arch == Arch::M68k {
+            locks.push(claim_pram(&self.conf, &mut self.config)?);
+        }
+        let c = &self.config;
         let hd = Path::new(&c.hd_image);
-        let lock = lock_vm(c)?;
-        refuse_if_running(self.host, c)?;
-        require_free_port(&self.conf, c)?;
         let create = !files::occupied(hd);
         let new_vm = needs_install(&self.qemu.img, &c.hd_image);
         // The disk is made last: what fails here leaves nothing behind.
@@ -588,20 +671,21 @@ impl Vm<'_> {
             self.create_image("qcow2", &c.hd_image, &c.hd_size, "HD_SIZE")?;
         }
         let shared = self.shared_disk()?;
-        self.exec(media, new_vm, lock, shared)
+        self.exec(media, new_vm, locks, shared)
     }
 
     fn exec(
         &self,
         media: Media,
         new_vm: bool,
-        lock: DiskLock,
+        mut locks: Vec<DiskLock>,
         shared: std::result::Result<DiskLock, String>,
     ) -> Result<()> {
         let c = &self.config;
         let bin = &self.qemu.bin;
-        // Beside the hard disk, which one VM at a time starts, so no two share it.
-        let socket = files::parent(Path::new(&c.hd_image)).join("monitor.sock");
+        // One of this name is left by an earlier run of this disk, which is
+        // locked: nothing else is listening on it.
+        let socket = monitor_socket(c);
         if fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
             let _ = fs::remove_file(&socket);
         }
@@ -649,7 +733,7 @@ impl Vm<'_> {
                 screamer,
             },
             binary: bin,
-            monitor_socket: &socket.to_string_lossy(),
+            monitor_socket: &socket,
             shared_disk: shared.is_ok().then_some(c.shared_disk.as_str()),
             cd: media.cd.as_deref(),
             boot_cd: media.boot_cd,
@@ -658,15 +742,16 @@ impl Vm<'_> {
         if new_vm {
             self.first_boot_help(&media, shared.is_ok());
         }
-        if let Err(warning) = &shared {
-            ui::error(warning);
+        match shared {
+            Ok(lock) => locks.push(lock),
+            Err(warning) => ui::error(&warning),
         }
+        proc::check_interrupt()?;
         ui::info("Starting QEMU...");
         ui::plain("---");
-        let keep = || "Could not hand the disk lock to QEMU".to_string();
-        lock.keep_across_exec().context(keep)?;
-        if let Ok(shared) = &shared {
-            shared.keep_across_exec().context(keep)?;
+        for lock in &locks {
+            let keep = || "Could not hand the disk lock to QEMU".to_string();
+            lock.keep_across_exec().context(keep)?;
         }
         let error = Command::new(&line[0]).args(&line[1..]).exec();
         Err(Fail::new(format!("Could not start {bin}: {error}")))

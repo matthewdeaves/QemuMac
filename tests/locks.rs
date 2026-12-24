@@ -115,10 +115,10 @@ fn a_running_vm_is_not_started_again_and_the_lock_ends_with_it() {
     s.installed("q", &["ARCH=\"m68k\""]);
     let running = Running::start(&s, "q");
     // The stub has no file open: only the lock kept across exec protects.
-    let pram = s.read("home/vms/q/pram.img");
+    let pram = s.read("home/vms/q/hdd.qcow2.pram");
     s.run(&["run", "q", "--iso", "vms/q/q.conf", "--boot-from-cd"])
         .failed("being started or is running already");
-    assert_eq!(s.read("home/vms/q/pram.img"), pram, "not patched");
+    assert_eq!(s.read("home/vms/q/hdd.qcow2.pram"), pram, "not patched");
     drop(running);
     s.run(&["run", "q"]).ok();
 }
@@ -300,4 +300,58 @@ fn fuser_answers_when_there_is_no_lsof() {
     assert!(only_stubs(&s).contains("already running"));
     s.stub("fuser", "#!/bin/sh\necho 'cannot stat' >&2; exit 1\n");
     assert!(only_stubs(&s).contains("Cannot tell"));
+}
+
+/// Two VMs whose disks are in one folder, as a user may arrange them. Neither
+/// may write the other's PRAM or take its socket.
+#[test]
+fn two_disks_in_one_folder_share_no_pram_and_no_socket() {
+    let s = Sandbox::new();
+    for vm in ["a", "b"] {
+        let disk = format!("HD_IMAGE=\"disks/{vm}.qcow2\"");
+        s.vm(vm, &["ARCH=\"m68k\"", &disk]);
+        s.file(&format!("home/disks/{vm}.qcow2"), "system");
+    }
+    // Left by an earlier QemuMac, which gave both this one file.
+    s.file("home/disks/pram.img", [7u8; 256]);
+    let _running = Running::start(&s, "a");
+    let first = s.read("home/disks/pram.img");
+    assert_eq!(first[123], 0xd9, "a has the file that was there");
+    s.file("cd.iso", "cd");
+    let ran = s
+        .run(&["run", "b", "--iso", "cd.iso", "--boot-from-cd"])
+        .ok()
+        .says("gets its own");
+    assert!(
+        ran.arg("file=disks/b.qcow2.pram,format=raw,if=mtd"),
+        "{}",
+        ran.out
+    );
+    assert!(ran.out.contains("unix:disks/b.qcow2.sock,"), "{}", ran.out);
+    assert_eq!(s.read("home/disks/pram.img"), first, "a's was not patched");
+    // From then on b has its own, whether a runs or not.
+    drop(_running);
+    let ran = s.run(&["run", "b"]).ok();
+    assert!(
+        ran.arg("file=disks/b.qcow2.pram,format=raw,if=mtd"),
+        "{}",
+        ran.out
+    );
+}
+
+/// A PRAM_FILE that two configs name is one Mac's at a time.
+#[test]
+fn a_named_pram_file_is_used_by_one_vm_at_a_time() {
+    let s = Sandbox::new();
+    for vm in ["a", "b"] {
+        s.installed(vm, &["ARCH=\"m68k\"", "PRAM_FILE=\"common.pram\""]);
+    }
+    let running = Running::start(&s, "a");
+    let pram = s.read("home/common.pram");
+    s.file("cd.iso", "cd");
+    s.run(&["run", "b", "--iso", "cd.iso", "--boot-from-cd"])
+        .failed("is in use by another VM");
+    assert_eq!(s.read("home/common.pram"), pram, "not patched");
+    drop(running);
+    s.run(&["run", "b"]).ok();
 }

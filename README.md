@@ -181,7 +181,8 @@ shared disk if a VM or the host has it. If it cannot tell, it leaves the disk al
 It also refuses to start a VM that is already running.
 
 A `<disk>.qemumac.lock` file sits beside each disk that has been used. The lock is the
-operating system's and ends with the VM, however it ends; the empty file stays.
+operating system's and ends with the VM, however it ends. The file stays; all it holds is the
+number of the last process that took the lock.
 
 ## Downloading software
 

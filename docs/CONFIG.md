@@ -24,7 +24,7 @@ is made, with a message naming the file and the setting.
 | `MACHINE_TYPE` | `q800` (m68k), `mac99` (ppc) | QEMU machine; no other value works |
 | `RAM_SIZE` | `128M` (m68k), `512M` (ppc) | Memory: a number, then `M` or `G`. At most `1024M` (m68k), `2048M` (ppc) |
 | `HD_SIZE` | `2G` (m68k), `10G` (ppc) | Size of the hard disk when it is made: a number, then `K`, `M`, `G` or `T` |
-| `PRAM_FILE` | `pram.img` beside `HD_IMAGE` | m68k only |
+| `PRAM_FILE` | see below | m68k only; one running VM at a time |
 | `HD_SCSI_ID` | `6` | m68k only. The three SCSI IDs are 0 to 6 and all different |
 | `CD_SCSI_ID` | `3` | m68k only |
 | `SHARED_SCSI_ID` | `4` | m68k only |
@@ -33,7 +33,7 @@ is made, with a message naming the file and the setting.
 | `DESCRIPTION` | none | Shown in the VM menu |
 | `SHARED_DISK` | `shared/shared-disk.img` | A shared disk for this VM alone |
 | `SHARED_DISK_SIZE` | `512M` | Size when it is made: a number, then `K`, `M` or `G` |
-| `DISPLAY_RES` | `1152x870x8` (m68k), `1024x768x32` (ppc) | Width x height x colour depth (ppc depths: 8, 16, 32) |
+| `DISPLAY_RES` | `1152x870x8` (m68k), `1024x768x32` (ppc) | Width x height x colour depth; width and height up to 8192 (ppc depths: 8, 16, 32) |
 | `DISPLAY_ZOOM` | `true` | `true` or `false`. Resizable window that scales the guest (macOS) |
 | `DISPLAY_SMOOTH` | `false` | Smooth scaling (macOS, QEMU 9.0 or later) |
 | `DISPLAY_FULLSCREEN` | `false` | Start full screen |
@@ -42,11 +42,15 @@ is made, with a message naming the file and the setting.
 | `KEYBOARD_SWAP_OPT_CMD` | `false` | macOS: swap Option and Command, for a PC keyboard |
 | `AUDIO_BACKEND` | chosen for you | `coreaudio` on macOS; PulseAudio or PipeWire, ALSA or `none` on Linux |
 
+Without `PRAM_FILE` a 68k Mac keeps its PRAM in `<HD_IMAGE>.pram`. A `pram.img` that is
+already beside the disk is used instead, unless a running VM has it; then this VM gets
+its own and keeps it. QEMU's monitor socket is `<HD_IMAGE>.sock`.
+
 A VM with its own `SHARED_DISK` needs the same value for the host tools, which take it as `--disk` (or from the `SHARED_DISK`
 environment variable):
 
 ```bash
-qemumac shared mount --disk vms/my_mac/shared.img
+./qemumac shared mount --disk vms/my_mac/shared.img
 ```
 
 ## Display
