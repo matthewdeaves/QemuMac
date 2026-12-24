@@ -206,8 +206,8 @@ A VM's settings are in that file. They are listed in the
 ## 3D acceleration (Mac OS X)
 
 On macOS, `DISPLAY_GPU="radeon9700"` gives the Power Mac an ATI Radeon 9700 in place of
-plain VGA. Mac OS X's own drivers run it, so OpenGL games, Quartz Extreme and Core Image
-work.
+plain VGA, driven by Mac OS X's own drivers, for OpenGL games, Quartz Extreme and Core
+Image. Read [what has been tested](docs/QEMU-BUILDS.md#the-radeon-build) first.
 
 ```bash
 ./qemumac install     # choose the Radeon 9700 build, then Local

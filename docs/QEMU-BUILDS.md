@@ -31,8 +31,8 @@ Mac toolchain's `Rez` on `PATH` breaks the signing step. `qemumac install` handl
 ## The Radeon build
 
 The card is not in upstream QEMU. It lives on the `radeon-9700` branch of
-[matthewdeaves/qemu](https://github.com/matthewdeaves/qemu/tree/radeon-9700), on top of a
-QEMU release, from [ppcosxkvm](https://github.com/matthewdeaves/ppcosxkvm) and
+[matthewdeaves/qemu](https://github.com/matthewdeaves/qemu/tree/radeon-9700), on top of
+QEMU 11.2, from [ppcosxkvm](https://github.com/matthewdeaves/ppcosxkvm) and
 [PowerEmu](https://github.com/Spartan0285/PowerEmu).
 
 - The 3D engine is translated to Metal, so the build is offered on macOS only (developed
@@ -41,4 +41,9 @@ QEMU release, from [ppcosxkvm](https://github.com/matthewdeaves/ppcosxkvm) and
 - It fixes two Cocoa window faults: the window opens at the guest's size, and shutting a
   guest down no longer crashes QEMU.
 - The firmware it needs is in `roms/radeon/` (see its `README.md`) and built into `qemumac`.
-- Tested with Tiger 10.4.11.
+- Tested on the pinned commit:
+  - Mac OS 9 with the Radeon attached reached the desktop on Linux. This was before the
+    last BAT fixes in the branch.
+  - Tiger with the Radeon hangs at the grey spinner with the software renderer, before
+    and after those fixes.
+  - The Metal renderer is proved only by the fork's macOS build and its offline tests.

@@ -52,7 +52,7 @@ fn log(s: &Sandbox) -> String {
 }
 
 const STABLE: &str = "88504569ca0b866453260fbc01f7990bbbf40b47";
-const RADEON: &str = "d02ad6fcd318218202e9e833d566d95665abcee5";
+const RADEON: &str = "623dde310df5666b3673222b0f1710b44ed8e2ba";
 
 #[test]
 fn packages_on_macos() {

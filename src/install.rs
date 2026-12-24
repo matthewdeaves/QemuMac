@@ -15,10 +15,10 @@ const STABLE_REPO: &str = "https://gitlab.com/qemu-project/qemu.git";
 const STABLE_TAG: &str = "v11.2.0";
 /// What STABLE_TAG named when it was tested; a moved tag is refused.
 const STABLE_COMMIT: &str = "88504569ca0b866453260fbc01f7990bbbf40b47";
-// startergo/qemu-screamer-nixos (QEMU 11.1, Radeon 9700 and Screamer sound)
-// plus one build fix for stock Xcode. Pinned: see docs/QEMU-BUILDS.md.
+// The radeon-9700 branch of matthewdeaves/qemu: QEMU 11.2 with the Radeon 9700
+// and Screamer sound. Pinned: what was tested is in docs/QEMU-BUILDS.md.
 const RADEON_REPO: &str = "https://github.com/matthewdeaves/qemu.git";
-const RADEON_COMMIT: &str = "d02ad6fcd318218202e9e833d566d95665abcee5";
+const RADEON_COMMIT: &str = "623dde310df5666b3673222b0f1710b44ed8e2ba";
 const SOURCE: &str = "qemu-source";
 
 const MAC_BUILD: &str = "libffi gettext glib pkg-config pixman ninja meson";
