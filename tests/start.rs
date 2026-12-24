@@ -678,8 +678,10 @@ fn an_audio_backend_matters_only_where_there_is_a_sound_chip() {
     let s = Sandbox::new();
     s.installed("p", &[PPC, "AUDIO_BACKEND=\"alsa\""]);
     s.run(&["run", "p"]).failed("AUDIO_BACKEND=\"alsa\"");
-    s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["run", "p"])
+    let ran = s
+        .run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["run", "p"])
         .ok();
+    assert!(!ran.out.contains("audio"), "{}", ran.out);
 }
 
 /// Only the PowerMac forwards a port.
