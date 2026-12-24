@@ -18,14 +18,14 @@ permissions:
 
 jobs:
   lint:
-    name: Format, clippy, shellcheck of the CI scripts
+    name: Format, health (lints and limits), shellcheck
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo health
       - run: sudo apt-get update && sudo apt-get install -y shellcheck
-      - run: shellcheck -x tests/sandbox.sh tests/ci/*.sh
+      - run: ./tests/ci/shellcheck.sh
 
   # Ubuntu is pinned rather than 'latest': 24.04 is the oldest release the
   # README names and 26.04 the newest.

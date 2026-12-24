@@ -38,7 +38,7 @@ impl Drop for Running {
 }
 
 fn wait_for(mut done: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + Duration::from_mins(1);
     while !done() {
         assert!(Instant::now() < until, "timed out");
         std::thread::sleep(Duration::from_millis(20));
@@ -314,7 +314,7 @@ fn two_disks_in_one_folder_share_no_pram_and_no_socket() {
     }
     // Left by an earlier QemuMac, which gave both this one file.
     s.file("home/disks/pram.img", [7u8; 256]);
-    let _running = Running::start(&s, "a");
+    let running = Running::start(&s, "a");
     let first = s.read("home/disks/pram.img");
     assert_eq!(first[123], 0xd9, "a has the file that was there");
     s.file("cd.iso", "cd");
@@ -330,7 +330,7 @@ fn two_disks_in_one_folder_share_no_pram_and_no_socket() {
     assert!(ran.out.contains("unix:disks/b.qcow2.sock,"), "{}", ran.out);
     assert_eq!(s.read("home/disks/pram.img"), first, "a's was not patched");
     // From then on b has its own, whether a runs or not.
-    drop(_running);
+    drop(running);
     let ran = s.run(&["run", "b"]).ok();
     assert!(
         ran.arg("file=disks/b.qcow2.pram,format=raw,if=mtd"),

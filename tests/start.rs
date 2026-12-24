@@ -190,7 +190,11 @@ fn a_first_run_downloads_the_default_installer_and_boots_it() {
     let isos: Vec<String> = s
         .names("home/iso")
         .into_iter()
-        .filter(|n| n.ends_with(".iso"))
+        .filter(|n| {
+            std::path::Path::new(n)
+                .extension()
+                .is_some_and(|e| e == "iso")
+        })
         .collect();
     assert_eq!(isos.len(), 1);
     // Stopped before installing: the disk is still empty, so it starts again.

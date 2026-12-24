@@ -3,11 +3,7 @@ use qemumac::{catalog, cli, doctor, download, host, install, new, run, shared, u
 use std::io::Write;
 
 fn dispatch() -> Result<()> {
-    let args: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|a| a.into_string())
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|a| qemumac::fail::Fail::new(format!("This argument is not text: {a:?}")))?;
+    let args = arguments()?;
     let command = cli::parse(&args)?;
     if let cli::Command::Help(text) = &command {
         let _ = write!(std::io::stdout(), "{text}");
@@ -20,15 +16,30 @@ fn dispatch() -> Result<()> {
     }
     qemumac::files::ensure_directory(&host.home)?;
     host.enter()?;
+    carry_out(&host, command)
+}
+
+fn arguments() -> Result<Vec<String>> {
+    std::env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|a| {
+            let shown = a.to_string_lossy();
+            qemumac::fail::Fail::new(format!("This argument is not text: {shown}"))
+        })
+}
+
+fn carry_out(host: &host::Host, command: cli::Command) -> Result<()> {
     match command {
         cli::Command::Help(_) => Ok(()),
-        cli::Command::Run(o) => catalog::first_use().and_then(|()| run::run(&host, o)),
-        cli::Command::New(o) => catalog::first_use().and_then(|()| new::new(&host, o)),
+        cli::Command::Run(o) => catalog::first_use().and_then(|()| run::run(host, &o)),
+        cli::Command::New(o) => catalog::first_use().and_then(|()| new::new(host, o)),
         cli::Command::List(what) => catalog::first_use().and_then(|()| cli::list(what)),
-        cli::Command::Download(o) => download::download(&host, o),
-        cli::Command::Shared(o) => shared_disk(&host, o),
-        cli::Command::Install(o) => install::install(&host, o),
-        cli::Command::Doctor => doctor::doctor(&host, true),
+        cli::Command::Download(o) => download::download(host, &o),
+        cli::Command::Shared(o) => shared_disk(host, o),
+        cli::Command::Install(o) => install::install(host, &o),
+        cli::Command::Doctor => doctor::doctor(host, true),
     }
 }
 

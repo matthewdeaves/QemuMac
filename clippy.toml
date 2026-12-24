@@ -1,0 +1,3 @@
+# The limits of `cargo health` (Cargo.toml says which lints).
+cognitive-complexity-threshold = 15
+too-many-lines-threshold = 80

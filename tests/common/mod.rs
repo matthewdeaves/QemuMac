@@ -121,6 +121,7 @@ pub struct Ran {
 }
 
 impl Ran {
+    #[allow(clippy::needless_pass_by_value)] // From takes its argument
     fn from(o: Output) -> Ran {
         Ran {
             code: o.status.code().unwrap_or(-1),

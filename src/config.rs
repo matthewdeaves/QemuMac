@@ -238,12 +238,57 @@ fn m68k_modes() -> String {
     each.join(", or ")
 }
 
+const EXPANDS: &str = "uses $ or `, which a shell would expand (only $HOME is); \
+                       put the value in single quotes to use it as written";
+const MALFORMED: &str = "is not NAME=\"value\"";
+
+type Word<'a> = std::result::Result<&'a str, &'static str>;
+
+/// The length of $HOME or ${HOME} at the start of `s`.
+fn home_at(s: &str) -> Option<usize> {
+    if s.starts_with("${HOME}") {
+        return Some(7);
+    }
+    let longer = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    (s.starts_with("$HOME") && !s[5..].starts_with(longer)).then_some(5)
+}
+
+/// The $HOME that `rest` starts with. Anything else after a $ is refused.
+fn expand<'a>(rest: &'a str, home: &str, value: &mut String) -> Word<'a> {
+    let n = home_at(rest).ok_or(EXPANDS)?;
+    value.push_str(home);
+    Ok(&rest[n..])
+}
+
+/// The character that `rest` starts with, as it is.
+fn literal<'a>(rest: &'a str, value: &mut String) -> Word<'a> {
+    let c = rest.chars().next().ok_or(MALFORMED)?;
+    value.push(c);
+    Ok(&rest[c.len_utf8()..])
+}
+
+/// What follows an opening double quote, up to and past the closing one.
+fn double_quoted<'a>(mut rest: &'a str, home: &str, value: &mut String) -> Word<'a> {
+    loop {
+        rest = match rest.chars().next().ok_or(MALFORMED)? {
+            '"' => return Ok(&rest[1..]),
+            '\\' => {
+                // Inside double quotes a backslash escapes only these.
+                if !rest[1..].starts_with(['"', '\\', '$', '`']) {
+                    value.push('\\');
+                }
+                literal(&rest[1..], value)?
+            }
+            '$' => expand(rest, home, value)?,
+            '`' => return Err(EXPANDS),
+            _ => literal(rest, value)?,
+        };
+    }
+}
+
 /// What a shell would take as one assignment's value, without running anything.
 /// Returns the value and what is left of the line.
 fn value_of<'a>(text: &'a str, home: &str) -> std::result::Result<(String, &'a str), &'static str> {
-    const EXPANDS: &str = "uses $ or `, which a shell would expand (only $HOME is); \
-                           put the value in single quotes to use it as written";
-    const MALFORMED: &str = "is not NAME=\"value\"";
     let mut value = String::new();
     let mut rest = text;
     if let Some(after) = rest.strip_prefix("~/") {
@@ -251,78 +296,26 @@ fn value_of<'a>(text: &'a str, home: &str) -> std::result::Result<(String, &'a s
         value.push('/');
         rest = after;
     }
-    // $HOME or ${HOME} at the start of `s`.
-    let home_at = |s: &str| -> Option<usize> {
-        if s.starts_with("${HOME}") {
-            Some(7)
-        } else if s.starts_with("$HOME")
-            && !s[5..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-        {
-            Some(5)
-        } else {
-            None
-        }
-    };
     while let Some(c) = rest.chars().next() {
-        match c {
+        rest = match c {
             '\'' => {
-                let end = rest[1..].find('\'').ok_or(MALFORMED)?;
-                value.push_str(&rest[1..=end]);
-                rest = &rest[end + 2..];
+                let (quoted, after) = rest[1..].split_once('\'').ok_or(MALFORMED)?;
+                value.push_str(quoted);
+                after
             }
-            '"' => {
-                rest = &rest[1..];
-                loop {
-                    let c = rest.chars().next().ok_or(MALFORMED)?;
-                    match c {
-                        '"' => break,
-                        '\\' => {
-                            let next = rest[1..].chars().next().ok_or(MALFORMED)?;
-                            // Inside double quotes a backslash escapes only these.
-                            if !"\"\\$`".contains(next) {
-                                value.push('\\');
-                            }
-                            value.push(next);
-                            rest = &rest[1 + next.len_utf8()..];
-                        }
-                        '$' => {
-                            let n = home_at(rest).ok_or(EXPANDS)?;
-                            value.push_str(home);
-                            rest = &rest[n..];
-                        }
-                        '`' => return Err(EXPANDS),
-                        _ => {
-                            value.push(c);
-                            rest = &rest[c.len_utf8()..];
-                        }
-                    }
-                }
-                rest = &rest[1..];
-            }
-            '\\' => {
-                let next = rest[1..].chars().next().ok_or(MALFORMED)?;
-                value.push(next);
-                rest = &rest[1 + next.len_utf8()..];
-            }
-            '$' => {
-                let n = home_at(rest).ok_or(EXPANDS)?;
-                value.push_str(home);
-                rest = &rest[n..];
-            }
+            '"' => double_quoted(&rest[1..], home, &mut value)?,
+            '\\' => literal(&rest[1..], &mut value)?,
+            '$' => expand(rest, home, &mut value)?,
             '`' => return Err(EXPANDS),
             c if c.is_ascii_whitespace() || ";&|<>()[]".contains(c) => break,
-            _ => {
-                value.push(c);
-                rest = &rest[c.len_utf8()..];
-            }
-        }
+            _ => literal(rest, &mut value)?,
+        };
     }
     Ok((value, rest))
 }
 
 /// One line: nothing, or a name and its value.
 fn read_line_of(line: &str, home: &str) -> std::result::Result<Option<(String, String)>, String> {
-    const MALFORMED: &str = "is not NAME=\"value\"";
     let space = |c: char| c.is_ascii_whitespace();
     let mut rest = line.trim_start_matches(space);
     if rest.is_empty() || rest.starts_with('#') {
@@ -386,6 +379,7 @@ pub fn parse(conf: &str, text: &str, home: &str) -> Result<BTreeMap<String, Stri
 
 /// A VM, with every default filled in and every value checked.
 #[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)] // one per setting, each on its own
 pub struct Config {
     pub arch: Arch,
     pub machine_type: String,
@@ -408,7 +402,6 @@ pub struct Config {
     pub audio_backend: String,
     pub ssh_port: String,
     pub default_installer: String,
-    pub description: String,
 }
 
 /// Just the DESCRIPTION, for menus; "" when the file cannot be read as one.
@@ -498,7 +491,6 @@ pub fn load(conf: &str, text: &str, home: &str) -> Result<Config> {
         audio_backend: get("AUDIO_BACKEND"),
         ssh_port: get("SSH_PORT"),
         default_installer: get("DEFAULT_INSTALLER"),
-        description: get("DESCRIPTION"),
     };
     if c.shared_disk.is_empty() {
         c.shared_disk = DEFAULT_SHARED_DISK.into();

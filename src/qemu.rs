@@ -103,7 +103,7 @@ pub struct Start<'a> {
 }
 
 fn push(args: &mut Vec<String>, items: &[&str]) {
-    args.extend(items.iter().map(|s| s.to_string()));
+    args.extend(items.iter().map(ToString::to_string));
 }
 
 /// The whole command line, the program first.

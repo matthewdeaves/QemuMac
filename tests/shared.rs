@@ -661,7 +661,7 @@ fn a_hangup_ignored_by_nohup_stays_ignored() {
         })
     };
     let out = command.output().unwrap();
-    assert!(out.status.success(), "{:?}", out);
+    assert!(out.status.success(), "{out:?}");
     assert_eq!(s.read("mnt/f"), b"x");
 }
 
@@ -678,7 +678,7 @@ fn ctrl_c_at_a_question_ends_it_and_releases_the_disk() {
     let (_keyboard, terminal) = unsafe {
         let none = std::ptr::null_mut();
         assert_eq!(
-            libc::openpty(&mut main, &mut side, none, none.cast(), none.cast()),
+            libc::openpty(&raw mut main, &raw mut side, none, none.cast(), none.cast()),
             0
         );
         (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side))
@@ -697,7 +697,7 @@ fn ctrl_c_at_a_question_ends_it_and_releases_the_disk() {
         said.push(byte[0]);
     }
     // SAFETY: our own child.
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    unsafe { libc::kill(child.id().cast_signed(), libc::SIGINT) };
     let mut status = None;
     for _ in 0..100 {
         status = child.try_wait().unwrap();

@@ -21,7 +21,7 @@ impl Report {
         let _ = writeln!(std::io::stdout(), "{label:<7} {text}");
     }
 
-    fn ok(&mut self, text: &str) {
+    fn ok(text: &str) {
         Report::line("ok", text);
     }
 
@@ -38,16 +38,16 @@ pub fn doctor(host: &Host, inside: bool) -> Result<()> {
     let install = format!("{} install", ui::me());
     let home = host.home.display();
     if inside {
-        report.ok(&format!("QemuMac folder: {home}"));
+        Report::ok(&format!("QemuMac folder: {home}"));
     } else {
-        report.ok(&format!("QemuMac folder: {home} (made by the first run)"));
+        Report::ok(&format!("QemuMac folder: {home} (made by the first run)"));
     }
     qemu_tools(host, &mut report, &install);
     host_tools(host, &mut report, &install);
     let vms = if inside { run::vms() } else { Vec::new() };
     for (name, path) in &vms {
         match run::start_problem(host, &path.to_string_lossy()) {
-            Ok(None) => report.ok(&format!("VM {name}")),
+            Ok(None) => Report::ok(&format!("VM {name}")),
             // Not a fault of this computer's setup, so not counted as one.
             Ok(Some(why)) => Report::line("n/a", &format!("VM {name}: not available here. {why}")),
             Err(e) => report.problem(
@@ -58,7 +58,7 @@ pub fn doctor(host: &Host, inside: bool) -> Result<()> {
         }
     }
     let rom = inside && Path::new(qemu::M68K_ROM).is_file();
-    report.ok(if rom {
+    Report::ok(if rom {
         "Quadra 800 ROM"
     } else {
         "Quadra 800 ROM (downloaded when a 68k VM first runs)"
@@ -99,8 +99,8 @@ fn qemu_tools(host: &Host, report: &mut Report, install: &str) {
                 &format!("{} ({})", found(&v), qemu::too_old(&v)),
                 format!("run: {install} --method stable --location local"),
             ),
-            Version::TooOld(v) | Version::Fits(v) => report.ok(&found(&v)),
-            Version::Unreadable => report.ok(&found("")),
+            Version::TooOld(v) | Version::Fits(v) => Report::ok(&found(&v)),
+            Version::Unreadable => Report::ok(&found("")),
         }
     }
 }
@@ -114,14 +114,14 @@ fn host_tools(host: &Host, report: &mut Report, install: &str) {
     }
     for tool in tools {
         if which(tool).is_some() {
-            report.ok(tool);
+            Report::ok(tool);
         } else {
             report.problem("missing", tool, format!("run: {install}"));
         }
     }
     let line = "lsof or fuser (to tell whether a disk is in use)";
     if which("lsof").is_some() || which("fuser").is_some() {
-        report.ok(line);
+        Report::ok(line);
     } else {
         let needs = crate::inuse::NEEDS_LSOF;
         report.problem("missing", &format!("{line}. {needs}."), needs.to_string());

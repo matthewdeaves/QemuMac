@@ -37,7 +37,7 @@ struct Spec {
     about: &'static str,
     options: &'static [Opt],
     after: &'static str,
-    build: fn(Args) -> Result<Command>,
+    build: fn(&Args) -> Result<Command>,
 }
 
 const COMMANDS: &[Spec] = &[
@@ -384,7 +384,7 @@ impl Args {
     }
 }
 
-fn build_run(a: Args) -> Result<Command> {
+fn build_run(a: &Args) -> Result<Command> {
     a.at_most(1)?;
     if a.value("--config").is_some() && !a.words.is_empty() {
         return Err(Fail::new("Name the VM once: NAME or --config (see --help)"));
@@ -397,7 +397,7 @@ fn build_run(a: Args) -> Result<Command> {
     }))
 }
 
-fn build_new(a: Args) -> Result<Command> {
+fn build_new(a: &Args) -> Result<Command> {
     a.at_most(1)?;
     let Some(name) = a.words.first().cloned() else {
         return Err(Fail::new("new needs a name: qemumac new NAME (see --help)"));
@@ -411,7 +411,7 @@ fn build_new(a: Args) -> Result<Command> {
     }))
 }
 
-fn build_list(a: Args) -> Result<Command> {
+fn build_list(a: &Args) -> Result<Command> {
     a.at_most(1)?;
     match a.words.first().map(String::as_str) {
         None | Some("vms") => Ok(Command::List(Listing::Vms)),
@@ -422,7 +422,7 @@ fn build_list(a: Args) -> Result<Command> {
     }
 }
 
-fn build_download(a: Args) -> Result<Command> {
+fn build_download(a: &Args) -> Result<Command> {
     a.at_most(1)?;
     Ok(Command::Download(download::Options {
         key: a.words.first().cloned(),
@@ -432,7 +432,7 @@ fn build_download(a: Args) -> Result<Command> {
     }))
 }
 
-fn build_shared(a: Args) -> Result<Command> {
+fn build_shared(a: &Args) -> Result<Command> {
     let words: Vec<&str> = a.words.iter().map(String::as_str).collect();
     let action = match words.as_slice() {
         ["list"] => Action::List,
@@ -458,7 +458,7 @@ fn build_shared(a: Args) -> Result<Command> {
     }))
 }
 
-fn build_install(a: Args) -> Result<Command> {
+fn build_install(a: &Args) -> Result<Command> {
     a.at_most(0)?;
     let method = match a.value("--method").as_deref() {
         None => None,
@@ -481,7 +481,7 @@ fn build_install(a: Args) -> Result<Command> {
     }))
 }
 
-fn build_doctor(a: Args) -> Result<Command> {
+fn build_doctor(a: &Args) -> Result<Command> {
     a.at_most(0)?;
     Ok(Command::Doctor)
 }
@@ -501,7 +501,7 @@ pub fn parse(args: &[String]) -> Result<Command> {
         return Ok(Command::Help(help_for(first)));
     }
     if let Some(command) = spec(first) {
-        return (command.build)(Args::read(rest, command.options)?);
+        return (command.build)(&Args::read(rest, command.options)?);
     }
     match first.as_str() {
         "help" => Ok(Command::Help(help_for(

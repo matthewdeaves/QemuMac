@@ -76,7 +76,7 @@ fn read_line() -> Option<String> {
             revents: 0,
         };
         // SAFETY: one descriptor, and it lives on this stack.
-        if unsafe { libc::poll(&mut input, 1, 100) } <= 0 {
+        if unsafe { libc::poll(&raw mut input, 1, 100) } <= 0 {
             continue;
         }
         let mut byte = 0u8;
@@ -97,19 +97,21 @@ pub enum Choice {
     Back,
 }
 
+fn show_menu(items: &[String], back_at: Option<usize>, quit_at: usize) {
+    for (i, item) in items.iter().enumerate() {
+        line(&format!("{}) {item}", i + 1));
+    }
+    if let Some(n) = back_at {
+        line(&format!("{n}) Back"));
+    }
+    line(&format!("{quit_at}) Quit"));
+}
+
 /// A numbered menu. "Quit" leaves with status 0 and end of input with 1.
 pub fn menu(prompt: &str, items: &[String], back: bool) -> Result<Choice> {
     let back_at = items.len() + 1;
-    let quit_at = items.len() + 1 + usize::from(back);
-    let show = || {
-        for (i, item) in items.iter().enumerate() {
-            line(&format!("{}) {item}", i + 1));
-        }
-        if back {
-            line(&format!("{back_at}) Back"));
-        }
-        line(&format!("{quit_at}) Quit"));
-    };
+    let quit_at = back_at + usize::from(back);
+    let show = || show_menu(items, back.then_some(back_at), quit_at);
     show();
     loop {
         let _ = write!(std::io::stderr(), "{} ", paint("33", prompt));

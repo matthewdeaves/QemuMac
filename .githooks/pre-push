@@ -4,10 +4,10 @@
 set -e
 cd "$(git rev-parse --show-toplevel)"
 cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
+cargo health
 cargo test --locked
 if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -S warning tests/sandbox.sh tests/ci/*.sh
+    ./tests/ci/shellcheck.sh
 else
     echo "ShellCheck... SKIPPED (not installed)"
 fi

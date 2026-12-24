@@ -223,7 +223,7 @@ fn a_written_config_reads_back() {
             mac_tail: [1, 2, 255],
         });
         let c = load("c.conf", &text, HOME).expect(&text);
-        assert_eq!(c.description, description);
+        assert_eq!(crate::config::description(&text), description);
         assert_eq!(c.hd_image, "vms/My Mac/hdd.qcow2");
         assert_eq!(c.radeon, radeon);
         assert_eq!(c.default_installer, installer.unwrap_or(""));
@@ -241,7 +241,7 @@ fn shipped_configs_load() {
         if let Ok(text) = std::fs::read_to_string(&path) {
             let c = load(&name, &text, HOME).unwrap_or_else(|e| panic!("{e}"));
             assert!(c.hd_image.starts_with(&format!("vms/{name}/")), "{name}");
-            assert!(!c.description.is_empty(), "{name}");
+            assert!(!crate::config::description(&text).is_empty(), "{name}");
             seen += 1;
         }
     }

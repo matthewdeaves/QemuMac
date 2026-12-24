@@ -36,7 +36,10 @@ const NO_ISO: &str = "None (Boot from hard disk)";
 /// user stands.
 fn config_path(host: &Host, vm: &str) -> String {
     let from_caller = host.caller_dir.join(vm);
-    if from_caller.is_file() || vm.contains('/') || vm.ends_with(".conf") {
+    if from_caller.is_file()
+        || vm.contains('/')
+        || Path::new(vm).extension().is_some_and(|e| e == "conf")
+    {
         from_caller.to_string_lossy().into_owned()
     } else {
         format!("vms/{vm}/{vm}.conf")
@@ -312,7 +315,8 @@ fn needs_install(img: &str, disk: &str) -> bool {
     if !files::occupied(Path::new(disk)) {
         return true;
     }
-    let Some(out) = capture(img, ["map", "--output=json", disk]).filter(|o| o.ok()) else {
+    let Some(out) = capture(img, ["map", "--output=json", disk]).filter(crate::proc::Output::ok)
+    else {
         return false;
     };
     let Ok(serde_json::Value::Array(extents)) = serde_json::from_str(&out.stdout) else {
@@ -320,7 +324,7 @@ fn needs_install(img: &str, disk: &str) -> bool {
     };
     let data: Vec<Option<bool>> = extents
         .iter()
-        .map(|e| e.get("data").and_then(|d| d.as_bool()))
+        .map(|e| e.get("data").and_then(serde_json::Value::as_bool))
         .collect();
     data.contains(&Some(false)) && !data.contains(&Some(true))
 }
@@ -383,7 +387,7 @@ fn claim_pram(conf: &str, c: &mut Config) -> Result<DiskLock> {
         let own = format!("{}.pram", c.hd_image);
         let shared = files::parent(Path::new(&c.hd_image)).join("pram.img");
         let shared = shared.to_string_lossy().into_owned();
-        c.pram_file = own.clone();
+        c.pram_file.clone_from(&own);
         if !files::occupied(Path::new(&own)) && files::occupied(Path::new(&shared)) {
             if let Ok(lock) = take(&shared)? {
                 c.pram_file = shared;
@@ -443,7 +447,7 @@ impl Vm<'_> {
         Ok(())
     }
 
-    fn rom(&self) -> Result<()> {
+    fn fetch_rom() -> Result<()> {
         let path = Path::new(qemu::M68K_ROM);
         if path.is_file() {
             return Ok(());
@@ -474,7 +478,7 @@ impl Vm<'_> {
             crate::fail!("--boot-from-cd needs a CD: pass --iso <file> too.");
         }
         if self.config.arch == Arch::M68k {
-            self.rom()?;
+            Self::fetch_rom()?;
         }
         if let Some(cd) = &media.cd {
             if !Path::new(cd).is_file() {
@@ -655,31 +659,22 @@ impl Vm<'_> {
         ui::info("Do not install onto the shared disk. Erase it only while it is blank, as Mac OS Standard.");
     }
 
-    /// Check, prepare, and become QEMU. Returns only on failure.
-    fn start(mut self, mut media: Media) -> Result<()> {
-        if let Some(why) = preflight(self.host, &self.conf, &self.config, &self.qemu.bin)? {
-            return Err(Fail::new(why));
-        }
-        if self.config.radeon {
-            require_radeon_firmware()?;
-        }
-
+    /// The VM's disks and port, taken for this start. The locks, to be kept.
+    fn claim(&mut self) -> Result<Vec<DiskLock>> {
         let mut locks = vec![lock_vm(&self.config)?];
         refuse_if_running(self.host, &self.config)?;
         require_free_port(&self.conf, &self.config)?;
         if self.config.arch == Arch::M68k {
             locks.push(claim_pram(&self.conf, &mut self.config)?);
         }
-        let c = &self.config;
-        let hd = Path::new(&c.hd_image);
-        let create = !files::occupied(hd);
-        let new_vm = needs_install(&self.qemu.img, &c.hd_image);
-        // The disk is made last: what fails here leaves nothing behind.
-        self.prepare_media(&mut media, new_vm)?;
+        Ok(locks)
+    }
 
-        // Prompts and downloads take a long time: look again.
+    /// The hard disk is still as it was before the questions and downloads.
+    fn look_again(&self, create: bool, new_vm: bool) -> Result<()> {
+        let c = &self.config;
         refuse_if_running(self.host, c)?;
-        if create && files::occupied(hd) {
+        if create && files::occupied(Path::new(&c.hd_image)) {
             crate::fail!(
                 "'{}' appeared while QemuMac was waiting. Run it again.",
                 c.hd_image
@@ -691,59 +686,31 @@ impl Vm<'_> {
                 c.hd_image
             );
         }
-        if c.arch == Arch::M68k {
-            self.prepare_pram(media.boot_cd)?;
-        }
-        // Before the shared disk: a size qemu-img will not make stops the start first.
-        if create {
-            ui::info(&format!(
-                "Hard disk not found. Creating '{}' ({}).",
-                c.hd_image, c.hd_size
-            ));
-            self.create_image("qcow2", &c.hd_image, &c.hd_size, "HD_SIZE")?;
-        }
-        let shared = self.shared_disk()?;
-        self.exec(media, new_vm, locks, shared)
+        Ok(())
     }
 
-    fn exec(
-        &self,
-        media: Media,
-        new_vm: bool,
-        mut locks: Vec<DiskLock>,
-        shared: std::result::Result<DiskLock, String>,
-    ) -> Result<()> {
+    /// Whether QEMU's window can smooth a zoomed picture. The option is newer
+    /// than the oldest QEMU accepted, so asked. An unloadable -bios makes QEMU
+    /// exit right after reading -display.
+    fn smooth_zoom(&self) -> bool {
         let c = &self.config;
-        let bin = &self.qemu.bin;
-        // One of this name is left by an earlier run of this disk, which is
-        // locked: nothing else is listening on it.
-        let socket = monitor_socket(c);
-        if fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
-            let _ = fs::remove_file(&socket);
-        }
-        // zoom-interpolation is newer than the oldest QEMU accepted, so asked.
-        // An unloadable -bios makes QEMU exit right after reading -display.
-        let smooth = self.host.macos
+        let asked = [
+            "-M",
+            &c.machine_type,
+            "-display",
+            "cocoa,zoom-interpolation=on",
+            "-bios",
+            "/nonexistent",
+        ];
+        self.host.macos
             && c.display_zoom
             && c.display_smooth
-            && !probe(
-                bin,
-                &[
-                    "-M",
-                    &c.machine_type,
-                    "-display",
-                    "cocoa,zoom-interpolation=on",
-                    "-bios",
-                    "/nonexistent",
-                ],
-            )
-            .contains("is unexpected");
-        let screamer = c.arch == Arch::Ppc && screamer(bin);
-        let audio = if c.arch == Arch::M68k || screamer {
-            audio_backend(self.host, c, bin)
-        } else {
-            String::new()
-        };
+            && !probe(&self.qemu.bin, &asked).contains("is unexpected")
+    }
+
+    /// What the user should know before the window opens.
+    fn announce(&self) {
+        let c = &self.config;
         if !self.host.macos {
             ui::info("Right-Ctrl + G releases the mouse.");
         }
@@ -756,6 +723,66 @@ impl Vm<'_> {
                 c.ssh_port
             ));
         }
+    }
+
+    /// Check, prepare, and become QEMU. Returns only on failure.
+    fn start(mut self, mut media: Media) -> Result<()> {
+        if let Some(why) = preflight(self.host, &self.conf, &self.config, &self.qemu.bin)? {
+            return Err(Fail::new(why));
+        }
+        if self.config.radeon {
+            require_radeon_firmware()?;
+        }
+
+        let locks = self.claim()?;
+        let c = &self.config;
+        let hd = Path::new(&c.hd_image);
+        let create = !files::occupied(hd);
+        let new_vm = needs_install(&self.qemu.img, &c.hd_image);
+        // The disk is made last: what fails here leaves nothing behind.
+        self.prepare_media(&mut media, new_vm)?;
+
+        // Prompts and downloads take a long time: look again.
+        self.look_again(create, new_vm)?;
+        if c.arch == Arch::M68k {
+            self.prepare_pram(media.boot_cd)?;
+        }
+        // Before the shared disk: a size qemu-img will not make stops the start first.
+        if create {
+            ui::info(&format!(
+                "Hard disk not found. Creating '{}' ({}).",
+                c.hd_image, c.hd_size
+            ));
+            self.create_image("qcow2", &c.hd_image, &c.hd_size, "HD_SIZE")?;
+        }
+        let shared = self.shared_disk()?;
+        self.exec(&media, new_vm, locks, shared)
+    }
+
+    /// Start QEMU on what is ready. Returns only on failure.
+    fn exec(
+        &self,
+        media: &Media,
+        new_vm: bool,
+        mut locks: Vec<DiskLock>,
+        shared: std::result::Result<DiskLock, String>,
+    ) -> Result<()> {
+        let c = &self.config;
+        let bin = &self.qemu.bin;
+        // One of this name is left by an earlier run of this disk, which is
+        // locked: nothing else is listening on it.
+        let socket = monitor_socket(c);
+        if fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
+            let _ = fs::remove_file(&socket);
+        }
+        let smooth = self.smooth_zoom();
+        let screamer = c.arch == Arch::Ppc && screamer(bin);
+        let audio = if c.arch == Arch::M68k || screamer {
+            audio_backend(self.host, c, bin)
+        } else {
+            String::new()
+        };
+        self.announce();
         let line = qemu::command(&qemu::Start {
             config: c,
             facts: qemu::Facts {
@@ -772,22 +799,27 @@ impl Vm<'_> {
         });
         // Last, so that nothing scrolls it away.
         if new_vm {
-            self.first_boot_help(&media, shared.is_ok());
+            self.first_boot_help(media, shared.is_ok());
         }
         match shared {
             Ok(lock) => locks.push(lock),
             Err(warning) => ui::error(&warning),
         }
-        proc::check_interrupt()?;
-        ui::info("Starting QEMU...");
-        ui::plain("---");
-        for lock in &locks {
-            let keep = || "Could not hand the disk lock to QEMU".to_string();
-            lock.keep_across_exec().context(keep)?;
-        }
-        let error = Command::new(&line[0]).args(&line[1..]).exec();
-        Err(Fail::new(format!("Could not start {bin}: {error}")))
+        become_qemu(&line, &locks)
     }
+}
+
+/// Replace this program with QEMU, which keeps the locks. Returns on failure.
+fn become_qemu(line: &[String], locks: &[DiskLock]) -> Result<()> {
+    proc::check_interrupt()?;
+    ui::info("Starting QEMU...");
+    ui::plain("---");
+    for lock in locks {
+        let keep = || "Could not hand the disk lock to QEMU".to_string();
+        lock.keep_across_exec().context(keep)?;
+    }
+    let error = Command::new(&line[0]).args(&line[1..]).exec();
+    Err(Fail::new(format!("Could not start {}: {error}", line[0])))
 }
 
 /// What to do in the window, for the installers that are known. `run` is the
@@ -944,7 +976,7 @@ fn interactive(host: &Host, yes: bool) -> Result<()> {
     }
 }
 
-pub fn run(host: &Host, options: Options) -> Result<()> {
+pub fn run(host: &Host, options: &Options) -> Result<()> {
     let Some(name) = &options.vm else {
         if options.iso.is_some() || options.boot_cd {
             crate::fail!(

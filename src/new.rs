@@ -41,9 +41,8 @@ fn from_options(db: &Database, o: &Options, arch: &str) -> Result<Answers> {
         crate::fail!("--arch must be m68k or ppc");
     };
     let radeon = match o.gpu.as_deref() {
-        None => false,
         Some("std" | "radeon9700") if arch != Arch::Ppc => crate::fail!("--gpu needs --arch ppc"),
-        Some("std") => false,
+        None | Some("std") => false,
         Some("radeon9700") => true,
         Some(_) => crate::fail!("--gpu must be std or radeon9700"),
     };
@@ -108,25 +107,47 @@ fn from_menus(db: &Database, name: &str, macos: bool) -> Result<Answers> {
     }
 }
 
-pub fn new(host: &Host, options: Options) -> Result<()> {
+/// What was asked for on the command line can be done.
+fn check_request(options: &Options, dir: &str) -> Result<()> {
     let name = options.name.as_str();
     check_name(name)?;
-    let dir = format!("vms/{name}");
-    if files::occupied(Path::new(&dir)) {
+    if files::occupied(Path::new(dir)) {
         crate::fail!("VM '{name}' already exists ({dir}). Choose another name.");
     }
-    if options
-        .description
-        .as_deref()
-        .is_some_and(|d| d.contains(['\n', '\r']))
-    {
+    let lines = |d: &str| d.contains(['\n', '\r']);
+    if options.description.as_deref().is_some_and(lines) {
         crate::fail!("--description must be one line");
     }
-    // A broken custom list is reported before any question.
-    let db = crate::catalog::database()?;
     if options.arch.is_none() && (options.installer.is_some() || options.gpu.is_some()) {
         crate::fail!("--installer and --gpu need --arch");
     }
+    Ok(())
+}
+
+/// The VM's folder and config, neither of which is there yet.
+fn write_config(dir: &str, name: &str, text: &str) -> Result<String> {
+    files::ensure_directory(Path::new(dir))?;
+    let conf = format!("{dir}/{name}.conf");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&conf)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| {
+            // Only the folder made just now, and only if it is empty.
+            let _ = fs::remove_dir(dir);
+            Fail::new(format!("Could not write {conf}: {e}"))
+        })
+        .context(|| "Nothing was created".into())?;
+    Ok(conf)
+}
+
+pub fn new(host: &Host, options: Options) -> Result<()> {
+    let name = options.name.as_str();
+    let dir = format!("vms/{name}");
+    check_request(&options, &dir)?;
+    // A broken custom list is reported before any question.
+    let db = crate::catalog::database()?;
     let answers = match &options.arch {
         Some(arch) => from_options(&db, &options, arch)?,
         None => from_menus(&db, name, host.macos)?,
@@ -144,19 +165,7 @@ pub fn new(host: &Host, options: Options) -> Result<()> {
         description: &description,
         mac_tail: files::random_bytes()?,
     });
-    files::ensure_directory(Path::new(&dir))?;
-    let conf = format!("{dir}/{name}.conf");
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&conf)
-        .and_then(|mut f| f.write_all(text.as_bytes()))
-        .map_err(|e| {
-            // Only the folder made just now, and only if it is empty.
-            let _ = fs::remove_dir(&dir);
-            Fail::new(format!("Could not write {conf}: {e}"))
-        })
-        .context(|| "Nothing was created".into())?;
+    let conf = write_config(&dir, name, &text)?;
     ui::success(&format!("VM configuration created: {conf}"));
     ui::info(&format!(
         "Start it with: {} run {}",

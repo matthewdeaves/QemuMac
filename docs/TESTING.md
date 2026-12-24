@@ -5,7 +5,7 @@
 The macOS shared disk tests run the real `hfsutils` on a real HFS image (Ubuntu and Homebrew have it, Debian 13 does not). Without it they print `skipped`; with `QEMUMAC_TEST_NEEDS_HFS=1`, as in CI, that is a failure. A stub of an outside tool must copy behaviour seen in a run of that tool, not a guess. The `curl` stub serves `file://` addresses only.
 
 ## CI
-`.github/workflows/ci.yml`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, ShellCheck of the CI scripts, and `cargo test` on Ubuntu 24.04, 26.04 and macOS. The scripts in `tests/ci/` use real QEMU and skip on the wrong OS: `linux-integration.sh`, `linux-shared-disk.sh` and `macos-integration.sh`. Offline R300 tests in the QEMU fork are described in `docs/build-test-bench.md`. `git config core.hooksPath .githooks` runs the offline checks before each push.
+`.github/workflows/ci.yml`: `cargo fmt --check`, `cargo health` (clippy with the limits of `Cargo.toml` and `clippy.toml`: complexity, function length, unused code; alias in `.cargo/config.toml`), ShellCheck of the CI scripts (`tests/ci/shellcheck.sh`), and `cargo test` on Ubuntu 24.04, 26.04 and macOS. The scripts in `tests/ci/` use real QEMU and skip on the wrong OS: `linux-integration.sh`, `linux-shared-disk.sh` and `macos-integration.sh`. Offline R300 tests in the QEMU fork are described in `docs/build-test-bench.md`. `git config core.hooksPath .githooks` runs the offline checks before each push.
 
 A `v*` tag that matches the version in `Cargo.toml` builds the release files and publishes them with `SHA256SUMS`.
 

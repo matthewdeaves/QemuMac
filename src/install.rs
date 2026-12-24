@@ -142,7 +142,7 @@ fn build_dependencies(host: &Host) -> Result<()> {
 
 fn head_of(dir: &str) -> String {
     capture("git", ["-C", dir, "rev-parse", "HEAD"])
-        .filter(|o| o.ok())
+        .filter(crate::proc::Output::ok)
         .map(|o| o.stdout.trim().to_string())
         .unwrap_or_default()
 }
@@ -264,7 +264,7 @@ fn sha256(path: &Path) -> Result<String> {
     let p = path.to_string_lossy().into_owned();
     let out = capture("sha256sum", [p.as_str()])
         .or_else(|| capture("shasum", ["-a", "256", p.as_str()]))
-        .filter(|o| o.ok());
+        .filter(crate::proc::Output::ok);
     out.and_then(|o| o.stdout.split_whitespace().next().map(String::from))
         .ok_or_else(|| Fail::new(format!("Could not checksum {p}")))
 }
@@ -302,37 +302,39 @@ fn build(host: &Host, o: &Options, method: Method, local: bool) -> Result<()> {
             .args(configure_args(&prefix, host.macos, &has_library))
             .current_dir(SOURCE),
     )?;
-    let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
-    step(
-        Command::new("make")
-            .arg(format!("-j{jobs}"))
-            .env("PATH", &path)
-            .current_dir(SOURCE),
-    )?;
-    if local {
-        step(
-            Command::new("make")
-                .arg("install")
-                .env("PATH", &path)
-                .current_dir(SOURCE),
-        )?;
-        if commit.is_empty() {
-            crate::fail!("Cannot tell which commit was built, so BUILD_INFO was not written");
-        }
-        let sum = sha256(&host.qemu_install_dir.join("bin/qemu-system-ppc"))?;
-        let info = format!("commit={commit}\nsha256={sum}\nbuilt={}\n", now());
-        fs::write(host.qemu_install_dir.join("BUILD_INFO"), info)
-            .context(|| "Could not write BUILD_INFO".into())?;
-    } else {
-        step(
+    let jobs = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    make(&[&format!("-j{jobs}")], &path)?;
+    if !local {
+        return step(
             Command::new("sudo")
                 .arg("env")
                 .arg(format!("PATH={path}"))
                 .args(["make", "install"])
                 .current_dir(SOURCE),
-        )?;
+        );
     }
-    Ok(())
+    make(&["install"], &path)?;
+    record_build(host, &commit)
+}
+
+fn make(args: &[&str], path: &str) -> Result<()> {
+    step(
+        Command::new("make")
+            .args(args)
+            .env("PATH", path)
+            .current_dir(SOURCE),
+    )
+}
+
+/// What was built, beside the build, so that it can be told later.
+fn record_build(host: &Host, commit: &str) -> Result<()> {
+    if commit.is_empty() {
+        crate::fail!("Cannot tell which commit was built, so BUILD_INFO was not written");
+    }
+    let sum = sha256(&host.qemu_install_dir.join("bin/qemu-system-ppc"))?;
+    let info = format!("commit={commit}\nsha256={sum}\nbuilt={}\n", now());
+    fs::write(host.qemu_install_dir.join("BUILD_INFO"), info)
+        .context(|| "Could not write BUILD_INFO".into())
 }
 
 /// What the finished installation has, and whether QemuMac can use it.
@@ -460,15 +462,15 @@ fn choose(host: &Host, o: &Options) -> Result<(Method, bool)> {
     }
 }
 
-pub fn install(host: &Host, o: Options) -> Result<()> {
-    let (method, local) = choose(host, &o)?;
+pub fn install(host: &Host, o: &Options) -> Result<()> {
+    let (method, local) = choose(host, o)?;
     if method == Method::Packages {
         if o.local.is_some() || o.replace {
             crate::fail!("--location and --replace go with a source build, not with packages");
         }
-        install_packages(host, &o, method)?;
+        install_packages(host, o, method)?;
     } else {
-        build(host, &o, method, local)?;
+        build(host, o, method, local)?;
     }
     verify(host, method, local)?;
     ui::header("Installation Complete");

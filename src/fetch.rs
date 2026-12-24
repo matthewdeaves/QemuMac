@@ -26,7 +26,7 @@ pub fn md5_of(path: &Path) -> Result<String> {
         }
         hash.update(&buf[..n]);
     }
-    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(files::hex(&hash.finalize()))
 }
 
 /// Download to `file` (ours) and verify.
@@ -93,11 +93,15 @@ fn extract(archive: &Path, name: &str, to: &Path, what: &str) -> Result<()> {
     }
 }
 
+fn is_zip(url: &str) -> bool {
+    Path::new(url).extension().is_some_and(|e| e == "zip")
+}
+
 /// A file that is already there is checked when the database's checksum is of
 /// the file itself (not of a zip around it). It is never deleted.
 fn check_existing(item: &Item, path: &Path) -> Result<()> {
     let shown = path.display();
-    if item.md5.is_empty() || item.url.ends_with(".zip") {
+    if item.md5.is_empty() || is_zip(&item.url) {
         ui::info(&format!(
             "{shown} is already there (not verified: the database has no checksum of this file)"
         ));
@@ -136,7 +140,7 @@ pub fn item_to(item: Checked, dest: &Path) -> Result<()> {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    if item.url.ends_with(".zip") {
+    if is_zip(&item.url) {
         ui::info("Extracting zip archive...");
         let extracted = Temp::file(dir)?;
         extract(&download.path, &item.filename, &extracted.path, &name)?;

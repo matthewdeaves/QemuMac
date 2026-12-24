@@ -2,6 +2,7 @@
 //! make.
 
 use crate::fail::{Context, Fail, Result};
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -73,7 +74,7 @@ pub struct Temp {
 impl Temp {
     fn make(dir: &Path, folder: bool) -> Result<Temp> {
         let random = random_bytes::<6>()?;
-        let tag: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let tag = hex(&random);
         let path = dir.join(format!(".qemumac.{tag}"));
         let made = if folder {
             fs::create_dir(&path)
@@ -141,6 +142,13 @@ fn claim_and_move(from: &Path, to: &Path) -> std::io::Result<()> {
     })
 }
 
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
 /// The first `n` bytes, fewer if the file is shorter.
 pub fn head(path: &Path, n: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -165,16 +173,18 @@ pub fn all_zero(path: &Path) -> Result<bool> {
 
 /// The same bytes in both.
 pub fn same_contents(a: &Path, b: &Path) -> bool {
-    let (Ok(mut a), Ok(mut b)) = (File::open(a), File::open(b)) else {
+    let (Ok(mut left), Ok(mut right)) = (File::open(a), File::open(b)) else {
         return false;
     };
-    let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    let (mut ours, mut theirs) = (vec![0; 1 << 16], vec![0; 1 << 16]);
     loop {
-        let Ok(n) = a.read(&mut x) else { return false };
+        let Ok(n) = left.read(&mut ours) else {
+            return false;
+        };
         if n == 0 {
-            return b.read(&mut y).is_ok_and(|m| m == 0);
+            return right.read(&mut theirs).is_ok_and(|more| more == 0);
         }
-        if b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+        if right.read_exact(&mut theirs[..n]).is_err() || ours[..n] != theirs[..n] {
             return false;
         }
     }

@@ -1,3 +1,5 @@
+#![allow(clippy::struct_excessive_bools)] // the switches of one case
+
 use super::*;
 use crate::config::load;
 
@@ -26,7 +28,7 @@ fn case(conf: &'static str) -> Case {
     }
 }
 
-fn line(c: Case) -> Vec<String> {
+fn line(c: &Case) -> Vec<String> {
     let config = load("c", c.conf, "/h").unwrap();
     command(&Start {
         config: &config,
@@ -50,7 +52,7 @@ fn has(args: &[String], option: &str, value: &str) -> bool {
 
 #[test]
 fn quadra() {
-    let args = line(case(M68K));
+    let args = line(&case(M68K));
     assert!(has(&args, "-M", "q800,audiodev=audio0"));
     assert!(has(&args, "-cpu", "m68040"));
     assert!(has(&args, "-bios", "roms/800.ROM"));
@@ -83,7 +85,7 @@ fn quadra() {
 
 #[test]
 fn quadra_with_cd_and_without_shared_disk() {
-    let args = line(Case {
+    let args = line(&Case {
         cd: Some("iso/a,b.iso"),
         shared: false,
         ..case(M68K)
@@ -97,7 +99,7 @@ fn quadra_with_cd_and_without_shared_disk() {
 
 #[test]
 fn powermac() {
-    let args = line(case(PPC));
+    let args = line(&case(PPC));
     assert!(has(&args, "-M", "mac99,via=pmu"));
     assert!(has(&args, "-cpu", "7400_v2.9"));
     assert!(has(&args, "-vga", "std"));
@@ -123,7 +125,7 @@ fn powermac() {
 #[test]
 fn powermac_options() {
     const CONF: &str = "ARCH=ppc\nHD_IMAGE=h\nSSH_PORT=2222\nMAC_ADDRESS=08:00:07:aa:bb:cc\n";
-    let args = line(Case {
+    let args = line(&Case {
         cd: Some("x.iso"),
         boot_cd: true,
         screamer: true,
@@ -155,7 +157,7 @@ fn powermac_options() {
 
 #[test]
 fn radeon() {
-    let args = line(case("ARCH=ppc\nHD_IMAGE=h\nDISPLAY_GPU=radeon9700\n"));
+    let args = line(&case("ARCH=ppc\nHD_IMAGE=h\nDISPLAY_GPU=radeon9700\n"));
     assert!(has(&args, "-L", "roms/radeon"));
     assert!(has(&args, "-vga", "none"));
     assert!(has(
@@ -179,8 +181,9 @@ fn radeon() {
 
 #[test]
 fn display() {
+    const ALL: &str = "ARCH=ppc\nHD_IMAGE=h\nDISPLAY_SMOOTH=true\nDISPLAY_FULLSCREEN=true\nKEYBOARD_SWAP_OPT_CMD=true\n";
     let shown = |c: Case| {
-        let args = line(c);
+        let args = line(&c);
         args[args.iter().position(|a| a == "-display").unwrap() + 1].clone()
     };
     assert_eq!(shown(case(PPC)), "sdl,grab-mod=rctrl");
@@ -196,7 +199,6 @@ fn display() {
         })
     };
     assert_eq!(mac(PPC, true), "cocoa,zoom-to-fit=on");
-    const ALL: &str = "ARCH=ppc\nHD_IMAGE=h\nDISPLAY_SMOOTH=true\nDISPLAY_FULLSCREEN=true\nKEYBOARD_SWAP_OPT_CMD=true\n";
     assert_eq!(
         mac(ALL, true),
         "cocoa,swap-opt-cmd=on,zoom-to-fit=on,zoom-interpolation=on,full-screen=on"

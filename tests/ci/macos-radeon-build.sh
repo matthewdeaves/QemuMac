@@ -90,11 +90,6 @@ rm -f "$shot"
 ( sleep 25; printf 'screendump %s\nquit\n' "$shot" ) | \
     "$QEMU" "${args[@]}" -display none -monitor stdio >/dev/null 2>&1 || true
 
-[[ -s "$shot" ]] || fail "no framebuffer dump - the Radeon VM did not run"
-distinct=$(od -An -v -tx1 "$shot" | sort -u | wc -l | tr -d ' ')
-echo "  framebuffer: $(wc -c < "$shot" | tr -d ' ') bytes, ${distinct} distinct rows"
-[[ "$distinct" -gt 20 ]] \
-    || fail "framebuffer looks blank (${distinct} distinct rows) - the Radeon did not draw"
-rm -f "$shot"
+assert_screen_drawn "$shot"
 
 printf '\nmacOS Radeon build: OK\n'

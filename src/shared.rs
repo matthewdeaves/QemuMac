@@ -287,46 +287,50 @@ impl<'a> Shared<'a> {
         let options = format!("loop,rw,uid={uid},gid={gid}");
         let mut errors = String::new();
         for (kind, label) in [("hfsplus", "HFS+"), ("hfs", "HFS")] {
-            let point_text = point.to_string_lossy();
-            if !quiet {
-                ui::plain(&format!(
-                    "+ sudo mount -t {kind} -o {options} {} {}",
-                    ui::shell_word(&self.disk),
-                    ui::shell_word(&point_text)
-                ));
-            }
-            let out = Command::new("sudo")
-                .args(["mount", "-t", kind, "-o", &options])
-                // mount's complaints are matched below, so ask for them untranslated.
-                .env("LC_ALL", "C")
-                .arg(&self.disk)
-                .arg(point)
-                .output()
-                .context(|| "Could not run sudo".into())?;
+            let out = self.mount_as(kind, &options, quiet)?;
             if out.status.success() {
-                // Linux mounts an unclean volume read-only however it was asked.
-                match self.read_only() {
-                    Some(true) => {
-                        ui::error(&format!("Mounted as {label}, READ-ONLY. {READ_ONLY_HELP}"))
-                    }
-                    _ if quiet => {}
-                    Some(false) => ui::info(&format!("Mounted as {label} (read-write)")),
-                    None => ui::info(&format!(
-                        "Mounted as {label} (could not check whether it can be written to)"
-                    )),
-                }
+                self.say_mounted(label, quiet);
                 return Ok(());
             }
             errors = String::from_utf8_lossy(&out.stderr).into_owned();
         }
         let _ = fs::remove_dir(point);
         if errors.contains("unknown filesystem type") {
-            let release = capture("uname", ["-r"])
-                .map(|o| o.stdout.trim().to_string())
-                .unwrap_or_default();
-            errors += &format!("\nThis kernel has no HFS support. On Ubuntu, add it with:\n  sudo apt install linux-modules-extra-{release}");
+            errors += &hfs_support_hint();
         }
         Err(self.mount_failure(&errors, "The message above says why."))
+    }
+
+    /// One `sudo mount` as this type of HFS.
+    fn mount_as(&self, kind: &str, options: &str, quiet: bool) -> Result<std::process::Output> {
+        let point = &self.host.mount_point;
+        if !quiet {
+            ui::plain(&format!(
+                "+ sudo mount -t {kind} -o {options} {} {}",
+                ui::shell_word(&self.disk),
+                ui::shell_word(&point.to_string_lossy())
+            ));
+        }
+        Command::new("sudo")
+            .args(["mount", "-t", kind, "-o", options])
+            // mount's complaints are matched, so ask for them untranslated.
+            .env("LC_ALL", "C")
+            .arg(&self.disk)
+            .arg(point)
+            .output()
+            .context(|| "Could not run sudo".into())
+    }
+
+    /// Linux mounts an unclean volume read-only however it was asked.
+    fn say_mounted(&self, label: &str, quiet: bool) {
+        match self.read_only() {
+            Some(true) => ui::error(&format!("Mounted as {label}, READ-ONLY. {READ_ONLY_HELP}")),
+            _ if quiet => {}
+            Some(false) => ui::info(&format!("Mounted as {label} (read-write)")),
+            None => ui::info(&format!(
+                "Mounted as {label} (could not check whether it can be written to)"
+            )),
+        }
     }
 
     fn linux_umount(&self) -> bool {
@@ -615,6 +619,24 @@ fn sudo<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<std::process::ExitStatu
         .context(|| "Could not run sudo".into())
 }
 
+/// Whether the disk's file `escaped` already holds what `file` holds.
+fn same_as_on_disk(escaped: &OsStr, file: &Path, name: &str) -> Result<bool> {
+    let temp = Temp::folder(&std::env::temp_dir())?;
+    let old = temp.path.join("old");
+    if !hcopy(escaped, old.as_os_str())? {
+        crate::fail!("Could not read '{name}' on the shared disk, so it was left alone");
+    }
+    Ok(files::same_contents(file, &old))
+}
+
+/// What to install when the kernel cannot mount HFS.
+fn hfs_support_hint() -> String {
+    let release = capture("uname", ["-r"])
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default();
+    format!("\nThis kernel has no HFS support. On Ubuntu, add it with:\n  sudo apt install linux-modules-extra-{release}")
+}
+
 fn confirm_replace(name: &str, replace: bool, yes: bool) -> Result<()> {
     // --yes answers questions, but never replaces a file.
     let question = format!("'{name}' is already on the shared disk and is different. Replace it?");
@@ -701,9 +723,12 @@ impl Session<'_> {
     }
 
     /// File, folder or nothing under that name.
-    fn entry(&self, path: &OsStr) -> Result<Entry> {
+    fn entry(path: &OsStr) -> Result<Entry> {
         let out = capture("hls", [OsStr::new("-1dF"), path]);
-        let text = out.as_ref().map(|o| o.all()).unwrap_or_default();
+        let text = out
+            .as_ref()
+            .map(crate::proc::Output::all)
+            .unwrap_or_default();
         hfs::entry_of(&text)
             .filter(|_| out.is_some_and(|o| o.ok()))
             .ok_or_else(|| {
@@ -720,17 +745,12 @@ impl Session<'_> {
         }
         let disk_name = self.shared.disk_name(name)?;
         let escaped = OsString::from_vec(hfs::path_of(disk_name.as_bytes()));
-        let there = self.entry(&escaped)?;
+        let there = Self::entry(&escaped)?;
         if there == Entry::Folder {
             return Err(folder_in_the_way(name));
         }
         if there == Entry::File {
-            let temp = Temp::folder(&std::env::temp_dir())?;
-            let old = temp.path.join("old");
-            if !hcopy(&escaped, old.as_os_str())? {
-                crate::fail!("Could not read '{name}' on the shared disk, so it was left alone");
-            }
-            if files::same_contents(file, &old) {
+            if same_as_on_disk(&escaped, file, name)? {
                 return Ok(true);
             }
             confirm_replace(name, replace, yes)?;
@@ -773,7 +793,7 @@ impl Session<'_> {
         if self.shared.host.macos {
             let disk_name = self.shared.disk_name(name)?;
             let escaped = OsString::from_vec(hfs::path_of(disk_name.as_bytes()));
-            match self.entry(&escaped)? {
+            match Self::entry(&escaped)? {
                 Entry::None => return Err(missing()),
                 Entry::Folder => return Err(folder()),
                 Entry::File => {}
@@ -781,19 +801,17 @@ impl Session<'_> {
             if !hcopy(&escaped, to.as_os_str())? {
                 crate::fail!("Could not copy '{name}' from the shared disk");
             }
-        } else {
-            let from = self.mounted_path(name)?;
-            if from.is_dir() {
-                return Err(folder());
-            }
-            if !from.is_file() {
-                return Err(missing());
-            }
-            copy_into(&from, to)
-                .context(|| "Could not copy the file from the shared disk".into())?;
-            proc::check_interrupt()?;
+            return Ok(());
         }
-        Ok(())
+        let from = self.mounted_path(name)?;
+        if from.is_dir() {
+            return Err(folder());
+        }
+        if !from.is_file() {
+            return Err(missing());
+        }
+        copy_into(&from, to).context(|| "Could not copy the file from the shared disk".into())?;
+        proc::check_interrupt()
     }
 }
 

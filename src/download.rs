@@ -84,7 +84,7 @@ fn browse(db: &Database) -> Result<Item> {
     }
 }
 
-pub fn download(host: &Host, o: Options) -> Result<()> {
+pub fn download(host: &Host, o: &Options) -> Result<()> {
     proc::require(&["curl"])?;
     let db = catalog::database()?;
     let item = match &o.key {
@@ -97,5 +97,5 @@ pub fn download(host: &Host, o: Options) -> Result<()> {
         },
         None => browse(&db)?,
     };
-    fetch_item(host, &o, &item)
+    fetch_item(host, o, &item)
 }
