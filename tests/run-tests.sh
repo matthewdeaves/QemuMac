@@ -2715,6 +2715,60 @@ test_mount_refusals() {
     rm -rf "$box"
 }
 
+# A shared disk in use by another script, and a mount that cannot be vouched
+# for, are left alone.
+test_shared_disk_refusals() {
+    suite "shared disk refusals" || return 0
+
+    local box out holder cmd table
+    box=$(tool_dir)
+    linux_box "$box"
+    printf 'data' > "$box/work/f"
+
+    sleep 60 &
+    holder=$!
+    printf '%s\n\nheld\n' "$(uname -n)" > "$box/shared.img.lock.${holder}-1"
+    for cmd in "--put $box/work/f" "--get f" "--list"; do
+        # shellcheck disable=SC2086  # option and value
+        out=$(linux_env "$box" ./mount-shared.sh $cmd 2>&1)
+        assert_contains "$out" "Process ${holder} has it" "${cmd%% *} waits its turn"
+    done
+    out=$(env OSTYPE=darwin SHARED_DISK="$box/shared.img" HOME="$box" ./mount-shared.sh 2>&1)
+    assert_contains "$out" "Process ${holder} has it" "so does opening it on macOS"
+    kill "$holder" 2>/dev/null
+    rm "$box/shared.img.lock.${holder}-1"
+
+    out=$(cd "$box/work" && linux_env "$box" "$REPO_ROOT/mount-shared.sh" --put /dev/null/none 2>&1)
+    assert_contains "$out" "No such file" "--put of a missing file is refused"
+    assert_file_missing "$box/table" "without mounting"
+    printf 'x' > "$box/work/abcdefghijklmnopqrstuvwxyz123456"
+    out=$(linux_env "$box" ./mount-shared.sh --put "$box/work/abcdefghijklmnopqrstuvwxyz123456" 2>&1)
+    assert_contains "$out" "31 characters" "a 32 character name is refused"
+    out=$(SHARED_DISK="$box/none.img" QEMUMAC_MOUNT_POINT="$box/mnt" OSTYPE=linux-gnu ./mount-shared.sh --list 2>&1)
+    assert_contains "$out" "Run a VM first" "a missing shared disk is explained"
+
+    : > "$box/mounted"
+    echo "/dev/loop0 $box/mnt hfsplus rw 0 0" > "$box/table"
+    mkdir -p "$box/sys/loop0/loop/backing_file"
+    for table in "$box/none" "$box/table"; do
+        out=$(MOUNT_TABLE="$table" linux_env "$box" ./mount-shared.sh -u 2>&1)
+        assert_contains "$out" "Cannot tell whether" "a mount that cannot be traced is left: ${table##*/}"
+    done
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [[ -e "$box/mounted" ]]; then pass "and stays mounted"; else fail "and stays mounted"; fi
+
+    rm -rf "$box/mounted" "$box/sys/loop0" "$box/table"
+    stub "$box/bin/sudo" "case \"\$1\" in
+mount) : > '$box/mounted'
+    mkdir -p '$box/sys/loop0/loop'; echo '$box/shared.img' > '$box/sys/loop0/loop/backing_file'
+    echo \"/dev/loop0 $box/mnt hfsplus rw 0 0\" > '$box/table' ;;
+umount) exit 32 ;;
+esac"
+    out=$(linux_env "$box" ./mount-shared.sh --put "$box/work/f" 2>&1)
+    assert_contains "$out" "copied, but the shared disk is still mounted" "a copy that cannot be released says so"
+    rm -rf "$box"
+}
+
 test_put_and_get() {
     suite "--put and --get" || return 0
 
@@ -3285,6 +3339,7 @@ main() {
     test_unknown_disk_state
     test_disk_locks
     test_mount_refusals
+    test_shared_disk_refusals
     test_put_and_get
     test_linux_mounting
     test_hfs_put_and_get
