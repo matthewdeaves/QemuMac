@@ -213,8 +213,14 @@ fn ctrl_c_while_the_checksum_is_verified_stops_there() {
     let s = Sandbox::new();
     item(&s, "src", "macos_x_tiger.iso", GOOD);
     let json = String::from_utf8(s.read("home/iso/custom-software.json")).unwrap();
-    s.file("home/iso/custom-software.json", json.replace("\"t\"", "\"macos_x_tiger\""));
-    s.vm("t", &["ARCH=\"ppc\"", "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
+    s.file(
+        "home/iso/custom-software.json",
+        json.replace("\"t\"", "\"macos_x_tiger\""),
+    );
+    s.vm(
+        "t",
+        &["ARCH=\"ppc\"", "DEFAULT_INSTALLER=\"macos_x_tiger\""],
+    );
     let mkfifo = common::find("mkfifo").expect("mkfifo");
     s.stub(
         "curl",
