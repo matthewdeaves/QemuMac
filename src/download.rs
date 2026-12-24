@@ -48,9 +48,8 @@ fn to_folder(o: &Options, item: &Item) -> Result<()> {
     let dest = item.destination();
     let dest = Path::new(&dest);
     if item.kind == Kind::Cd && !dest.is_file() {
-        ui::info("CD images range from a few hundred MB to several GB.");
         let question = format!("Download '{}' now?", item.name);
-        ui::require_yes(&question, true, o.yes, "Nothing downloaded.")?;
+        fetch::confirm_cd(&question, o.yes, "Nothing downloaded.")?;
     }
     fetch::item_to(item, dest)?;
     if item.kind == Kind::Cd {

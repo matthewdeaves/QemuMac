@@ -118,8 +118,15 @@ fn legacy_holder(disk: &Path) -> Result<(), Refused> {
         let host = lines.next().unwrap_or_default();
         let was = lines.next().unwrap_or_default();
         // Its processes cannot be seen from another computer.
-        if host.is_empty() || host != host_name() {
+        let here = host_name();
+        if host.is_empty() {
             return Err(held);
+        }
+        if host != here {
+            return Err(Refused::Held(format!(
+                "Process {pid} on a computer called '{host}' has it, by the shell version's lock file {}. This computer is called '{here}'. If it was only renamed, or no VM there uses this disk, delete that file.",
+                path.display()
+            )));
         }
         let reused = !was.is_empty() && identity(pid).is_some_and(|now| now != was);
         if alive(pid) && !reused {

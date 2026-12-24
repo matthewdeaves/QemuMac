@@ -2,8 +2,8 @@
 //! known to be.
 
 mod common;
-use common::Sandbox;
-use std::fs::{self, File};
+use common::{hold_open, Sandbox};
+use std::fs;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
@@ -166,11 +166,11 @@ fn two_vms_do_not_share_the_shared_disk() {
 fn a_disk_that_a_process_has_open_is_not_touched() {
     let s = Sandbox::new();
     s.installed("p", &[PPC]);
-    let open = File::open(s.path("home/vms/p/hdd.qcow2")).unwrap();
+    let open = hold_open(&s.path("home/vms/p/hdd.qcow2"));
     s.run(&["run", "p"]).failed("already running");
     drop(open);
     s.file(SHARED, "BD");
-    let open = File::open(s.path(SHARED)).unwrap();
+    let open = hold_open(&s.path(SHARED));
     s.run(&["run", "p"]).ok().says("is NOT attached");
     drop(open);
 }
@@ -226,6 +226,48 @@ fn macos_attachments_count() {
     s.run(&["run", "p"]).failed("Cannot tell");
 }
 
+/// A VM the old script started holds no lock this program knows, so before any
+/// start the system is asked who has the hard disk, on both systems. In use and
+/// "cannot tell" both refuse, for a used disk and for an empty one.
+#[test]
+fn every_start_asks_who_has_the_hard_disk() {
+    for s in [Sandbox::new(), Sandbox::macos()] {
+        for (name, contents) in [("used", "system"), ("empty", "")] {
+            s.vm(name, &[PPC]);
+            s.file(&format!("home/vms/{name}/hdd.qcow2"), contents);
+            let refused = |why: &str| {
+                let ran = s.run(&["run", name, "-y"]).failed(why);
+                assert!(!ran.started(), "{}", s.os);
+            };
+            // The real lsof sees the file another process has open.
+            let open = hold_open(&s.path(&format!("home/vms/{name}/hdd.qcow2")));
+            refused("already running");
+            drop(open);
+            for (stub, why) in [
+                ("exit 0", "already running"),
+                ("exit 2", "Cannot tell whether"),
+                ("echo trouble >&2; exit 1", "Cannot tell whether"),
+                ("kill -9 $$", "Cannot tell whether"),
+            ] {
+                s.stub("lsof", &format!("#!/bin/sh\n{stub}\n"));
+                refused(why);
+            }
+            // Neither tool anywhere.
+            fs::remove_file(s.path("bin/lsof")).unwrap();
+            let out = s
+                .command(&["run", name, "-y"])
+                .env("PATH", s.path("bin"))
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success() && err.contains("Install lsof"),
+                "{err}"
+            );
+        }
+    }
+}
+
 /// The entry the shell version made: "<disk>.lock.<pid>-<random>".
 fn shell_lock(s: &Sandbox, pid: u32, text: &str) -> String {
     let rel = format!("home/vms/p/hdd.qcow2.lock.{pid}-12345");
@@ -245,7 +287,13 @@ fn a_vm_the_shell_version_started_keeps_its_disk() {
         String::new(),
     ] {
         let lock = shell_lock(&s, me, &text);
-        s.run(&["run", "p"]).failed(&format!("Process {me} has it"));
+        let ran = s.run(&["run", "p"]).failed(&format!("Process {me} "));
+        // A renamed computer is told apart, and what to do is said.
+        if text.starts_with("elsewhere") {
+            ran.says("called 'elsewhere'")
+                .says(&format!("called '{host}'"))
+                .says("delete that file");
+        }
         assert!(s.exists(&lock), "{text:?}");
         fs::remove_file(s.path(&lock)).unwrap();
     }

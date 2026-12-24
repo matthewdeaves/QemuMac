@@ -154,6 +154,25 @@ fn powermac_options() {
 }
 
 #[test]
+fn a_cd_is_read_on_threads_with_the_host_cache() {
+    for conf in [M68K, PPC] {
+        let args = line(Case {
+            cd: Some("x.iso"),
+            ..case(conf)
+        });
+        let cd = args.iter().find(|a| a.starts_with("file=x.iso,")).unwrap();
+        for option in [
+            "format=raw",
+            "cache=writeback",
+            "aio=threads",
+            "media=cdrom",
+        ] {
+            assert!(cd.split(',').any(|o| o == option), "{option}: {cd}");
+        }
+    }
+}
+
+#[test]
 fn radeon() {
     let args = line(case("ARCH=ppc\nHD_IMAGE=h\nDISPLAY_GPU=radeon9700\n"));
     assert!(has(&args, "-L", "roms/radeon"));

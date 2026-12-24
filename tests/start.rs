@@ -317,12 +317,67 @@ fn menus() {
         "{}",
         ran.err
     );
+    // VM a, the ISO, boot from the hard disk with the CD beside it.
+    let ran = s.typed("1\n2\n1\n", &[]).ok();
+    assert!(
+        ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=2")
+            && ran.arg("ide-hd,bus=ide.0,unit=0,drive=hd0,bootindex=1"),
+        "{}",
+        ran.out
+    );
     // VM a, back, VM b, no ISO.
     let ran = s.typed("1\n3\n2\n1\n", &[]).ok();
     assert!(ran.arg("q800,audiodev=audio0"), "{}", ran.err);
     let ran = s.typed("9\nx\n\n3\n", &[]).ok().says("Invalid selection");
     assert!(!ran.started());
     s.typed("", &[]).failed("Exiting");
+}
+
+#[test]
+fn a_taken_ssh_port_is_named_with_the_setting_before_any_disk() {
+    let s = Sandbox::new();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    s.vm("p", &[PPC, &format!("SSH_PORT=\"{port}\"")]);
+    s.run(&["run", "p"])
+        .failed(&format!("Port {port} cannot be used"))
+        .says("Change SSH_PORT in vms/p/p.conf");
+    assert!(!s.exists("home/vms/p/hdd.qcow2"));
+    drop(taken);
+    s.run(&["run", "p"]).ok();
+}
+
+#[test]
+fn a_radeon_vm_says_what_each_system_can_do_about_it() {
+    for (mut s, told, never) in [
+        (Sandbox::new(), "set DISPLAY_GPU=\"std\"", "--method radeon"),
+        (
+            Sandbox::macos(),
+            "install --method radeon",
+            "DISPLAY_GPU=\"std\"",
+        ),
+    ] {
+        s.installed("g", &[PPC, "DISPLAY_GPU=\"radeon9700\""]);
+        s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["run", "g"])
+            .failed(told)
+            .never(never);
+        s.os = "macos";
+    }
+}
+
+#[test]
+fn a_radeon_vm_needs_every_firmware_file() {
+    for name in ["openbios-ppc", "ppc-ndrvloader", "qemu_vga.ndrv"] {
+        let s = Sandbox::new();
+        s.installed("g", &[PPC, "DISPLAY_GPU=\"radeon9700\""]);
+        // Something that is no file is where it belongs, and is left there.
+        fs::create_dir_all(s.path("home/roms/radeon").join(name)).unwrap();
+        let ran = s
+            .run(&["run", "g"])
+            .failed("Radeon firmware is missing")
+            .says(name);
+        assert!(!ran.started());
+    }
 }
 
 #[test]

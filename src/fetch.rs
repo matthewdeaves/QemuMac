@@ -48,7 +48,7 @@ pub fn to_file(url: &str, md5: &str, file: &Path) -> Result<()> {
             .args(["--url", url]),
     )?;
     if !status.success() {
-        crate::fail!("Download failed: {url}\nCheck the connection and run the command again.");
+        crate::fail!("Download failed: {url}\nCheck the connection and run the command again. If it keeps failing, the address in the software database may be gone.");
     }
     if md5.is_empty() {
         // Said, not skipped quietly; the digest lets the user contribute one.
@@ -142,6 +142,12 @@ pub fn item_to(item: &Item, dest: &Path) -> Result<()> {
     }
     ui::success(&format!("File ready: {}", dest.display()));
     Ok(())
+}
+
+/// Ask before fetching something as large as a CD.
+pub fn confirm_cd(question: &str, yes: bool, refused: &str) -> Result<()> {
+    ui::info("CD images range from a few hundred MB to several GB.");
+    ui::require_yes(question, true, yes, refused)
 }
 
 /// The size the server says the download is, following redirects.

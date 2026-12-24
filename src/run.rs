@@ -14,6 +14,7 @@ use crate::shared::command_for;
 use crate::ui::{self, Choice};
 use crate::{catalog, fetch, pram, qemu};
 use std::fs;
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -265,6 +266,23 @@ fn refuse_if_running(host: &Host, c: &Config) -> Result<()> {
     }
 }
 
+/// QEMU forwards the guest's SSH to this port, and says little when it cannot.
+fn require_free_port(conf: &str, c: &Config) -> Result<()> {
+    if c.arch != Arch::Ppc || c.ssh_port.is_empty() {
+        return Ok(());
+    }
+    let port = &c.ssh_port;
+    let tried = port
+        .parse()
+        .map(|p: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, p)));
+    match tried {
+        Ok(Err(e)) => Err(Fail::new(format!(
+            "Port {port} cannot be used ({e}): another VM or program may have it.\nChange SSH_PORT in {conf}, or remove the line to run without SSH."
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The CD to attach and what to boot, as far as the user has said.
 struct Media {
     cd: Option<String>,
@@ -299,13 +317,8 @@ impl Vm<'_> {
         let path = item.destination();
         if !Path::new(&path).is_file() {
             ui::info(&format!("'{}' will be downloaded to {path}.", item.name));
-            ui::info("CD images range from a few hundred MB to several GB.");
-            ui::require_yes(
-                "Download it now?",
-                true,
-                self.yes,
-                "Nothing downloaded. Use --iso to supply your own installer.",
-            )?;
+            let refused = "Nothing downloaded. Use --iso to supply your own installer.";
+            fetch::confirm_cd("Download it now?", self.yes, refused)?;
         }
         fetch::item_to(&item, Path::new(&path))?;
         media.cd = Some(path);
@@ -515,6 +528,7 @@ impl Vm<'_> {
         }
         let lock = lock_vm(c)?;
         refuse_if_running(self.host, c)?;
+        require_free_port(&self.conf, c)?;
         let create = !files::occupied(hd);
         let new_vm = needs_install(&self.qemu.img, &c.hd_image);
         // The disk is made last: what fails here leaves nothing behind.
