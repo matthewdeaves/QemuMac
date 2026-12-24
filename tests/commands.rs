@@ -112,7 +112,7 @@ fn help_and_mistakes() {
     s.run(&["--help"]).ok().says("Usage: qemumac");
     s.run(&["run", "--help"]).ok().says("--boot-from-cd");
     s.run(&["shared", "--help"]).ok().says("/tmp/qemu-shared");
-    s.run(&["--version"]).ok().says("qemumac 1.");
+    s.run(&["--version"]).ok().says("qemumac 2.");
     s.run(&["nonsense"]).failed("Unknown command: nonsense");
     s.run(&["run", "--nonsense"])
         .failed("Unknown option: --nonsense");
