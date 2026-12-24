@@ -15,3 +15,11 @@ fn a_file_made_meanwhile_is_never_replaced() {
     claim_and_move(&from, &to).unwrap();
     assert_eq!(fs::read(&to).unwrap(), b"ours");
 }
+
+#[test]
+fn a_move_that_fails_leaves_no_empty_claim() {
+    let dir = Temp::folder(&std::env::temp_dir()).unwrap();
+    let to = dir.path.join("disk");
+    assert!(claim_and_move(&dir.path.join("gone"), &to).is_err());
+    assert!(!occupied(&to));
+}

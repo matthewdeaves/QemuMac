@@ -135,7 +135,10 @@ pub fn place_new(from: &Path, to: &Path) -> Result<()> {
 /// only that claim and never a file another program made.
 fn claim_and_move(from: &Path, to: &Path) -> std::io::Result<()> {
     OpenOptions::new().write(true).create_new(true).open(to)?;
-    fs::rename(from, to)
+    // An empty claim left behind would pass for the file.
+    fs::rename(from, to).inspect_err(|_| {
+        let _ = fs::remove_file(to);
+    })
 }
 
 /// The first `n` bytes, fewer if the file is shorter.
