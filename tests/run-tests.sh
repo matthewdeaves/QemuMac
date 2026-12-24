@@ -323,38 +323,44 @@ test_display_options() {
     out=$(run_mac --config "$conf")
     assert_contains "$out" "800x600x24" "DISPLAY_RES overrides the default resolution"
 
-    # Zoom is a Cocoa feature; only assert it where Cocoa is in play.
-    if [[ "$(uname -s)" == "Darwin" ]]; then
-        assert_contains "$out" "zoom-to-fit=on" "zoom-to-fit is on by default on macOS"
-        # Command must reach the guest as Command on an Apple keyboard.
-        assert_not_contains "$out" "swap-opt-cmd" "Command is not swapped with Option by default"
-        out=$(run_mac --config "$(make_vm disp_pc 'ARCH="ppc"' 'MACHINE_TYPE="mac99"' \
-            'RAM_SIZE="512M"' 'HD_SIZE="10G"' 'HD_IMAGE="vms/_test_disp_pc/hdd.qcow2"' \
-            'KEYBOARD_SWAP_OPT_CMD=true')")
-        assert_contains "$out" "swap-opt-cmd=on" "KEYBOARD_SWAP_OPT_CMD swaps them for a PC keyboard"
-        out=$(run_mac --config "$conf")
+    # Both window backends are run on either host: OSTYPE picks one.
+    local host=$OSTYPE box path=$PATH
+    box=$(tool_dir)
+    stub "$box/hdiutil" 'exit 0'
+    export OSTYPE=darwin PATH="$box:$PATH"
+    out=$(run_mac --config "$conf")
+    assert_contains "$out" "zoom-to-fit=on" "zoom-to-fit is on by default on macOS"
+    # Command must reach the guest as Command on an Apple keyboard.
+    assert_not_contains "$out" "swap-opt-cmd" "Command is not swapped with Option by default"
+    out=$(run_mac --config "$(make_vm disp_pc 'ARCH="ppc"' 'MACHINE_TYPE="mac99"' \
+        'RAM_SIZE="512M"' 'HD_SIZE="10G"' 'HD_IMAGE="vms/_test_disp_pc/hdd.qcow2"' \
+        'KEYBOARD_SWAP_OPT_CMD=true')")
+    assert_contains "$out" "swap-opt-cmd=on" "KEYBOARD_SWAP_OPT_CMD swaps them for a PC keyboard"
+    out=$(run_mac --config "$conf")
 
-        echo 'DISPLAY_ZOOM=false' >> "$conf"
-        out=$(run_mac --config "$conf")
-        assert_not_contains "$out" "zoom-to-fit" "DISPLAY_ZOOM=false disables zoom-to-fit"
+    echo 'DISPLAY_ZOOM=false' >> "$conf"
+    out=$(run_mac --config "$conf")
+    assert_not_contains "$out" "zoom-to-fit" "DISPLAY_ZOOM=false disables zoom-to-fit"
 
-        # zoom-interpolation is QEMU 9.0, above the floor, so it is still
-        # probed - a build that rejects it must lose only the smoothing.
-        sed -i.bak 's/DISPLAY_ZOOM=false/DISPLAY_ZOOM=true/' "$conf" && rm -f "${conf}.bak"
-        echo 'DISPLAY_SMOOTH=true' >> "$conf"
-        out=$(run_mac --config "$conf")
-        assert_contains "$out" "zoom-interpolation=on" "DISPLAY_SMOOTH adds interpolation when supported"
+    # zoom-interpolation is QEMU 9.0, above the floor, so it is still
+    # probed - a build that rejects it must lose only the smoothing.
+    sed -i.bak 's/DISPLAY_ZOOM=false/DISPLAY_ZOOM=true/' "$conf" && rm -f "${conf}.bak"
+    echo 'DISPLAY_SMOOTH=true' >> "$conf"
+    out=$(run_mac --config "$conf")
+    assert_contains "$out" "zoom-interpolation=on" "DISPLAY_SMOOTH adds interpolation when supported"
 
-        out=$(QEMU_STUB_REJECT="zoom-interpolation" run_mac --config "$conf")
-        assert_contains "$out" "zoom-to-fit=on" "keeps zoom-to-fit when only interpolation is rejected"
-        assert_not_contains "$out" "zoom-interpolation" "drops interpolation on a QEMU that lacks it"
-    else
-        assert_contains "$out" "sdl" "uses the SDL display on Linux"
+    out=$(QEMU_STUB_REJECT="zoom-interpolation" run_mac --config "$conf")
+    assert_contains "$out" "zoom-to-fit=on" "keeps zoom-to-fit when only interpolation is rejected"
+    assert_not_contains "$out" "zoom-interpolation" "drops interpolation on a QEMU that lacks it"
 
-        echo 'DISPLAY_FULLSCREEN=true' >> "$conf"
-        out=$(run_mac --config "$conf")
-        assert_contains "$out" "full-screen=on" "DISPLAY_FULLSCREEN works on SDL"
-    fi
+    export OSTYPE=linux-gnu
+    out=$(run_mac --config "$conf")
+    assert_contains "$out" "sdl" "uses the SDL display on Linux"
+    echo 'DISPLAY_FULLSCREEN=true' >> "$conf"
+    out=$(run_mac --config "$conf")
+    assert_contains "$out" "full-screen=on" "DISPLAY_FULLSCREEN works on SDL"
+    export OSTYPE=$host PATH=$path
+    rm -rf "$box"
 }
 
 # zoom-to-fit and the q800 audiodev are both passed unconditionally now, on the
