@@ -463,6 +463,9 @@ fn choose(host: &Host, o: &Options) -> Result<(Method, bool)> {
 pub fn install(host: &Host, o: Options) -> Result<()> {
     let (method, local) = choose(host, &o)?;
     if method == Method::Packages {
+        if o.local.is_some() || o.replace {
+            crate::fail!("--location and --replace go with a source build, not with packages");
+        }
         install_packages(host, &o, method)?;
     } else {
         build(host, &o, method, local)?;

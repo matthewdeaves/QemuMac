@@ -55,7 +55,8 @@ fn write_missing(all: &[(&str, &[u8])]) -> Result<()> {
             continue;
         }
         let cannot = || format!("Could not write {name} (set QEMUMAC_HOME to a folder of yours)");
-        files::ensure_directory(files::parent(path))?;
+        // Made without a line for each: main says where the folder is.
+        fs::create_dir_all(files::parent(path)).context(cannot)?;
         let temp = files::Temp::file(files::parent(path))?;
         fs::File::create(&temp.path)
             .and_then(|mut f| f.write_all(bytes))

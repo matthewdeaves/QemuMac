@@ -24,6 +24,11 @@ fn fetch_item(host: &Host, o: &Options, item: &Item) -> Result<()> {
     }
     if item.shared {
         to_shared_disk(host, o, item)?;
+    } else if o.replace || o.disk.is_some() {
+        crate::fail!(
+            "'{}' is not put on the shared disk, so --replace and --disk do not go with it",
+            item.name
+        );
     } else {
         to_folder(o, item)?;
     }

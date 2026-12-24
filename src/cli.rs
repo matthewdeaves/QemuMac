@@ -269,6 +269,10 @@ fn parse_shared(rest: &[String]) -> Result<Command> {
             ))
         }
     };
+    // An option that would do nothing is refused, not passed over.
+    if !matches!(action, Action::Put(_)) && (a.flag("--replace") || a.flag("--yes")) {
+        return Err(Fail::new("--replace and --yes go with 'shared put' only"));
+    }
     Ok(Command::Shared(SharedOptions {
         action,
         disk: a.value("--disk"),

@@ -294,3 +294,32 @@ fn a_name_that_is_not_text_does_not_panic() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("list"));
 }
+
+/// An option that would do nothing is refused, never passed over.
+#[test]
+fn an_option_that_would_do_nothing_is_refused() {
+    let s = Sandbox::new();
+    for action in [&["list"][..], &["mount"], &["release"], &["get", "f"]] {
+        for option in ["--replace", "--yes"] {
+            let args = [&["shared"], action, &[option]].concat();
+            s.run(&args).failed("'shared put' only");
+        }
+    }
+    for extra in [&["--replace"][..], &["--location", "local"]] {
+        let args = [&["install", "--method", "packages"], extra].concat();
+        s.run(&args).failed("go with a source build");
+    }
+    s.file("src", "payload");
+    s.file(
+        "home/iso/custom-software.json",
+        format!(
+            r#"{{"cds":{{"t":{{"name":"Test","filename":"t.iso","url":"file://{}"}}}}}}"#,
+            s.text("src")
+        ),
+    );
+    for extra in [&["--replace"][..], &["--disk", "d.img"]] {
+        let args = [&["download", "t"], extra].concat();
+        s.run(&args).failed("not put on the shared disk");
+    }
+    assert!(!s.exists("home/iso/t.iso"));
+}
