@@ -135,7 +135,7 @@ lock_disk() {
     while true; do
         look_for_holders "$disk" "$mine"
         status=$?
-        [[ $status -eq 3 && $tries -lt 100 ]] || break
+        [[ $status -eq 3 && $tries -lt 300 ]] || break
         tries=$((tries + 1))
         sleep 0.1
     done

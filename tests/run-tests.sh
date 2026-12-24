@@ -2551,7 +2551,7 @@ start_many() {
               ./run-mac.sh --config "$3" > "$box/out.$n" 2>&1; echo . >> "$box/ended"; } &
         n=$((n + 1))
     done
-    while [[ $(($(lines_in "$box/held") + $(lines_in "$box/ended"))) -lt $2 && $waited -lt 600 ]]; do
+    while [[ $(($(lines_in "$box/held") + $(lines_in "$box/ended"))) -lt $2 && $waited -lt 1800 ]]; do
         sleep 0.1
         waited=$((waited + 1))
     done
@@ -2602,7 +2602,7 @@ test_disk_locks() {
     { PATH="$box/bin:$PATH" HOLD_LOG="$box/held2" QEMUMAC_QEMU_INSTALL_DIR="$box/none" \
         ./run-mac.sh --config "$other" > "$box/other" 2>&1; } &
     local waited=0
-    while [[ ! -s "$box/held2" && $waited -lt 300 ]]; do sleep 0.1; waited=$((waited + 1)); done
+    while [[ ! -s "$box/held2" && $waited -lt 900 ]]; do sleep 0.1; waited=$((waited + 1)); done
     assert_contains "$(cat "$box/other")" "is NOT attached" "a second VM is not given the shared disk"
     assert_not_contains "$(cat "$box/held2.$(cat "$box/held2")")" "shared0" "and runs without it"
     assert_eq "$(ls "$box"/shared.img.lock.* | wc -l | tr -d ' ')" "1" "and leaves no lock on it"
