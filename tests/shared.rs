@@ -749,5 +749,22 @@ fn hfs_release_does_not_cut_a_copy_short() {
 fn a_folder_is_not_a_shared_disk() {
     let s = Sandbox::new();
     std::fs::create_dir_all(s.path("home/shared/shared-disk.img")).unwrap();
-    s.run(&["shared", "ls"]).failed("Shared disk not found");
+    s.run(&["shared", "list"]).failed("Shared disk not found");
+}
+
+/// The advice names the VM that runs with the disk, and no other.
+#[test]
+fn who_has_the_shared_disk_is_said() {
+    let s = Sandbox::new();
+    s.installed("a", &["ARCH=ppc"]);
+    s.installed("b", &["ARCH=ppc"]);
+    s.file(DISK, mac_disk());
+    let disk = common::hold_open(&s.path(DISK));
+    let refused = || s.run(&["shared", "list"]).failed("not free");
+    let ran = refused().says("Close the program that has it open, or run");
+    assert!(!ran.err.contains("is running with it"), "{}", ran.err);
+    let running = common::hold_open(&s.path("home/vms/a/hdd.qcow2"));
+    let ran = refused().says("VM 'a' is running with it: shut down");
+    assert!(!ran.err.contains("'b'"), "{}", ran.err);
+    drop((disk, running));
 }
