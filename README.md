@@ -181,7 +181,7 @@ This writes `vms/my_mac/my_mac.conf` with its own MAC address. A name may use le
 digits, spaces, `.`, `_` and `-`. `--gpu radeon9700` picks the Radeon card. `--installer`
 defaults to `none`.
 
-To start a VM without menus: `./run-mac.sh --config vms/my_mac/my_mac.conf`. Add `--yes`
+To start a VM without menus: `./run-mac.sh --config my_mac` (a name or a config file). Add `--yes`
 to download without being asked. `--help` lists every option.
 
 A VM's settings are in that file. They are listed in the

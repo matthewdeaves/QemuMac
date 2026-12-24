@@ -798,6 +798,7 @@ test_printed_commands() {
         "a VM with no installer says so"
     out=$(PATH="$STUB_DIR:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$STUB_DIR/no-install" bash -c "$cmd" 2>/dev/null)
     assert_contains "$out" "_test printed/hdd.qcow2" "the command after --create-config starts that VM"
+    assert_contains "$(run_mac --config "_test printed")" "_test printed/hdd.qcow2" "so does its bare name"
 
     rm -f "$dir/hdd.qcow2"
     out=$(run_mac_stderr --config "$dir/_test printed.conf")
@@ -1343,6 +1344,7 @@ STUB
 test_script_hygiene() {
     suite "script hygiene" || return 0
 
+
     local f out
     while IFS= read -r f; do
         TESTS_RUN=$((TESTS_RUN + 1))
@@ -1383,6 +1385,12 @@ test_script_hygiene() {
     else
         pass "no process-substitution sourcing - unsupported in bash 3.2"
     fi
+}
+
+test_shell_file_list() {
+    suite "the list of shell scripts" || return 0
+
+    local f
 
     # tests/shell-files.txt drives shellcheck, the bash 3.2 parse check and
     # the scans below. A script missing from it is silently unchecked, which
@@ -1409,6 +1417,12 @@ test_script_hygiene() {
     else
         fail "every file in tests/shell-files.txt exists" "$missing_listed"
     fi
+}
+
+test_shipped_configs() {
+    suite "shipped VM configs" || return 0
+
+    local f
 
     # Every VM ships a distinct MAC, or guests collide on the same network.
     TESTS_RUN=$((TESTS_RUN + 1))
@@ -1517,7 +1531,7 @@ test_gnu_bsd_portability() {
         [[ -z "$desc" ]] && continue
         TESTS_RUN=$((TESTS_RUN + 1))
         # shellcheck disable=SC2086  # the file list is meant to split
-        hits=$(grep -nE "$pattern" $scripts 2>/dev/null | grep -v '^\s*#' || true)
+        hits=$(grep -nE "$pattern" $scripts 2>/dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
         if [[ -z "$hits" ]]; then
             pass "$desc"
         else
@@ -1660,18 +1674,20 @@ disk_in_use '$sandbox/disk.img'; echo \$?")
 
 # The installer must resolve the newest stable QEMU on either platform, and
 # must not regress to the old pattern that skipped every bugfix release.
-test_installer_logic() {
-    suite "install-deps.sh logic" || return 0
-
-    # Load the functions without executing main(). Via a temp file, not
-    # `source <(...)`: process substitution with source silently fails under
-    # bash 3.2, which is what macOS ships and what CI's macOS runner uses.
-    # Every version_at_least call then became "command not found" - i.e. false
-    # - and the assertion failed only on macOS CI, never on a dev box with
-    # Homebrew bash 5 first on PATH.
-    local lib out
+# install-deps.sh without its last line, so its functions can be sourced. Through
+# a file: `source <(...)` silently defines nothing under bash 3.2.
+installer_functions() {
+    local lib
     lib=$(mktemp)
     sed '$d' install-deps.sh > "$lib"
+    printf '%s\n' "$lib"
+}
+
+test_installer_versions() {
+    suite "install-deps.sh versions and build record" || return 0
+
+    local lib out
+    lib=$(installer_functions)
     local loader="source '$lib'"
 
     out=$(bash -c "$loader
@@ -1700,6 +1716,15 @@ write_qemu_build_info '$bi_dir/inst' '$bi_dir/src' && cat '$bi_dir/inst/BUILD_IN
 write_qemu_build_info '$bi_dir/inst' '$bi_dir/nonexistent' || echo rc=\$?" 2>&1)
     assert_contains "$bi_out" "rc=1" "BUILD_INFO refuses to write without a source commit"
     rm -rf "$bi_dir"
+
+    rm -f "$lib"
+}
+
+test_installer_packages() {
+    suite "install-deps.sh packages and checks" || return 0
+
+    local lib out
+    lib=$(installer_functions)
 
     # A local source build installs qemu-img under the prefix alongside the
     # emulators. Checking the bare name made verify_installation fail on every
@@ -1739,6 +1764,23 @@ sudo() { [[ \"\$*\" != *jq* ]]; }
 install_runtime_dependencies linux" 2>&1)
     assert_contains "$out" "Could not install jq" "a failed runtime package stops the installer"
     assert_not_contains "$out" "Success:" "a failed runtime package is not reported as success"
+
+    # Homebrew reads stdin and would eat the menu answers queued behind it.
+    out=$(printf 'next-answer\n' | bash -c "source '$lib'
+brew() { cat >/dev/null; }
+install_runtime_dependencies macos >/dev/null 2>&1
+read -r x; echo \"got:\$x\"" 2>/dev/null)
+    assert_eq "$out" "got:next-answer" "brew leaves the installer's stdin alone"
+
+    rm -f "$lib"
+}
+
+test_installer_source_builds() {
+    suite "install-deps.sh source builds" || return 0
+
+    local lib out
+    lib=$(installer_functions)
+    local loader="source '$lib'"
 
     # Both source routes build a recorded commit and check what they got.
     local pin git_stub
@@ -1826,13 +1868,6 @@ build_and_install_qemu local macos" 2>/dev/null | grep '^make')
     rm -rf "$src"
     assert_eq "$out" "make -j2 PATH=/usr/bin
 make install PATH=/usr/bin" "macOS builds and installs with Apple's tools first on PATH"
-
-    # Homebrew reads stdin and would eat the menu answers queued behind it.
-    out=$(printf 'next-answer\n' | bash -c "source '$lib'
-brew() { cat >/dev/null; }
-install_runtime_dependencies macos >/dev/null 2>&1
-read -r x; echo \"got:\$x\"" 2>/dev/null)
-    assert_eq "$out" "got:next-answer" "brew leaves the installer's stdin alone"
 
     rm -f "$lib"
 }
@@ -1945,6 +1980,22 @@ test_radeon_gpu() {
     assert_not_contains "$out" "screamer" "passes no Screamer to a QEMU without one"
     assert_eq "$(arg_after "$out" -vga)" "std" "and still boots it with the standard VGA"
 
+    # The firmware ships in the repo; its checksums catch a bad copy.
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if (cd roms/radeon && shasum -c SHA1SUMS >/dev/null 2>&1); then
+        pass "roms/radeon firmware matches SHA1SUMS"
+    else
+        fail "roms/radeon firmware matches SHA1SUMS"
+    fi
+}
+
+test_radeon_refused() {
+    suite "settings the Radeon card refuses" || return 0
+
+    local base=('ARCH="ppc"' 'MACHINE_TYPE="mac99"' 'RAM_SIZE="512M"' 'HD_SIZE="10G"'
+                'MAC_ADDRESS="08:00:07:ab:cd:ef"')
+    local conf err
+
     # A QEMU without the device must be refused before the disk is created,
     # or the VM would look installed and skip its installer next time.
     conf=$(make_vm gpu_nobuild "${base[@]}" 'HD_IMAGE="vms/_test_gpu_nobuild/hdd.qcow2"' \
@@ -1966,6 +2017,14 @@ test_radeon_gpu() {
         'DISPLAY_GPU="voodoo"')
     err=$(run_mac_stderr --config "$conf")
     assert_contains "$err" 'DISPLAY_GPU="voodoo" is not a valid value' "rejects an unknown DISPLAY_GPU"
+}
+
+test_local_qemu() {
+    suite "the local QEMU build" || return 0
+
+    local base=('ARCH="ppc"' 'MACHINE_TYPE="mac99"' 'RAM_SIZE="512M"' 'HD_SIZE="10G"'
+                'MAC_ADDRESS="08:00:07:ab:cd:ef"')
+    local conf out
 
     # The suite must never reach a real ./qemu-install build: it once launched
     # real VMs that way. The override that prevents it must be honoured.
@@ -1980,15 +2039,6 @@ test_radeon_gpu() {
     out=$(PATH="$STUB_DIR:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$fake" ./run-mac.sh --config "$conf" 2>/dev/null)
     rm -rf "$fake"
     assert_eq "$out" "FAKE-LOCAL-BUILD" "QEMUMAC_QEMU_INSTALL_DIR selects the local build"
-
-    # The firmware ships in the repo; its checksums catch a bad copy.
-    TESTS_RUN=$((TESTS_RUN + 1))
-    if (cd roms/radeon && shasum -c SHA1SUMS >/dev/null 2>&1); then
-        pass "roms/radeon firmware matches SHA1SUMS"
-    else
-        fail "roms/radeon firmware matches SHA1SUMS"
-    fi
-
 }
 
 # A folder of stubs that replace single tools for one test.
@@ -2662,6 +2712,8 @@ main() {
     make_placeholder_rom
 
     test_script_hygiene
+    test_shell_file_list
+    test_shipped_configs
     test_shellcheck
     test_gnu_bsd_portability
     test_helpers
@@ -2670,6 +2722,8 @@ main() {
     test_m68k_args
     test_ppc_args
     test_radeon_gpu
+    test_radeon_refused
+    test_local_qemu
     test_display_options
     test_qemu_version_floor
     test_audio_backend
@@ -2699,7 +2753,9 @@ main() {
     test_downloader_flags
     test_unknown_options
     test_unformatted_shared_disk
-    test_installer_logic
+    test_installer_versions
+    test_installer_packages
+    test_installer_source_builds
     test_help_and_noninteractive
     test_disks_are_not_overwritten
     test_settings_do_not_leak

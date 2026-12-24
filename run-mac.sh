@@ -30,7 +30,7 @@ installers_for() {
 }
 
 choose_installer() {
-    local names=("None (manual setup)") keys=("") key name choice i list
+    local names=("$MENU_NO_INSTALLER") keys=("") key name choice i list
     # Not read from a process substitution: a failure there would be lost.
     list=$(installers_for "$NEW_ARCH") || exit 1
     while IFS=$'\t' read -r key name; do
@@ -286,22 +286,22 @@ first_boot_help() {
             info "  2. Install. It ends by saying the installation failed: that is expected"
             info "  3. Choose the hard disk as the startup disk and let it restart from the CD"
             info "  4. At the language screen, close the window"
-            info "  5. Run again and choose 'None (Boot from hard disk)'" ;;
+            info "  5. Run again and choose '${MENU_NO_ISO}'" ;;
         macos_x_tiger)
             info "  1. In the installer, open Disk Utility and erase the hard disk"
             info "  2. Install onto it"
             info "  3. When it restarts into the installer again, close the window"
-            info "  4. Run again and choose 'None (Boot from hard disk)'" ;;
+            info "  4. Run again and choose '${MENU_NO_ISO}'" ;;
         apple_legacy_recovery)
             info "  1. Initialise the hard disk with Drive Setup"
             info "  2. Install Mac OS 7.6.1 from the CD onto it"
             info "  3. Shut down from the Special menu"
-            info "  4. Run again and choose 'None (Boot from hard disk)'"
+            info "  4. Run again and choose '${MENU_NO_ISO}'"
             info "Mac OS 7 makes only one kind of volume, the one later called Mac OS Standard." ;;
         *)
             info "  1. Initialise the hard disk (Drive Setup; Disk Utility on Mac OS X)"
             info "  2. Run the installer onto it"
-            info "  3. Shut down, run again and choose 'None (Boot from hard disk)'" ;;
+            info "  3. Shut down, run again and choose '${MENU_NO_ISO}'" ;;
     esac
     if [[ -n "$(attached_installer)" ]]; then
         info "If you stop before erasing the hard disk, run again: the installer starts by itself."
@@ -683,7 +683,7 @@ choose_vm() {
 choose_iso() {
     # find -name is case-sensitive on every filesystem, so uppercase variants
     # need their own pattern even on case-insensitive macOS.
-    local options=("None (Boot from hard disk)") files=() pattern i
+    local options=("$MENU_NO_ISO") files=() pattern i
     for pattern in "*.iso" "*.ISO" "*.toast" "*.dmg" "*.img" "*.dsk"; do
         if find_files_with_names "iso" "$pattern" "basename" "-maxdepth 1 -type f"; then
             options+=("${FOUND_NAMES[@]}")
@@ -813,7 +813,7 @@ Usage: $0 [options]
 With no arguments, launches an interactive VM selector.
 
 Start a VM:
-  -c, --config <file>        VM configuration file to use
+  -c, --config <name|file>   VM to start: its name, or its config file
   -i, --iso <file>           ISO/disk image to attach
       --boot-from-cd         Boot from the attached ISO, not the hard disk
   -y, --yes                  Do not ask before downloading
@@ -841,7 +841,11 @@ parse_args() {
         [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value (see --help)"
         case $1 in
             --create-config) CREATE_VM_NAME="$2" ;;
-            -c|--config) CONFIG_FILE=$(absolute_path "$2") ;;
+            -c|--config)
+                CONFIG_FILE=$(absolute_path "$2")
+                # A bare VM name means that VM in vms/.
+                [[ -f "$2" || "$2" == */* || "$2" == *.conf ]] \
+                    || CONFIG_FILE="$(CDPATH='' cd "$(dirname "$0")" && pwd)/vms/$2/$2.conf" ;;
             -i|--iso) CD_ISO_FILE=$(absolute_path "$2") ;;
             --arch) NEW_ARCH="$2" ;;
             --installer) NEW_INSTALLER="$2" ;;

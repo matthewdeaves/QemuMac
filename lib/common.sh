@@ -514,6 +514,10 @@ find_software() {
 
 # Menu utility functions for consistent user interaction
 
+# Menu entries that other code and the help texts name.
+MENU_NO_ISO="None (Boot from hard disk)"
+MENU_NO_INSTALLER="None (manual setup)"
+
 # Simple universal menu - handles all cases
 # Usage: result=$(menu "prompt" options...) || exit 1
 # Prints the selection, or QUIT, BACK or NONE. Returns 1 at end of input.
@@ -539,7 +543,7 @@ menu() {
             case "$choice" in
                 "Quit")  result="QUIT"; break ;;
                 "Back")  result="BACK"; break ;;
-                "None (Boot from hard disk)"|"None (manual setup)")
+                "$MENU_NO_ISO"|"$MENU_NO_INSTALLER")
                          result="NONE"; break ;;
                 "")      error "Invalid selection" ;;
                 *)       result="$choice"; break ;;
