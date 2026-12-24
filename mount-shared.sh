@@ -21,11 +21,9 @@ HOST_OS=""
 # Detect OS once
 HOST_OS=$(detect_os)
 
-# Parse arguments
-[[ "${1:-}" == "-u" || "${1:-}" == "--unmount" ]] && OPERATION="unmount"
-[[ "${1:-}" == "-l" || "${1:-}" == "--list" ]] && OPERATION="list"
-[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && {
+usage() {
     echo "Usage: $0 [-u|-l|-h]"
+    echo "  (no option)    Mount the shared disk"
     echo "  -u, --unmount  Unmount/release the shared disk"
     echo "  -l, --list     List files on the shared disk"
     echo "  -h, --help     Show this help message"
@@ -48,8 +46,16 @@ HOST_OS=$(detect_os)
     else
         echo "Mounts the shared disk used by all QemuMac VMs at: $MOUNT_POINT"
     fi
-    exit 0
 }
+
+[[ $# -le 1 ]] || die "Give one option at most (see --help)"
+case "${1:-}" in
+    "") ;;
+    -u|--unmount) OPERATION="unmount" ;;
+    -l|--list) OPERATION="list" ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "Unknown option: $1 (see --help)" ;;
+esac
 
 # ============================================================================
 # Concurrency guard
@@ -61,9 +67,18 @@ HOST_OS=$(detect_os)
 assert_disk_free() {
     shared_disk_is_writable "$SHARED_DISK" && return 0
 
-    error "The shared disk is currently in use: ${C_BLUE}${SHARED_DISK}${C_RESET}"
-    error "Mounting it now would corrupt the HFS volume."
-    die "Shut down any running VM before mounting the shared disk."
+    error "The shared disk is in use, or cannot be checked: ${C_BLUE}${SHARED_DISK}${C_RESET}"
+    error "Mounting it now could corrupt the HFS volume."
+    die "Shut down any running VM (or run ./mount-shared.sh -u) first."
+}
+
+# Why a mount failed: a new disk has no file system on it yet.
+mount_failure() {
+    if [[ -z "$(head -c 4096 "$SHARED_DISK" | tr -d '\0')" ]]; then
+        die "The shared disk is not formatted yet. Start a VM and initialise it there as Mac OS Standard."
+    fi
+    error "$1"
+    die "Failed to mount the shared disk. $2"
 }
 
 # ============================================================================
@@ -72,12 +87,11 @@ assert_disk_free() {
 
 mount_shared_linux() {
     require_file "$SHARED_DISK" "Shared disk not found. Run a VM first to create it."
-    assert_disk_free
-
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
         error "Shared disk already mounted at: $MOUNT_POINT"
         die "To unmount, run: ${C_BLUE}./mount-shared.sh -u${C_RESET}"
     fi
+    assert_disk_free
 
     ensure_directory "$MOUNT_POINT"
 
@@ -85,12 +99,14 @@ mount_shared_linux() {
     local uid gid
     uid=$(id -u)
     gid=$(id -g)
-    if sudo mount -t hfsplus -o "loop,rw,uid=${uid},gid=${gid}" "$SHARED_DISK" "$MOUNT_POINT" 2>/dev/null; then
+    local errors
+    if errors=$(sudo mount -t hfsplus -o "loop,rw,uid=${uid},gid=${gid}" "$SHARED_DISK" "$MOUNT_POINT" 2>&1); then
         info "Mounted as HFS+ (read-write)"
-    elif sudo mount -t hfs -o "loop,rw,uid=${uid},gid=${gid}" "$SHARED_DISK" "$MOUNT_POINT" 2>/dev/null; then
+    elif errors=$(sudo mount -t hfs -o "loop,rw,uid=${uid},gid=${gid}" "$SHARED_DISK" "$MOUNT_POINT" 2>&1); then
         info "Mounted as HFS (read-write)"
     else
-        die "Failed to mount shared disk. Install HFS support: sudo apt install hfsprogs"
+        rmdir "$MOUNT_POINT" 2>/dev/null
+        mount_failure "$errors" "HFS support may be missing: sudo apt install hfsprogs"
     fi
 
     success "Shared disk mounted at: $MOUNT_POINT"
@@ -125,16 +141,17 @@ list_shared_linux() {
 mount_shared_macos() {
     require_file "$SHARED_DISK" "Shared disk not found. Run a VM first to create it."
     require_commands hmount
-    assert_disk_free
-
-    # Check if already mounted by trying hls
-    if hls 2>/dev/null | grep -q .; then
+    # hpwd succeeds when hfsutils has a volume, even an empty one.
+    require_commands hpwd
+    if hpwd >/dev/null 2>&1; then
         error "An HFS volume is already mounted via hfsutils"
         die "To release it, run: ${C_BLUE}./mount-shared.sh -u${C_RESET}"
     fi
+    assert_disk_free
 
     info "Mounting shared disk with hfsutils: $SHARED_DISK"
-    if hmount "$SHARED_DISK" >/dev/null 2>&1; then
+    local errors
+    if errors=$(hmount "$SHARED_DISK" 2>&1); then
         success "Shared disk mounted via hfsutils"
         echo ""
         info "Use hfsutils commands to access files:"
@@ -143,15 +160,14 @@ mount_shared_macos() {
         echo "  ${C_BLUE}hcopy :file .${C_RESET}    - Copy file FROM the disk"
         echo "  ${C_BLUE}humount${C_RESET}          - Release the disk when done"
     else
-        die "Failed to mount shared disk. Install hfsutils: brew install hfsutils"
+        mount_failure "$errors" "Check hfsutils: brew install hfsutils"
     fi
 }
 
 unmount_shared_macos() {
-    require_commands humount
+    require_commands humount hpwd
 
-    # Check if mounted
-    if ! hls 2>/dev/null | grep -q . 2>/dev/null; then
+    if ! hpwd >/dev/null 2>&1; then
         info "No HFS volume currently mounted via hfsutils"
         exit 0
     fi
@@ -163,9 +179,9 @@ unmount_shared_macos() {
 }
 
 list_shared_macos() {
-    require_commands hls
+    require_commands hls hpwd
 
-    if ! hls 2>/dev/null | grep -q . 2>/dev/null; then
+    if ! hpwd >/dev/null 2>&1; then
         die "No HFS volume mounted. Run ./mount-shared.sh first."
     fi
 

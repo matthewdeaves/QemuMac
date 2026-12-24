@@ -8,16 +8,8 @@ set -euo pipefail
 # Load common library
 source "$(dirname "$0")/lib/common.sh"
 
-# Configuration. Destination paths are decided by resolve_download_path().
-DEFAULT_JSON_FILE="iso/software-database.json"
-CUSTOM_JSON_FILE="iso/custom-software.json"
-
 check_dependencies() {
     require_commands jq curl unzip
-}
-
-load_database() {
-    db_load "$DEFAULT_JSON_FILE" "$CUSTOM_JSON_FILE"
 }
 
 select_category() {
@@ -77,18 +69,43 @@ select_item() {
     esac
 }
 
+# Set while this script has the shared disk mounted, so that a failure or
+# Ctrl-C releases it.
+release_shared_linux() {
+    "$(dirname "$0")/mount-shared.sh" -u || error "The shared disk is still mounted: run ./mount-shared.sh -u"
+}
+
+release_shared_macos() {
+    humount >/dev/null 2>&1 || error "The shared disk is still mounted: run humount"
+}
+
+delivered_message() {
+    success "Successfully delivered to shared drive:"
+    echo "  ${C_BLUE}${1}${C_RESET}"
+}
+
 # Handle delivery to the shared disk (Linux - uses loop mount)
 _handle_shared_delivery_linux() {
     local temp_file="$1"
     local filename="$2"
+    arm_cleanup
+    CLEANUP_PATHS+=("$temp_file")
+    local mounted_here=false
 
-    info "Mounting shared drive..."
-    if ! "$(dirname "$0")/mount-shared.sh"; then
-        rm -f "$temp_file"
-        die "Failed to mount shared drive"
+    # A disk the user has already mounted is used, and left mounted.
+    if mountpoint -q "$SHARED_MOUNT_POINT" 2>/dev/null; then
+        info "The shared drive is already mounted at ${SHARED_MOUNT_POINT}"
+    else
+        info "Mounting shared drive..."
+        "$(dirname "$0")/mount-shared.sh" || die "Failed to mount shared drive"
+        mounted_here=true
+        CLEANUP_HOOKS+=(release_shared_linux)
     fi
 
     local dest_path="${SHARED_MOUNT_POINT}/${filename}"
+    # Copy under a short name (classic HFS allows 31 characters), then rename,
+    # so a full disk cannot leave half a file under the real name.
+    local partial="${SHARED_MOUNT_POINT}/.partial-$$"
 
     if file_exists "$dest_path"; then
         info "File already exists, replacing..."
@@ -96,52 +113,49 @@ _handle_shared_delivery_linux() {
         info "Copying file to shared drive..."
     fi
 
-    mv -f "$temp_file" "$dest_path"
+    CLEANUP_PATHS+=("$partial")
+    cp "$temp_file" "$partial" || die "Could not copy the file to the shared drive (is it full?)"
+    mv -f "$partial" "$dest_path" || die "Could not copy the file to the shared drive"
 
-    info "Unmounting shared drive..."
-    "$(dirname "$0")/mount-shared.sh" -u
+    if [[ "$mounted_here" == true ]]; then
+        info "Unmounting shared drive..."
+        CLEANUP_HOOKS=()
+        "$(dirname "$0")/mount-shared.sh" -u \
+            || die "The file was copied, but the shared disk is still mounted: run ./mount-shared.sh -u"
+    fi
 
-    success "Successfully delivered to shared drive:"
-    echo "  ${C_BLUE}${filename}${C_RESET}"
+    delivered_message "$filename"
 }
 
 # Handle delivery to the shared disk (macOS - uses hfsutils)
 _handle_shared_delivery_macos() {
     local temp_file="$1"
     local filename="$2"
+    arm_cleanup
+    CLEANUP_PATHS+=("$temp_file")
     local shared_disk
     shared_disk=$(shared_disk_path)
 
     require_commands hmount hcopy humount
     require_file "$shared_disk" "Shared disk not found. Run a VM first to create it."
 
-    if ! shared_disk_is_writable "$shared_disk"; then
-        rm -f "$temp_file"
-        die "The shared disk is in use by a running VM. Shut it down and retry."
-    fi
+    shared_disk_is_writable "$shared_disk" \
+        || die "The shared disk is not free. Shut down the VM using it, or run ./mount-shared.sh -u, and retry."
 
     info "Mounting shared disk with hfsutils..."
-    if ! hmount "$shared_disk" >/dev/null 2>&1; then
-        rm -f "$temp_file"
-        die "Failed to mount shared disk. Install hfsutils: brew install hfsutils"
-    fi
+    hmount "$shared_disk" >/dev/null 2>&1 \
+        || die "Failed to mount the shared disk. Is it formatted? Is hfsutils installed (brew install hfsutils)?"
+    CLEANUP_HOOKS+=(release_shared_macos)
 
     info "Copying file to shared drive..."
     # hcopy uses : prefix for destination on HFS volume
-    if ! hcopy "$temp_file" ":${filename}" 2>/dev/null; then
-        humount 2>/dev/null || true
-        rm -f "$temp_file"
-        die "Failed to copy file to shared disk"
-    fi
+    hcopy "$temp_file" ":${filename}" || die "Failed to copy file to shared disk"
 
     info "Releasing shared disk..."
-    humount 2>/dev/null || true
+    CLEANUP_HOOKS=()
+    humount >/dev/null || die "The file was copied, but the shared disk is still mounted: run humount"
 
-    # Clean up temp file
-    rm -f "$temp_file"
-
-    success "Successfully delivered to shared drive:"
-    echo "  ${C_BLUE}${filename}${C_RESET}"
+    delivered_message "$filename"
 }
 
 # Handle delivery to the shared disk (dispatcher)
@@ -154,7 +168,7 @@ _handle_shared_delivery() {
     case "$host_os" in
         macos) _handle_shared_delivery_macos "$temp_file" "$filename" ;;
         linux) _handle_shared_delivery_linux "$temp_file" "$filename" ;;
-        *) rm -f "$temp_file"; die "Unsupported OS for shared delivery: $host_os" ;;
+        *) die "Unsupported OS for shared delivery: $host_os" ;;
     esac
 }
 
@@ -191,18 +205,19 @@ download_file() {
         info "Serial number: ${C_GREEN}${serial}${C_RESET}"
     fi
 
+    if [[ "$item_type" == "cd" ]]; then
+        info "CD images range from a few hundred MB to several GB."
+        confirm "Download '${selected_name}' now?" yes || die "Nothing downloaded."
+    fi
+
     # Handle delivery
     if [[ "$delivery" == "shared" ]]; then
-        local temp_file
-        temp_file=$(download_file_to_temp "$url" "$md5")
+        make_temp "${TMPDIR:-/tmp}"
+        local temp_file=$TEMP_PATH
+        download_to "$url" "$md5" "$temp_file"
         _handle_shared_delivery "$temp_file" "$filename"
-
-        # Display description after successful download
-        if [[ -n "$selected_description" ]]; then
-            echo ""
-            echo -e "${C_BLUE}About ${selected_name}:${C_RESET}" >&2
-            echo "  ${selected_description}" >&2
-        fi
+        rm -f "$temp_file"
+        about_item "$selected_name" "$selected_description"
         return
     fi
 
@@ -214,51 +229,87 @@ download_file() {
 
     success "Successfully downloaded and installed:"
     echo "  ${C_BLUE}${dest_path}${C_RESET}"
+    about_item "$selected_name" "$selected_description"
+}
 
-    # Display description after successful download
-    if [[ -n "$selected_description" ]]; then
-        echo ""
-        echo -e "${C_BLUE}About ${selected_name}:${C_RESET}" >&2
-        echo "  ${selected_description}" >&2
-    fi
+about_item() {
+    [[ -n "${2// /}" ]] || return 0
+    echo "" >&2
+    echo -e "${C_BLUE}About ${1}:${C_RESET}" >&2
+    echo "  ${2}" >&2
+}
+
+usage() {
+    cat << EOF
+Usage: $0 [options]
+
+Interactive downloader for operating systems, games, and utilities
+from the QemuMac software database.
+
+Options:
+  -l, --list       List every item: key, category, name
+  -g, --get <key>  Download one item without the menus
+  -y, --yes        Do not ask before downloading
+  -h, --help       Show this help message
+EOF
+}
+
+list_items() {
+    echo "$1" | jq -r '(.cds, .roms) | to_entries[]
+        | [.key, .value.category // "Miscellaneous", .value.name] | @tsv'
+}
+
+# The same "key<tab>name<tab>description<tab>type" line the menus produce.
+item_for_key() {
+    echo "$1" | jq -r --arg key "$2" '
+        (.cds[$key] // empty | [$key, .name, .description // " ", "cd"]),
+        (.roms[$key] // empty | [$key, .name, .description // " ", "rom"])
+        | join("\t")' | head -n1
+}
+
+browse() {
+    local software_db="$1" category choice
+    while true; do
+        category=$(select_category "$software_db")
+        [[ "$category" == "QUIT" ]] && exit 0
+
+        choice=$(select_item "$software_db" "$category")
+        case "$choice" in
+            "back") continue ;;
+            "quit") exit 0 ;;
+        esac
+        download_file "$software_db" "$choice"
+        return
+    done
 }
 
 main() {
-    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-        echo "Usage: $0 [-h]"
-        echo ""
-        echo "Interactive downloader for operating systems, games, and utilities"
-        echo "from the QemuMac software database."
-        echo ""
-        echo "Options:"
-        echo "  -h, --help  Show this help message"
-        exit 0
-    fi
+    local action="browse" key=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            -l|--list) action="list"; shift ;;
+            -g|--get)
+                [[ $# -ge 2 && -n "$2" ]] || die "$1 needs an item key (see --list)"
+                action="get"; key="$2"; shift 2 ;;
+            -y|--yes) ASSUME_YES=true; shift ;;
+            *) die "Unknown option: $1 (see --help)" ;;
+        esac
+    done
 
     check_dependencies
 
-    local software_db
-    software_db=$(load_database)
-    
-    while true; do
-        local category
-        category=$(select_category "$software_db")
-        
-        [[ "$category" == "QUIT" ]] && exit 0
-        
-        while true; do
-            local choice
-            choice=$(select_item "$software_db" "$category")
-            
-            case "$choice" in
-                "back") break ;;
-                "quit") exit 0 ;;
-            esac
-            
-            download_file "$software_db" "$choice"
-            exit 0
-        done
-    done
+    local software_db choice
+    software_db=$(load_software_db) || die "Could not read the software database"
+
+    case "$action" in
+        list) list_items "$software_db" ;;
+        get)
+            choice=$(item_for_key "$software_db" "$key")
+            [[ -n "$choice" ]] || die "No item '${key}' in the database (see --list)"
+            download_file "$software_db" "$choice" ;;
+        browse) browse "$software_db" ;;
+    esac
 }
 
 main "$@"

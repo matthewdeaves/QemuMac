@@ -9,9 +9,13 @@
 SHARED_MOUNT_POINT="${QEMUMAC_MOUNT_POINT:-/tmp/qemu-shared}"
 # shellcheck disable=SC2034
 DEFAULT_SHARED_DISK="shared/shared-disk.img"
+SOFTWARE_DATABASE="iso/software-database.json"
+CUSTOM_SOFTWARE_DATABASE="iso/custom-software.json"
+M68K_ROM="roms/800.ROM"
+LOCAL_QEMU_DIR="qemu-install"     # install-deps.sh "local" source builds
 
 # Color constants for consistent output (gracefully handle missing terminal)
-if [[ -t 1 ]] && [[ -n "${TERM:-}" ]]; then
+if [[ -t 2 ]] && [[ -n "${TERM:-}" ]]; then
     C_RED=$(tput setaf 1 2>/dev/null || echo "")
     C_GREEN=$(tput setaf 2 2>/dev/null || echo "")
     C_YELLOW=$(tput setaf 3 2>/dev/null || echo "")
@@ -49,115 +53,119 @@ compute_md5() {
     fi
 }
 
-# Downloads a file to a temporary location, verifies checksum, and returns the temp path
-download_file_to_temp() {
-    local url="$1"
-    local md5="$2"
-    local quiet="${3:-false}"
-    
-    local temp_file
-    temp_file=$(mktemp)
-    
-    [[ "$quiet" != "true" ]] && info "Downloading from: ${url}"
-    # Follow redirects, fail on error, show progress bar, and output to temp file
-    # Checked explicitly: run-mac.sh does not use `set -e`, so an unchecked
-    # failure here would install a truncated/empty file as if it were valid.
-    # --retry covers transient failures (timeouts and 5xx). archive.org
-    # intermittently answers 500 under load, and without this a single blip
-    # aborts an install that would have worked on a second attempt.
-    if ! curl --fail -L --progress-bar --retry 3 --retry-delay 2 -o "$temp_file" "$url"; then
-        rm -f "$temp_file"
-        die "Download failed: ${url}"
+# Temporary files and mounts are removed however the script ends.
+CLEANUP_PATHS=()
+CLEANUP_HOOKS=()
+
+run_cleanup() {
+    local item
+    # Hooks first: an unmount has to happen before anything is removed.
+    for item in ${CLEANUP_HOOKS[@]+"${CLEANUP_HOOKS[@]}"}; do "$item"; done
+    CLEANUP_HOOKS=()
+    for item in ${CLEANUP_PATHS[@]+"${CLEANUP_PATHS[@]}"}; do rm -rf "$item"; done
+    CLEANUP_PATHS=()
+}
+
+arm_cleanup() {
+    trap run_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+}
+
+# make_temp <dir> [-d]: sets TEMP_PATH. Not for use in $( ), which would
+# lose the registration.
+make_temp() {
+    arm_cleanup
+    TEMP_PATH=$(mktemp ${2:-} "${1}/.qemumac.XXXXXX") \
+        || die "Could not create a temporary file in ${1}"
+    CLEANUP_PATHS+=("$TEMP_PATH")
+}
+
+# download_to <url> <md5> <file>: download and verify, or die.
+download_to() {
+    local url="$1" md5="$2" file="$3" actual=""
+    [[ "$md5" == "null" ]] && md5=""
+
+    if [[ -n "$md5" ]] && ! compute_md5 /dev/null >/dev/null; then
+        die "Cannot verify the download: neither md5sum nor md5 is installed"
     fi
 
-    if [[ -n "$md5" && "$md5" != "null" ]]; then
+    info "Downloading from: ${url}"
+    # --retry covers transient failures (timeouts and 5xx). archive.org
+    # intermittently answers 500 under load.
+    curl --fail -L --progress-bar --retry 3 --retry-delay 2 -o "$file" "$url" \
+        || die "Download failed: ${url}"
+
+    if [[ -n "$md5" ]]; then
         info "Verifying checksum..."
-        local downloaded_md5
-        if downloaded_md5=$(compute_md5 "$temp_file"); then
-            if [[ "$downloaded_md5" != "$md5" ]]; then
-                rm -f "$temp_file"
-                die "Checksum mismatch! Expected ${md5}, got ${downloaded_md5}"
-            fi
-            success "Checksum verified."
-        else
-            error "No md5sum or md5 command found - SKIPPING checksum verification"
-        fi
+        actual=$(compute_md5 "$file") || die "Could not compute the checksum of the download"
+        [[ "$actual" == "$md5" ]] || die "Checksum mismatch! Expected ${md5}, got ${actual}"
+        success "Checksum verified."
     else
-        # Say so rather than skipping quietly: the database entry has no
-        # checksum, so a truncated or tampered download cannot be detected.
-        # Printing the digest lets the user contribute one back.
+        # Say so rather than skipping quietly. Printing the digest lets the
+        # user contribute one back.
         error "No checksum in the database for this item - integrity NOT verified"
-        local actual
-        if actual=$(compute_md5 "$temp_file"); then
+        if actual=$(compute_md5 "$file"); then
             info "Computed md5: ${actual}"
         fi
     fi
-    
-    echo "$temp_file"
 }
 
-# Download file and place in final destination with automatic extraction
+# Download a file to its final place, unpacking a zip. The destination only
+# ever appears complete: the work happens beside it and ends with a rename.
 download_and_place_file() {
     local url="$1" md5="$2" dest_path="$3" filename="$4"
-    
-    # Ensure destination directory exists
-    ensure_directory "$(dirname "$dest_path")"
-    
-    # Check if file already exists
+    local dest_dir download extract
+
+    dest_dir=$(dirname "$dest_path")
+    ensure_directory "$dest_dir"
+
     if file_exists "$dest_path"; then
-        info "File already exists: $(basename "$dest_path")"
+        check_existing_file "$url" "$md5" "$dest_path"
         return 0
     fi
-    
-    info "Downloading: $(basename "$dest_path")"
 
-    # download_file_to_temp runs in a command substitution, so its die() only
-    # exits that subshell - the status has to be checked here or a failed
-    # download would fall through and "install" an empty file.
-    local temp_file
-    temp_file=$(download_file_to_temp "$url" "$md5" "true") \
-        || die "Download failed: $(basename "$dest_path")"
-    [[ -s "$temp_file" ]] || die "Download failed: $(basename "$dest_path") is empty"
+    make_temp "$dest_dir"
+    download=$TEMP_PATH
 
-    # Handle ZIP extraction or direct move. Every step is checked: callers rely
-    # on a non-zero exit (or a die) to mean "nothing was installed". Returning
-    # success with no file at dest_path would let run-mac.sh create the disk
-    # image anyway, and the VM would be stranded on a blank drive.
+    download_to "$url" "$md5" "$download"
+
     if [[ "$url" == *.zip ]]; then
-        info "Extracting from zip archive..."
-        local temp_dir
-        temp_dir=$(mktemp -d)
+        info "Extracting zip archive..."
+        require_commands unzip
+        make_temp "$dest_dir" -d
+        extract=$TEMP_PATH
+        unzip -q "$download" -d "$extract" || die "Failed to extract zip file"
 
-        if ! unzip -q "$temp_file" -d "$temp_dir"; then
-            rm -rf "$temp_dir"; rm -f "$temp_file"
-            die "Failed to extract archive for $(basename "$dest_path")"
-        fi
-
-        # The database's `filename` is the path *inside* the archive. If it
-        # does not match, say so and list what is actually there - silently
-        # succeeding here is what strands a VM.
-        if [[ ! -f "${temp_dir}/${filename}" ]]; then
+        # The archive must actually contain the file the database names.
+        # Otherwise the caller would be told a file that does not exist was
+        # delivered.
+        if [[ ! -f "${extract}/${filename}" ]]; then
             error "Archive does not contain '${filename}'. It holds:"
-            (cd "$temp_dir" && find . -type f | sed 's|^\./|  |') >&2
-            rm -rf "$temp_dir"; rm -f "$temp_file"
+            (cd "$extract" && find . -type f | sed 's|^\./|  |') >&2
             die "Cannot install $(basename "$dest_path") - fix 'filename' in the software database"
         fi
-
-        mv "${temp_dir}/${filename}" "$dest_path" || {
-            rm -rf "$temp_dir"; rm -f "$temp_file"
-            die "Failed to install $(basename "$dest_path")"
-        }
-        rm -rf "$temp_dir"
-        rm -f "$temp_file"
+        mv "${extract}/${filename}" "$dest_path" || die "Failed to install $(basename "$dest_path")"
+        rm -rf "$extract"
     else
-        mv "$temp_file" "$dest_path" || {
-            rm -f "$temp_file"
-            die "Failed to install $(basename "$dest_path")"
-        }
+        mv "$download" "$dest_path" || die "Failed to install $(basename "$dest_path")"
     fi
-    
+    rm -f "$download"
+
     success "File ready: $dest_path"
-    echo "$dest_path"  # Return the final path
+}
+
+# A file that is already there is checked when the database's checksum is of
+# the file itself (not of a zip around it). It is never deleted here.
+check_existing_file() {
+    local url="$1" md5="$2" path="$3" actual
+    [[ -n "$md5" && "$md5" != "null" && "$url" != *.zip ]] || return 0
+    info "Checking the existing ${path}..."
+    actual=$(compute_md5 "$path") \
+        || die "Cannot verify ${path}: neither md5sum nor md5 is installed"
+    [[ "$actual" == "$md5" ]] \
+        || die "${path} does not match the database checksum. Delete it to download it again."
 }
 
 # Resolve final download path based on item type and metadata
@@ -169,7 +177,7 @@ resolve_download_path() {
         "rom")
             # Special case for main Quadra 800 ROM
             if [[ "$selected_key" == "quadra800" ]]; then
-                dest_path="roms/800.ROM"
+                dest_path="$M68K_ROM"
             else
                 dest_path="roms/${filename}"
             fi
@@ -187,18 +195,6 @@ require_file() {
     local file="$1"
     local msg="${2:-File not found}"
     [[ -f "$file" ]] || die "${msg} (${file})"
-}
-
-require_executable() {
-    local file="$1"
-    local msg="${2:-Executable not found: $file}"
-    [[ -x "$file" ]] || die "$msg"
-}
-
-require_directory() {
-    local dir="$1"
-    local msg="${2:-Directory not found: $dir}"
-    [[ -d "$dir" ]] || die "$msg"
 }
 
 file_exists() {
@@ -242,10 +238,21 @@ QEMU_MIN_VERSION="8.2"
 # drivers run it, giving Quartz Extreme, Core Image and OpenGL. Its 3D engine
 # is translated to Metal, so 3D needs a macOS host; elsewhere it only scans out.
 RADEON_QEMU_GIT_URL="https://github.com/matthewdeaves/qemu.git"
-RADEON_QEMU_BRANCH="radeon-9700"
+# The one place to pin the Radeon build: a branch or tag of the fork.
+RADEON_QEMU_BRANCH="${RADEON_QEMU_BRANCH:-radeon-9700}"
 RADEON_DEVICE="ati-radeon-9700"
 RADEON_FIRMWARE_DIR="roms/radeon"
 RADEON_VRAM_MB=128
+
+# True when this QEMU can use the audio backend. If it will not say, assume so.
+qemu_has_audiodev() {
+    local list
+    list=$("$1" -audiodev help 2>&1 || true)
+    case "$list" in
+        *"Available audio"*) grep -qx "$2" <<<"$list" ;;
+        *) return 0 ;;
+    esac
+}
 
 # True when version $1 is at least version $2.
 version_at_least() {
@@ -266,7 +273,7 @@ qemu_version() {
 qemu_has_radeon() {
     local devices
     devices=$("$1" -device help 2>&1 || true)
-    printf '%s' "$devices" | grep -qF "\"${RADEON_DEVICE}\""
+    grep -qF "\"${RADEON_DEVICE}\"" <<<"$devices"
 }
 
 # True when this QEMU has the Screamer, the PowerMac sound chip. Upstream QEMU
@@ -275,7 +282,7 @@ qemu_has_radeon() {
 qemu_has_screamer() {
     local props
     props=$("$1" -device screamer,help 2>&1 || true)
-    printf '%s' "$props" | grep -q "audiodev="
+    grep -q "audiodev=" <<<"$props"
 }
 
 detect_os() {
@@ -309,47 +316,96 @@ shared_disk_path() {
     echo "${SHARED_DISK:-$DEFAULT_SHARED_DISK}"
 }
 
-# Is a disk image currently held open by another process (usually a VM)?
+# Is a disk image in use: open in a process (usually a VM), or attached or
+# mounted on the host?
 #   0 - in use
 #   1 - free
-#   2 - cannot tell (neither lsof nor fuser is installed)
-# lsof ships with macOS; on Debian/Ubuntu either tool may be absent, hence
-# the explicit "unknown" status rather than a silent assumption.
+#   2 - cannot tell
+# 2 must never be treated as free.
 disk_in_use() {
-    local disk="$1"
+    local disk="$1" open host
 
     file_exists "$disk" || return 1
 
+    disk_open_by_process "$disk"
+    open=$?
+    disk_held_by_host "$disk"
+    host=$?
+
+    [[ $open -eq 0 || $host -eq 0 ]] && return 0
+    [[ $open -eq 2 || $host -eq 2 ]] && return 2
+    return 1
+}
+
+# lsof ships with macOS; on Linux either tool may be absent. Both exit 1 for
+# "nobody has it" and for errors, so an error message means "cannot tell".
+# Without root they only see your own processes.
+disk_open_by_process() {
+    local errors status
     if command_exists lsof; then
-        lsof -- "$disk" >/dev/null 2>&1
-        return $(( $? == 0 ? 0 : 1 ))
+        errors=$(lsof -w -- "$1" 2>&1 >/dev/null)
+        status=$?
     elif command_exists fuser; then
-        fuser -- "$disk" >/dev/null 2>&1
-        return $(( $? == 0 ? 0 : 1 ))
+        errors=$(fuser "$1" 2>&1 >/dev/null)
+        status=$?
+        [[ $status -eq 0 ]] && return 0
+    else
+        return 2
     fi
+    [[ $status -eq 0 ]] && return 0
+    [[ $status -eq 1 && -z "$errors" ]] && return 1
     return 2
 }
 
-# Is it safe for the *host* to write to the shared disk right now?
-#   0 - yes, proceed
-#   1 - no, a VM (or another process) holds it open
-# A disk_in_use status of 2 ("cannot tell") warns and proceeds rather than
-# blocking, but is never silently folded into "free" - a plain
-# `if disk_in_use ...` test would do exactly that, because `if` reads 2 as
-# false. Callers that want to degrade instead of refusing (run-mac.sh drops
-# the disk from the command line) inspect disk_in_use directly.
-shared_disk_is_writable() {
-    local disk="$1"
-
-    disk_in_use "$disk"
-    case $? in
-        0) return 1 ;;
-        2)
-            info "Neither lsof nor fuser is installed - cannot verify the disk is free"
-            info "Make sure no VM is running before continuing"
-            ;;
+# A host mount does not show up in lsof: the kernel (Linux loop device) or
+# the disk image service (macOS) holds the file.
+disk_held_by_host() {
+    case "$(detect_os)" in
+        linux) disk_loop_attached "$1" ;;
+        macos) disk_attached_macos "$1" ;;
+        *) return 2 ;;
     esac
-    return 0
+}
+
+disk_loop_attached() {
+    local sys="${QEMUMAC_SYSFS_BLOCK:-/sys/block}" entry backing
+    [[ -d "$sys" ]] || return 2
+    for entry in "$sys"/loop*/loop/backing_file; do
+        [[ -e "$entry" ]] || continue
+        backing=""
+        IFS= read -r backing < "$entry" || [[ -n "$backing" ]] || return 2
+        [[ "$backing" -ef "$1" ]] && return 0
+    done
+    return 1
+}
+
+disk_attached_macos() {
+    local info line
+    # hfsutils (hmount) keeps no file open; it lists its volumes in ~/.hcwd.
+    if [[ -f "${HOME}/.hcwd" ]]; then
+        while IFS= read -r line; do
+            [[ "$line" -ef "$1" ]] && return 0
+        done < "${HOME}/.hcwd"
+    fi
+    command_exists hdiutil || return 2
+    info=$(hdiutil info 2>/dev/null) || return 2
+    while IFS= read -r line; do
+        case "$line" in
+            image-path*) [[ "${line#*: }" -ef "$1" ]] && return 0 ;;
+        esac
+    done <<< "$info"
+    return 1
+}
+
+# May the host write to the shared disk now? Yes only when it is known to be
+# free.
+shared_disk_is_writable() {
+    disk_in_use "$1"
+    case $? in
+        1) return 0 ;;
+        2) error "Cannot tell whether ${1} is in use. Install lsof, then retry." ;;
+    esac
+    return 1
 }
 
 # Menu utility functions for consistent user interaction
@@ -391,26 +447,6 @@ menu() {
     [[ -n "$result" ]] || result="QUIT"
     [[ "$result" == "QUIT" ]] && info "Exiting"
     echo "$result"
-}
-
-# Helper for file-based selections (returns index)
-menu_files() {
-    local prompt="$1"
-    shift
-    local files=("$@")
-    
-    local options
-    for file in "${files[@]}"; do
-        options+=("$(basename "$(dirname "$file")")")
-    done
-    
-    local choice
-    choice=$(menu "$prompt" "${options[@]}")
-    
-    # Return index of selected item
-    for i in "${!options[@]}"; do
-        [[ "${options[$i]}" == "$choice" ]] && echo "$i" && return
-    done
 }
 
 # File discovery utility functions
@@ -465,24 +501,35 @@ ask_text() {
     echo "${answer:-$default}"
 }
 
-# Simple binary choice with default
-ask_choice() {
-    local prompt="$1" option1="$2" option2="$3" default="${4:-1}"
-    
-    echo >&2
-    echo "${C_YELLOW}${prompt}${C_RESET}" >&2
-    echo "  1) ${option1}" >&2
-    echo "  2) ${option2}" >&2
-    read -rp "Choice [1-2]: " choice
-    
-    case "${choice:-$default}" in
-        1) echo "1" ;;
-        2) echo "2" ;;
-        *) die "Invalid choice. Please enter 1 or 2." ;;
+# Ask before something big or destructive. --yes answers for you. Without a
+# terminal the default applies: $2 is "yes" or "no".
+ASSUME_YES=false
+confirm() {
+    local prompt="$1" default="$2" answer="" hint="[y/N]"
+    [[ "$ASSUME_YES" == true ]] && return 0
+    if [[ ! -t 0 ]]; then
+        [[ "$default" == "yes" ]]
+        return
+    fi
+    [[ "$default" == "yes" ]] && hint="[Y/n]"
+    read -rp "${prompt} ${hint} " answer || return 1
+    case "${answer:-$default}" in
+        [Yy]|[Yy][Ee][Ss]) return 0 ;;
     esac
+    return 1
+}
+
+# A value for a QEMU option string, where a comma separates settings.
+qemu_value() {
+    printf '%s' "${1//,/,,}"
 }
 
 # Database utility functions for JSON handling
+
+# The shipped database merged with the user's own entries.
+load_software_db() {
+    db_load "$SOFTWARE_DATABASE" "$CUSTOM_SOFTWARE_DATABASE"
+}
 
 # Load database once, cache in variable  
 db_load() {
@@ -511,8 +558,8 @@ db_items() {
 
     echo "$db" | jq -r --arg cat "$category" '
         [
-            (.cds | to_entries[] | select(.value.category == $cat or ($cat == "Miscellaneous" and (.value.category == null or .value.category == ""))) | "\(.key)\t\(.value.name)\t\(.value.description // "")\tcd"),
-            (.roms | to_entries[] | select(.value.category == $cat or ($cat == "Miscellaneous" and (.value.category == null or .value.category == ""))) | "\(.key)\t\(.value.name)\t\(.value.description // "")\trom")
+            (.cds | to_entries[] | select(.value.category == $cat or ($cat == "Miscellaneous" and (.value.category == null or .value.category == ""))) | "\(.key)\t\(.value.name)\t\(.value.description // " ")\tcd"),
+            (.roms | to_entries[] | select(.value.category == $cat or ($cat == "Miscellaneous" and (.value.category == null or .value.category == ""))) | "\(.key)\t\(.value.name)\t\(.value.description // " ")\trom")
         ] | sort[]'
 }
 

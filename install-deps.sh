@@ -12,7 +12,9 @@ source "$(dirname "$0")/lib/common.sh"
 # --- Configuration ---
 QEMU_GIT_URL="https://gitlab.com/qemu-project/qemu.git"
 QEMU_SOURCE_DIR="qemu-source"
-LOCAL_INSTALL_DIR="qemu-install"
+# The release the stable source build uses. Change it here to move on; see
+# docs/QEMU-BUILDS.md.
+QEMU_STABLE_TAG="${QEMU_STABLE_TAG:-v11.2.0}"
 
 # QEMU_MIN_VERSION comes from lib/common.sh - run-mac.sh enforces the same
 # floor at launch, so the two must not drift apart.
@@ -38,17 +40,20 @@ install_runtime_dependencies() {
 
     if [[ "$os_type" == "macos" ]]; then
         info "Installing via Homebrew: jq, hfsutils"
-        brew_install jq hfsutils || error "Some runtime dependencies failed to install"
+        brew_install jq hfsutils || {
+            command_exists jq || die "Homebrew could not install jq, which the scripts need"
+            command_exists hmount || error "hfsutils is missing - ./mount-shared.sh will not work until it is installed"
+        }
     else
         info "Installing via apt: jq, curl, unzip, hfsprogs"
         sudo apt-get update
+        sudo apt-get install -y jq curl unzip || die "Could not install jq, curl and unzip"
         # hfsprogs lives in universe and may be unavailable on some derivatives
-        sudo apt-get install -y jq curl unzip || error "Some runtime dependencies failed to install"
         sudo apt-get install -y hfsprogs || \
             error "hfsprogs unavailable - ./mount-shared.sh will not work until it is installed"
     fi
 
-    success "Runtime dependencies installed"
+    success "Required runtime dependencies are installed"
 }
 
 # ============================================================================
@@ -99,7 +104,8 @@ install_build_dependencies() {
 
         info "Installing optional feature dependencies..."
         # Each is probed by pkg-config at configure time, so failures are not fatal
-        brew_install sdl2 sdl2_image libusb gnutls libssh libslirp jpeg libpng || true
+        brew_install sdl2 sdl2_image libusb gnutls libssh libslirp jpeg libpng \
+            || error "Some optional libraries failed to install; the build will lack those features"
     else
         info "Installing core build toolchain..."
         sudo apt-get update
@@ -134,7 +140,8 @@ install_build_dependencies() {
             nettle-dev \
             libssh-dev \
             libjpeg-dev \
-            libpng-dev || true
+            libpng-dev \
+            || error "Some optional libraries failed to install; the build will lack those features"
     fi
 
     success "Build dependencies installed"
@@ -144,39 +151,26 @@ install_build_dependencies() {
 # Source build
 # ============================================================================
 
-# Resolve the newest stable release tag without cloning. Matches vX.Y.Z only,
-# so release candidates (vX.Y.0-rc1) and bugfix releases are handled correctly
-# - the previous 'vX.Y.0' pattern silently skipped every bugfix release.
-resolve_latest_stable_tag() {
-    git ls-remote --tags --refs "$QEMU_GIT_URL" 2>/dev/null \
-        | sed 's#.*refs/tags/##' \
-        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
-        | sort -V \
-        | tail -n1
-}
-
-# $1 = "stable" for the latest QEMU release, or "radeon" for the branch that
+# $1 = "stable" for the pinned QEMU release, or "radeon" for the branch that
 # carries the ATI Radeon 9700 on top of a QEMU release (RADEON_QEMU_* in
 # lib/common.sh).
 clone_qemu_source() {
     local flavour="${1:-stable}"
     header "Downloading QEMU Source"
 
-    local url="$QEMU_GIT_URL" ref
+    local url="$QEMU_GIT_URL" ref="$QEMU_STABLE_TAG"
     if [[ "$flavour" == "radeon" ]]; then
         url="$RADEON_QEMU_GIT_URL"
         ref="$RADEON_QEMU_BRANCH"
         info "QEMU with the ATI Radeon 9700: ${url} (${ref})"
     else
-        ref=$(resolve_latest_stable_tag || true)
-        if [[ -z "$ref" ]]; then
-            die "Could not determine the latest stable QEMU release from ${QEMU_GIT_URL}"
-        fi
-        info "Latest stable release: ${ref}"
+        info "QEMU release: ${ref}"
     fi
 
     if dir_exists "$QEMU_SOURCE_DIR"; then
-        info "Removing existing QEMU source directory..."
+        info "${QEMU_SOURCE_DIR}/ is from an earlier build. It will be deleted, with any changes made in it."
+        confirm "Delete ${QEMU_SOURCE_DIR}/ and download again?" no \
+            || die "Kept ${QEMU_SOURCE_DIR}/. Move it away, or pass --yes to replace it."
         rm -rf "$QEMU_SOURCE_DIR"
     fi
 
@@ -185,7 +179,7 @@ clone_qemu_source() {
     git clone --depth 1 --branch "$ref" "$url" "$QEMU_SOURCE_DIR" \
         || die "Failed to clone QEMU repository"
 
-    success "QEMU ${ref} downloaded"
+    success "QEMU ${ref} downloaded, commit $(git -C "$QEMU_SOURCE_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
 }
 
 # Append a configure flag to CONFIGURE_ARGS only when one of the named
@@ -236,8 +230,8 @@ build_and_install_qemu() {
 
     local install_prefix
     if [[ "$install_type" == "local" ]]; then
-        ensure_directory "$LOCAL_INSTALL_DIR" "Creating local installation directory"
-        install_prefix="$(cd "$LOCAL_INSTALL_DIR" && pwd)"
+        ensure_directory "$LOCAL_QEMU_DIR" "Creating local installation directory"
+        install_prefix="$(cd "$LOCAL_QEMU_DIR" && pwd)"
     else
         install_prefix="/usr/local"
     fi
@@ -317,8 +311,8 @@ build_and_install_qemu() {
 
     cd ..
     if [[ "$install_type" == "local" ]]; then
-        write_qemu_build_info "$LOCAL_INSTALL_DIR" "$QEMU_SOURCE_DIR" \
-            || error "Could not write ${LOCAL_INSTALL_DIR}/BUILD_INFO"
+        write_qemu_build_info "$LOCAL_QEMU_DIR" "$QEMU_SOURCE_DIR" \
+            || error "Could not write ${LOCAL_QEMU_DIR}/BUILD_INFO"
     fi
     success "QEMU built and installed successfully"
 }
@@ -347,19 +341,19 @@ check_qemu_features() {
         success "✓ Version supports all QemuMac features"
     else
         error "✗ QEMU ${version} is older than ${QEMU_MIN_VERSION} - run-mac.sh will refuse to launch"
-        error "  Re-run this installer and choose the source build to get the latest release"
+        error "  Re-run this installer and choose the source build to get the pinned release"
     fi
 
     # 24-bit colour on the Quadra framebuffer
     if qemu_probe "$qemu_m68k" -M q800 -g 800x600x24 -display none \
-            | grep -q "unknown display mode"; then
+            | grep "unknown display mode" >/dev/null; then
         error "✗ 24-bit colour at 800x600 unavailable (DISPLAY_RES limited to 8-bit)"
     else
         success "✓ 24-bit colour available at 640x480 and 800x600"
     fi
 
     # Quadra 800 Apple Sound Chip
-    if qemu_probe "$qemu_m68k" -M q800,help | grep -q "audiodev"; then
+    if qemu_probe "$qemu_m68k" -M q800,help | grep "audiodev" >/dev/null; then
         success "✓ Quadra 800 audio (Apple Sound Chip) supported"
     else
         error "✗ Quadra 800 audio unsupported by this build"
@@ -369,7 +363,7 @@ check_qemu_features() {
     # An unloadable -bios makes QEMU exit right after it parses -display.
     if [[ "$(detect_os)" == "macos" ]]; then
         if qemu_probe "$qemu_m68k" -M q800 -display cocoa,zoom-to-fit=on -bios /nonexistent \
-                | grep -q "is unexpected"; then
+                | grep "is unexpected" >/dev/null; then
             error "✗ DISPLAY_ZOOM unsupported - set DISPLAY_ZOOM=false in your VM configs"
         else
             success "✓ Resizable scaling window (DISPLAY_ZOOM) supported"
@@ -391,7 +385,7 @@ verify_installation() {
     header "Verifying Installation"
 
     local prefix=""
-    [[ "$install_type" == "local" ]] && prefix="${LOCAL_INSTALL_DIR}/bin/"
+    [[ "$install_type" == "local" ]] && prefix="${LOCAL_QEMU_DIR}/bin/"
 
     local ok=true arch
     for arch in m68k ppc; do
@@ -447,19 +441,93 @@ verify_installation() {
 # ============================================================================
 
 usage() {
-    echo "Usage: $0 [-h]"
-    echo ""
-    echo "Installs QEMU and the tools QemuMac needs, on macOS or Ubuntu/Debian."
-    echo "Runs interactively; you choose between a package-manager install, a"
-    echo "source build of the latest stable QEMU release, and (on macOS) a source"
-    echo "build with the ATI Radeon 9700 for Mac OS X 3D (DISPLAY_GPU=\"radeon9700\")."
+    cat << EOF
+Usage: $0 [options]
+
+Installs QEMU and the tools QemuMac needs, on macOS or Ubuntu/Debian.
+With no options it asks. Uses sudo on Linux, and for a global source build.
+
+Options:
+  --method <packages|stable|radeon>
+             packages: QEMU from Homebrew or apt
+             stable:   build QEMU ${QEMU_STABLE_TAG} from source
+             radeon:   build with the ATI Radeon 9700 (macOS)
+  --location <local|global>
+             where a source build goes: ./${LOCAL_QEMU_DIR}/ or /usr/local
+  -y, --yes  do not ask before a long build or replacing ${QEMU_SOURCE_DIR}/
+  -h, --help show this help message
+EOF
+}
+
+# Sets METHOD (packages, stable or radeon) and INSTALL_TYPE (local or global)
+# from the menus, where the options did not.
+choose_method() {
+    local os_type="$1" choice
+    local asked_method="$METHOD" asked_location="$INSTALL_TYPE"
+    local methods=(
+        "Package manager - fast, uses the version your OS ships"
+        "Build from source - QEMU ${QEMU_STABLE_TAG}, takes 20-40 minutes"
+    )
+    # The Radeon's 3D engine runs on Metal, so its build is only offered where
+    # it does something. Appended last, so the other choices keep their numbers.
+    [[ "$os_type" == "macos" ]] && methods+=(
+        "Build from source with the ATI Radeon 9700 - adds Mac OS X 3D and G4 sound, takes 20-40 minutes")
+
+    while true; do
+        METHOD="$asked_method" INSTALL_TYPE="$asked_location"
+        if [[ -z "$METHOD" ]]; then
+            choice=$(menu "How should QEMU be installed?" "${methods[@]}")
+            case "$choice" in
+                "QUIT") exit 0 ;;
+                "Package manager"*) METHOD="packages" ;;
+                *"Radeon"*) METHOD="radeon" ;;
+                *) METHOD="stable" ;;
+            esac
+        fi
+        if [[ "$METHOD" == "packages" ]]; then
+            INSTALL_TYPE="global"
+            return 0
+        fi
+        [[ -z "$INSTALL_TYPE" ]] || return 0
+
+        choice=$(menu "Where should QEMU be installed?" \
+            "Local - in ./${LOCAL_QEMU_DIR}/ (run-mac.sh finds it automatically)" \
+            "Global - system-wide in /usr/local" \
+            "Back")
+        case "$choice" in
+            "QUIT") exit 0 ;;
+            "BACK") [[ -z "$asked_method" ]] || exit 0 ;;
+            "Local"*) INSTALL_TYPE="local"; return 0 ;;
+            *) INSTALL_TYPE="global"; return 0 ;;
+        esac
+    done
+}
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            -y|--yes) ASSUME_YES=true; shift ;;
+            --method)
+                case "${2:-}" in
+                    packages|stable|radeon) METHOD="$2" ;;
+                    *) die "--method needs packages, stable or radeon" ;;
+                esac
+                shift 2 ;;
+            --location)
+                case "${2:-}" in
+                    local|global) INSTALL_TYPE="$2" ;;
+                    *) die "--location needs local or global" ;;
+                esac
+                shift 2 ;;
+            *) die "Unknown option: $1 (see --help)" ;;
+        esac
+    done
 }
 
 main() {
-    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-        usage
-        exit 0
-    fi
+    local METHOD="" INSTALL_TYPE=""
+    parse_args "$@"
 
     header "QemuMac Dependency Installer"
 
@@ -470,63 +538,39 @@ main() {
         die "Unsupported OS"
     fi
     info "Detected OS: $os_type"
+    [[ "$METHOD" != "radeon" || "$os_type" == "macos" ]] || die "The Radeon build is for macOS"
 
-    # Say what each option actually gets you. Homebrew tracks QEMU releases
-    # closely, so on macOS the fast path is already the newest; apt is pinned
-    # to whatever the Ubuntu release froze, so on Linux the two can differ by
-    # years. QemuMac needs QEMU_MIN_VERSION or later either way.
-    if [[ "$os_type" == "macos" ]]; then
-        info "Homebrew ships the latest QEMU release, so the package manager is the newest option."
-    else
-        info "apt ships the QEMU your Ubuntu release froze on; the source build fetches the latest release."
+    info "The package manager is enough to start. QemuMac needs QEMU ${QEMU_MIN_VERSION} or later."
+    [[ "$os_type" == "linux" ]] && info "apt ships the QEMU your Ubuntu release froze on; a source build is newer."
+
+    choose_method "$os_type"
+
+    if [[ "$METHOD" != "packages" ]]; then
+        info "A source build takes 20-40 minutes, several GB of disk and a good connection."
+        confirm "Start it?" yes || die "Nothing installed."
     fi
-    info "QemuMac needs QEMU ${QEMU_MIN_VERSION} or later."
-
-    # The Radeon's 3D engine runs on Metal, so its build is only offered where
-    # it does something. Appended last, so the other choices keep their numbers.
-    local -a methods=(
-        "Package manager - fast, uses the version your OS ships"
-        "Build from source - latest stable QEMU release, takes 20-40 minutes"
-    )
-    [[ "$os_type" == "macos" ]] && methods+=(
-        "Build from source with the ATI Radeon 9700 (recommended on macOS) - Mac OS X 3D, PowerMac sound, a right-sized window, takes 20-40 minutes")
-
-    local method
-    method=$(menu "How should QEMU be installed?" "${methods[@]}")
-    [[ "$method" == "QUIT" ]] && exit 0
-
-    local flavour="stable"
-    [[ "$method" == *"Radeon"* ]] && flavour="radeon"
 
     install_runtime_dependencies "$os_type"
 
-    local install_type="global"
-    if [[ "$method" == "Package manager"* ]]; then
+    if [[ "$METHOD" == "packages" ]]; then
         install_qemu_from_packages "$os_type"
     else
-        local location
-        location=$(menu "Where should QEMU be installed?" \
-            "Local - in ./${LOCAL_INSTALL_DIR}/ (run-mac.sh finds it automatically)" \
-            "Global - system-wide in /usr/local")
-        [[ "$location" == "QUIT" ]] && exit 0
-        [[ "$location" == "Local"* ]] && install_type="local"
-
         install_build_dependencies "$os_type"
-        clone_qemu_source "$flavour"
-        build_and_install_qemu "$install_type" "$os_type"
+        clone_qemu_source "$METHOD"
+        build_and_install_qemu "$INSTALL_TYPE" "$os_type"
     fi
 
-    verify_installation "$install_type" "$flavour" || die "Installation is incomplete - see the errors above"
+    verify_installation "$INSTALL_TYPE" "$METHOD" || die "Installation is incomplete - see the errors above"
 
     header "Installation Complete"
-    if [[ "$install_type" == "local" ]]; then
-        info "run-mac.sh will automatically prefer ./${LOCAL_INSTALL_DIR}/"
+    if [[ "$INSTALL_TYPE" == "local" ]]; then
+        info "run-mac.sh will automatically prefer ./${LOCAL_QEMU_DIR}/"
     fi
     echo
     info "Next steps:"
-    echo "  1. Launch a VM:    ./run-mac.sh"
-    echo "  2. Download media: ./iso-downloader.sh"
-    echo "  3. Create a VM:    ./run-mac.sh --create-config my-vm"
+    echo "  1. Start a Mac:    ./run-mac.sh   (README.md says which to pick first)"
+    echo "  2. More software:  ./iso-downloader.sh"
+    echo "  3. Your own VM:    ./run-mac.sh --create-config my-vm"
 }
 
 main "$@"

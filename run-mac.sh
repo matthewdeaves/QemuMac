@@ -2,109 +2,150 @@
 set -Euo pipefail
 source "$(dirname "$0")/lib/common.sh"
 
-generate_config() {
-    local vm_name="$1"
-    local vm_dir="vms/${vm_name}"
-    local conf_file="${vm_dir}/${vm_name}.conf"
-    local arch_choice arch
+# --- Creating a VM -----------------------------------------------------------
 
-    dir_exists "$vm_dir" && die "VM '${vm_name}' already exists at '${vm_dir}'."
-    arch_choice=$(menu "Choose an architecture for '${vm_name}':" \
+# Each choose_* sets its NEW_* value from a menu; 1 means "Back".
+choose_arch() {
+    local choice
+    choice=$(menu "Choose an architecture for '${1}':" \
         "m68k (Macintosh Quadra)" \
         "ppc (PowerMac G4)")
-    [[ "$arch_choice" == "QUIT" ]] && exit 0
-
-    case $arch_choice in
-        "m68k (Macintosh Quadra)") arch="m68k";;
-        "ppc (PowerMac G4)") arch="ppc";;
-        *) die "Unrecognised architecture selection: ${arch_choice}";;
+    case "$choice" in
+        "QUIT") exit 0 ;;
+        "m68k (Macintosh Quadra)") NEW_ARCH="m68k" ;;
+        "ppc (PowerMac G4)") NEW_ARCH="ppc" ;;
+        *) die "Unrecognised architecture selection: ${choice}" ;;
     esac
+}
 
-    info "Creating new VM: ${vm_name} (${arch})"
+# "key<tab>name" for every installer in the database that runs on $1.
+installers_for() {
+    local db
+    db=$(load_software_db) || die "Could not read the software database"
+    printf '%s' "$db" | jq -r --arg arch "$1" \
+        '.cds | to_entries[] | select(.value.architectures // [] | index($arch))
+         | "\(.key)\t\(.value.name)"'
+}
 
-    # Load software database for installer selection
-    local software_db installer_choice
-    software_db=$(db_load "iso/software-database.json" "iso/custom-software.json")
-    
-    # Get architecture-compatible installers
+choose_installer() {
+    local names=("None (manual setup)") keys=("") key name choice i
+    while IFS=$'\t' read -r key name; do
+        [[ -n "$key" ]] || continue
+        keys+=("$key")
+        names+=("$name")
+    done < <(installers_for "$NEW_ARCH")
+
     header "Select Default Installer (Optional)"
-    info "Choose an installer that will be automatically downloaded and used on first run:"
-    
-    local installer_options=("None (manual setup)")
-    local installer_keys=("")
-    
-    # Filter installers by architecture
-    while IFS= read -r item; do
-        if [[ -n "$item" ]]; then
-            local key name
-            IFS=':' read -r key name _ <<< "$item"
-            local installer_item
-            installer_item=$(db_item "$software_db" "$key" "cd")
-            local architectures
-            architectures=$(echo "$installer_item" | jq -r '.architectures[]?' 2>/dev/null)
-            
-            # Check if this installer supports the selected architecture
-            if echo "$architectures" | grep -q "^${arch}$"; then
-                installer_options+=("$name")
-                installer_keys+=("$key")
-            fi
+    info "An installer chosen here is downloaded and used on the first run."
+    choice=$(menu "Choose a default installer:" "${names[@]}" "Back")
+    case "$choice" in
+        "QUIT") exit 0 ;;
+        "BACK") return 1 ;;
+        "NONE") NEW_INSTALLER="none"; return 0 ;;
+    esac
+    for i in "${!names[@]}"; do
+        if [[ "${names[$i]}" == "$choice" ]]; then
+            NEW_INSTALLER="${keys[$i]}"
+            return 0
         fi
-    done < <(echo "$software_db" | jq -r '.cds | to_entries[] | "\(.key):\(.value.name):cd"')
-    
-    installer_choice=$(menu "Choose a default installer:" "${installer_options[@]}")
-    [[ "$installer_choice" == "QUIT" ]] && exit 0
+    done
+    die "Selection '${choice}' did not match any installer"
+}
 
-    # menu() collapses any "None..." option to the sentinel "NONE", so match
-    # that, not the option's label - "NONE" != "None"* under a case-sensitive
-    # glob, and the old test therefore always took the wrong branch.
-    local default_installer_line=""
-    if [[ "$installer_choice" != "NONE" ]]; then
-        local i found=false
-        for i in "${!installer_options[@]}"; do
-            if [[ "${installer_options[$i]}" == "$installer_choice" ]]; then
-                default_installer_line="DEFAULT_INSTALLER=\"${installer_keys[$i]}\""
-                found=true
-                break
-            fi
-        done
-        [[ "$found" == true ]] || die "Selection '${installer_choice}' did not match any installer"
+# The Radeon is accelerated by Mac OS X's own ATI drivers but needs the Radeon
+# QEMU build (./install-deps.sh).
+choose_gpu() {
+    local choice
+    choice=$(menu "Choose a display card:" \
+        "Standard VGA - any Mac OS, no acceleration" \
+        "ATI Radeon 9700 PRO - Mac OS X OpenGL and Quartz Extreme (needs the Radeon QEMU build)" \
+        "Back")
+    case "$choice" in
+        "QUIT") exit 0 ;;
+        "BACK") return 1 ;;
+        "ATI"*) NEW_GPU="radeon9700" ;;
+        *) NEW_GPU="std" ;;
+    esac
+}
+
+# With --arch nothing is asked: what is not given takes its default.
+# Otherwise walk through the menus; Back returns to the previous one.
+choose_vm_settings() {
+    local vm_name="$1" step=1
+
+    if [[ -n "$NEW_ARCH" ]]; then
+        NEW_INSTALLER="${NEW_INSTALLER:-none}"
+        NEW_GPU="${NEW_GPU:-std}"
+        NEW_DESCRIPTION="${NEW_DESCRIPTION:-$vm_name}"
+        return 0
     fi
+    [[ -z "${NEW_INSTALLER}${NEW_GPU}" ]] || die "--installer and --gpu need --arch"
 
-    # Display card (PPC only). The Radeon is accelerated by Mac OS X's own ATI
-    # drivers but needs the Radeon QEMU build (./install-deps.sh).
-    local display_gpu="std"
-    if [[ "$arch" == "ppc" ]]; then
-        local gpu_choice
-        gpu_choice=$(menu "Choose a display card:" \
-            "Standard VGA - any Mac OS, no acceleration" \
-            "ATI Radeon 9700 PRO - Mac OS X OpenGL and Quartz Extreme (needs the Radeon QEMU build)")
-        [[ "$gpu_choice" == "QUIT" ]] && exit 0
-        [[ "$gpu_choice" == "ATI"* ]] && display_gpu="radeon9700"
+    while [[ $step -le 3 ]]; do
+        case $step in
+            1) choose_arch "$vm_name"; step=2 ;;
+            2) if choose_installer; then step=3; else step=1; fi ;;
+            3) if [[ "$NEW_ARCH" != "ppc" ]]; then
+                   NEW_GPU="std"; step=4
+               elif choose_gpu; then step=4
+               else step=2
+               fi ;;
+        esac
+    done
+    [[ -n "$NEW_DESCRIPTION" ]] || NEW_DESCRIPTION=$(ask_text "Description for the VM menu" "$vm_name")
+}
+
+check_vm_settings() {
+    case "$NEW_ARCH" in
+        m68k|ppc) ;;
+        *) die "--arch must be m68k or ppc" ;;
+    esac
+    case "$NEW_GPU" in
+        std) ;;
+        radeon9700) [[ "$NEW_ARCH" == "ppc" ]] || die "--gpu radeon9700 needs --arch ppc" ;;
+        *) die "--gpu must be std or radeon9700" ;;
+    esac
+    if [[ "$NEW_INSTALLER" != "none" ]]; then
+        installers_for "$NEW_ARCH" | cut -f1 | grep -xF -- "$NEW_INSTALLER" >/dev/null \
+            || die "No ${NEW_ARCH} installer called '${NEW_INSTALLER}' in the software database"
     fi
+}
 
-    local description
-    description=$(ask_text "Description for the VM menu" "$vm_name")
+# NAME="value" for a config file, which bash reads as code: anything bash
+# would act on goes in single quotes.
+conf_line() {
+    local value="$2"
+    case "$value" in
+        *[\"\$\`\\]*)
+            printf "%s='%s'\n" "$1" "$(printf '%s' "$value" | sed "s/'/'\\\\''/g")" ;;
+        *) printf '%s="%s"\n' "$1" "$value" ;;
+    esac
+}
 
-    # Generate a unique MAC address using Apple OUI (08:00:07) + random bytes
-    local mac_addr
+write_config() {
+    local vm_name="$1" vm_dir="$2" mac_addr
+    # Apple's OUI (08:00:07) and random bytes
     mac_addr=$(printf '08:00:07:%02x:%02x:%02x' \
         $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)))
 
-    # Created last, so abandoning any prompt above leaves no empty directory
-    ensure_directory "$vm_dir" "Creating VM directory"
-
-    if [[ "$arch" == "m68k" ]]; then
-        cat > "$conf_file" << EOL
-# VM Configuration for ${vm_name} (m68k)
-ARCH="m68k"
-MACHINE_TYPE="q800"
-RAM_SIZE="128M"
-HD_SIZE="2G"
-PRAM_FILE="${vm_dir}/pram.img"
-HD_IMAGE="${vm_dir}/hdd.qcow2"
-DESCRIPTION="${description}"
-MAC_ADDRESS="${mac_addr}"
-
+    echo "# VM Configuration for ${vm_name} (${NEW_ARCH})"
+    conf_line ARCH "$NEW_ARCH"
+    if [[ "$NEW_ARCH" == "m68k" ]]; then
+        conf_line MACHINE_TYPE q800
+        conf_line RAM_SIZE 128M
+        conf_line HD_SIZE 2G
+        conf_line PRAM_FILE "${vm_dir}/pram.img"
+    else
+        conf_line MACHINE_TYPE mac99
+        conf_line RAM_SIZE 512M
+        conf_line HD_SIZE 10G
+    fi
+    conf_line HD_IMAGE "${vm_dir}/hdd.qcow2"
+    conf_line DESCRIPTION "$NEW_DESCRIPTION"
+    conf_line MAC_ADDRESS "$mac_addr"
+    echo
+    if [[ "$NEW_ARCH" == "m68k" ]]; then
+        cat << 'EOL'
 # SCSI IDs. 7 is the host adapter; these three must not collide.
 HD_SCSI_ID=6
 CD_SCSI_ID=3
@@ -117,33 +158,46 @@ SHARED_SCSI_ID=4
 DISPLAY_RES="1152x870x8"
 # Resizable window that scales the guest display (macOS Cocoa only).
 DISPLAY_ZOOM=true
-$([ -n "$default_installer_line" ] && echo "$default_installer_line")
 EOL
-    else # ppc
-        cat > "$conf_file" << EOL
-# VM Configuration for ${vm_name} (ppc)
-ARCH="ppc"
-MACHINE_TYPE="mac99"
-RAM_SIZE="512M"
-HD_SIZE="10G"
-HD_IMAGE="${vm_dir}/hdd.qcow2"
-DESCRIPTION="${description}"
-MAC_ADDRESS="${mac_addr}"
-
+    else
+        cat << 'EOL'
 # Initial display mode - the guest can change it once booted.
 DISPLAY_RES="1024x768x32"
 # Resizable window that scales the guest display (macOS Cocoa only).
 DISPLAY_ZOOM=true
 # Display card: "std" (QEMU VGA) or "radeon9700" (ATI Radeon 9700 PRO, 3D in
 # Mac OS X; needs the Radeon QEMU build from ./install-deps.sh).
-DISPLAY_GPU="${display_gpu}"
-$([ -n "$default_installer_line" ] && echo "$default_installer_line")
 EOL
+        conf_line DISPLAY_GPU "$NEW_GPU"
     fi
-    success "Config created at: ${C_BLUE}${conf_file}${C_RESET}"
-    info "Next, ensure your ROM/ISO files are in place and run with:"
-    >&2 echo "  ./run-mac.sh --config ${conf_file}"
+    [[ "$NEW_INSTALLER" == "none" ]] || conf_line DEFAULT_INSTALLER "$NEW_INSTALLER"
 }
+
+generate_config() {
+    local vm_name="$1"
+    local vm_dir="vms/${vm_name}"
+    local conf_file="${vm_dir}/${vm_name}.conf"
+
+    case "$vm_name" in
+        ""|-*|.*|*[!A-Za-z0-9._\ -]*)
+            die "A VM name may use letters, digits, space, '.', '_' and '-', and may not start with '.' or '-'" ;;
+    esac
+    dir_exists "$vm_dir" && die "VM '${vm_name}' already exists at '${vm_dir}'."
+
+    choose_vm_settings "$vm_name"
+    check_vm_settings
+    info "Creating new VM: ${vm_name} (${NEW_ARCH})"
+
+    # Created last, so abandoning any prompt above leaves no empty directory
+    ensure_directory "$vm_dir" "Creating VM directory"
+    write_config "$vm_name" "$vm_dir" > "$conf_file" || die "Could not write ${conf_file}"
+
+    success "Config created at: ${C_BLUE}${conf_file}${C_RESET}"
+    info "Start it with:"
+    >&2 echo "  ./run-mac.sh --config \"${conf_file}\""
+}
+
+# --- Before starting ---------------------------------------------------------
 
 setup_first_run_installer() {
     local installer_key="$1"
@@ -151,22 +205,16 @@ setup_first_run_installer() {
     header "Setting up first-run installer"
     info "VM appears to be new - setting up installer media automatically"
     
-    # Load the software database
-    local software_db
-    software_db=$(db_load "iso/software-database.json" "iso/custom-software.json")
-    
-    # Get installer details from database
-    local installer_item filename nice_filename url md5
+    local software_db installer_item filename nice_filename url md5
+    software_db=$(load_software_db) || die "Could not read the software database"
     installer_item=$(db_item "$software_db" "$installer_key" "cd")
-    
-    # A missing key is a config error, not a transient failure - retrying
-    # would not help, so the caller carries on and the user attaches media
-    # manually. Download failures die() instead, so the VM retries next run.
+
+    # Stop here, before any disk exists: once it does, this VM no longer
+    # counts as new and the installer is never offered again.
     if [[ "$installer_item" == "null" ]]; then
-        error "Installer '$installer_key' not found in software database"
-        return 1
+        die "DEFAULT_INSTALLER=\"${installer_key}\" in ${CONFIG_FILE} is not in the software database. Fix or remove that line, or pass --iso."
     fi
-    
+
     filename=$(echo "$installer_item" | jq -r '.filename')
     nice_filename=$(echo "$installer_item" | jq -r '.nice_filename // .filename')
     url=$(echo "$installer_item" | jq -r '.url')
@@ -174,6 +222,12 @@ setup_first_run_installer() {
     
     local iso_path
     iso_path=$(resolve_download_path "cd" "$installer_key" "$filename" "$nice_filename")
+    if ! file_exists "$iso_path"; then
+        info "'$(echo "$installer_item" | jq -r '.name')' will be downloaded to ${iso_path}."
+        info "CD images range from a few hundred MB to several GB."
+        confirm "Download it now?" yes \
+            || die "Nothing downloaded. Use --iso to supply your own installer."
+    fi
     download_and_place_file "$url" "$md5" "$iso_path" "$filename"
     
     # Set up for booting from the installer
@@ -197,7 +251,7 @@ setup_rom_if_missing() {
     
     # Load the software database
     local software_db
-    software_db=$(db_load "iso/software-database.json" "iso/custom-software.json")
+    software_db=$(load_software_db) || die "Could not read the software database"
     
     # Get ROM details from database
     local rom_item filename url md5
@@ -225,68 +279,85 @@ preflight_checks() {
     local first_run=false
     file_exists "$HD_IMAGE" || first_run=true
 
-    # Everything that can fail on the network runs BEFORE the disk image is
-    # created. The disk image's absence is what marks a VM as "not yet
-    # installed" - create it first and a failed download strands the VM: the
-    # next run sees an existing disk, skips the installer, and boots a blank
-    # drive forever. Downloads die() on failure, leaving no disk, so the next
-    # run retries cleanly.
-    # An explicit --iso wins over DEFAULT_INSTALLER. Without this test the
-    # first-run path overwrites CD_ISO_FILE unconditionally, so `--iso foo.iso`
-    # silently boots something else entirely. interactive_launch clears
-    # CD_ISO_FILE on the first-run path precisely so this stays true.
+    # The missing disk image is what marks a VM as "not yet installed", so it
+    # is created last: anything that fails here is retried next time.
+    # An explicit --iso wins over DEFAULT_INSTALLER.
     if [[ "$first_run" == true && -n "${DEFAULT_INSTALLER:-}" && -z "$CD_ISO_FILE" ]]; then
-        setup_first_run_installer "$DEFAULT_INSTALLER" \
-            || error "Continuing without an installer - attach one manually with --iso"
+        setup_first_run_installer "$DEFAULT_INSTALLER"
     elif [[ "$first_run" == true && -n "${DEFAULT_INSTALLER:-}" ]]; then
         info "Using the ISO given on the command line instead of the default installer"
     fi
 
-    [[ "$ARCH" == "m68k" ]] && setup_rom_if_missing "roms/800.ROM"
+    [[ "$ARCH" == "m68k" ]] && setup_rom_if_missing "$M68K_ROM"
 
-    # Validate the install media before the disk exists, for the same reason
-    # the downloads run first: a die() after the disk is created leaves a VM
-    # that looks installed, so the next run skips the installer and boots a
-    # blank drive (a flashing question-mark disk) forever. A mistyped --iso
-    # must not be able to strand a VM permanently.
     [[ -n "$CD_ISO_FILE" ]] && require_file "$CD_ISO_FILE" "ISO file '${CD_ISO_FILE}' is specified but not found."
+
+    [[ "$ARCH" == "m68k" ]] && prepare_pram
+
+    setup_shared_disk
 
     if [[ "$first_run" == true ]]; then
         info "Hard drive not found. Creating '${HD_IMAGE}' (${HD_SIZE})."
-        ensure_directory "$(dirname "$HD_IMAGE")"
-        "$qemu_img_path" create -f qcow2 "$HD_IMAGE" "$HD_SIZE" > /dev/null \
-            || die "Failed to create disk image '${HD_IMAGE}'"
+        create_image qcow2 "$HD_IMAGE" "$HD_SIZE"
+        first_boot_help
     fi
-
-    if [[ "$ARCH" == "m68k" ]] && ! file_exists "$PRAM_FILE"; then
-        info "PRAM file not found. Creating '${PRAM_FILE}'."
-        ensure_directory "$(dirname "$PRAM_FILE")"
-        dd if=/dev/zero of="$PRAM_FILE" bs=256 count=1 &>/dev/null \
-            || die "Failed to create PRAM file '${PRAM_FILE}'"
-    fi
-
-    setup_shared_disk
 }
 
-# Attach the shared disk unless another process already has it open. Nothing
-# arbitrates access to the image, so two concurrent writers corrupt the HFS
-# volume - hence first-come, first-served.
+# Create a disk image that did not exist. A failed or interrupted creation
+# leaves nothing behind.
+create_image() {
+    local format="$1" path="$2" size="$3"
+    ensure_directory "$(dirname "$path")"
+    arm_cleanup
+    CLEANUP_PATHS=("$path")
+    "$qemu_img_path" create -f "$format" "$path" "$size" > /dev/null \
+        || die "Failed to create disk image '${path}'"
+    CLEANUP_PATHS=()
+}
+
+first_boot_help() {
+    header "First boot"
+    if [[ -z "$CD_ISO_FILE" ]]; then
+        info "The new hard disk is empty and no installer is attached."
+        info "Shut down, then run again with --iso <installer> --boot-from-cd"
+        return
+    fi
+    info "The new hard disk is empty. In the window that opens:"
+    info "  1. Initialise the hard disk (Drive Setup; Disk Utility on Mac OS X)"
+    info "  2. Run the installer onto it"
+    info "  3. Shut down, run again and choose 'None (Boot from Hard Drive)'"
+    info "If you stop before installing, run again, pick the ISO and boot from it."
+}
+
+prepare_pram() {
+    if ! file_exists "$PRAM_FILE"; then
+        info "PRAM file not found. Creating '${PRAM_FILE}'."
+        ensure_directory "$(dirname "$PRAM_FILE")"
+        dd if=/dev/zero of="$PRAM_FILE" bs=256 count=1 2>/dev/null \
+            || die "Failed to create PRAM file '${PRAM_FILE}'"
+    fi
+    set_boot_m68k "$PRAM_FILE" "$BOOT_TARGET"
+}
+
+# Attach the shared disk only when it is known to be free. Nothing arbitrates
+# access to the image, so two writers corrupt the HFS volume.
 setup_shared_disk() {
     local shared_disk
     shared_disk=$(shared_disk_path)
+    SHARED_DISK_AVAILABLE=false
 
     disk_in_use "$shared_disk"
     case $? in
         0)
-            SHARED_DISK_AVAILABLE=false
             info "Shared disk is in use by another VM or mounted on the host"
             info "This VM will launch without access to ${C_BLUE}${shared_disk}${C_RESET}"
             info "Close other VMs (or run ./mount-shared.sh -u) to regain access"
             return 0
             ;;
         2)
-            info "Neither lsof nor fuser is installed - cannot detect concurrent use"
-            info "Do not run two VMs, or mount the disk on the host, at the same time"
+            error "Cannot tell whether ${shared_disk} is in use, so it is not attached"
+            info "Install lsof to use the shared disk"
+            return 0
             ;;
     esac
 
@@ -295,9 +366,7 @@ setup_shared_disk() {
 
     if ! file_exists "$shared_disk"; then
         info "Shared disk not found. Creating '${shared_disk}' (${SHARED_DISK_SIZE:-512M})."
-        ensure_directory "$(dirname "$shared_disk")"
-        "$qemu_img_path" create -f raw "$shared_disk" "${SHARED_DISK_SIZE:-512M}" > /dev/null \
-            || die "Failed to create shared disk '${shared_disk}'"
+        create_image raw "$shared_disk" "${SHARED_DISK_SIZE:-512M}"
         success "Shared disk created (unformatted)"
         info "Format as Mac OS Standard from within your Mac VM"
         if [[ "$shared_disk" == "$DEFAULT_SHARED_DISK" ]]; then
@@ -329,7 +398,8 @@ set_boot_m68k() {
 
     # '%b' interprets the \x escapes without treating the value as a format
     # string - a literal '%' in the data would otherwise be consumed.
-    printf '%b' "$byte_format_string" | dd of="$pram_file" bs=1 seek=120 count=4 conv=notrunc &>/dev/null
+    printf '%b' "$byte_format_string" | dd of="$pram_file" bs=1 seek=120 count=4 conv=notrunc 2>/dev/null \
+        || die "Could not set the boot device in ${pram_file}"
 }
 
 # Probe whether this QEMU understands a Cocoa display suboption. An
@@ -344,7 +414,7 @@ set_boot_m68k() {
 cocoa_supports() {
     local opt="$1" probe
     probe=$("$qemu_bin_path" -M "$MACHINE_TYPE" -display "cocoa,${opt}" -bios /nonexistent 2>&1 || true)
-    ! printf '%s' "$probe" | grep -q "is unexpected"
+    ! grep -q "is unexpected" <<<"$probe"
 }
 
 # Refuse to launch on a QEMU older than the floor, with a message that says
@@ -436,9 +506,12 @@ select_audiodev() {
 
     # Linux: PipeWire/PulseAudio if a server answers, else a real ALSA card,
     # else no sound. /proc/asound/cards lists cards as " 0 [name ...".
-    if command_exists pactl && pactl info >/dev/null 2>&1; then
+    # Only a backend this QEMU was built with.
+    if command_exists pactl && pactl info >/dev/null 2>&1 \
+        && qemu_has_audiodev "${qemu_bin_path:-}" pa; then
         echo "pa"
-    elif [[ -r /proc/asound/cards ]] && grep -qE '^ *[0-9]+ \[' /proc/asound/cards 2>/dev/null; then
+    elif [[ -r /proc/asound/cards ]] && grep -qE '^ *[0-9]+ \[' /proc/asound/cards 2>/dev/null \
+        && qemu_has_audiodev "${qemu_bin_path:-}" alsa; then
         echo "alsa"
     else
         echo "none"
@@ -447,7 +520,6 @@ select_audiodev() {
 
 build_m68k_args() {
     info "Building QEMU arguments for m68k (Quadra 800)..."
-    set_boot_m68k "$PRAM_FILE" "$BOOT_TARGET"
     local aio_backend="threads"
     info "Performance optimizations: CPU=m68040, Storage=writeback+${aio_backend}"
 
@@ -470,23 +542,23 @@ build_m68k_args() {
         -audiodev "${audiodev},id=audio0"
         -cpu m68040
         -m "$RAM_SIZE"
-        -bios "roms/800.ROM"
+        -bios "$M68K_ROM"
         -g "$display_res"
         -nic "user,model=dp83932,mac=${mac}"
-        -drive "file=${PRAM_FILE},format=raw,if=mtd"
+        -drive "file=$(qemu_value "$PRAM_FILE"),format=raw,if=mtd"
         -device "scsi-hd,scsi-id=${HD_SCSI_ID},drive=hd0"
-        -drive "file=${HD_IMAGE},format=qcow2,cache=writeback,aio=${aio_backend},detect-zeroes=on,if=none,id=hd0"
+        -drive "file=$(qemu_value "$HD_IMAGE"),format=qcow2,cache=writeback,aio=${aio_backend},detect-zeroes=on,if=none,id=hd0"
     )
     if [[ "$SHARED_DISK_AVAILABLE" == true ]]; then
         QEMU_ARGS+=(
             -device "scsi-hd,scsi-id=${SHARED_SCSI_ID:-4},drive=shared0"
-            -drive "file=${SHARED_DISK_PATH},format=raw,if=none,id=shared0"
+            -drive "file=$(qemu_value "$SHARED_DISK_PATH"),format=raw,if=none,id=shared0"
         )
     fi
     if [[ -n "$CD_ISO_FILE" ]]; then
         QEMU_ARGS+=(
             -device "scsi-cd,scsi-id=${CD_SCSI_ID},drive=cd0"
-            -drive "file=${CD_ISO_FILE},format=raw,cache=writeback,aio=${aio_backend},if=none,media=cdrom,id=cd0"
+            -drive "file=$(qemu_value "$CD_ISO_FILE"),format=raw,cache=writeback,aio=${aio_backend},if=none,media=cdrom,id=cd0"
         )
     fi
 }
@@ -598,25 +670,27 @@ build_ppc_args() {
         -device "pci-ohci,id=ohci"
         -device "usb-mouse,bus=ohci.0"
         -device "usb-kbd,bus=ohci.0"
-        -drive "file=${HD_IMAGE},format=qcow2,cache=writeback,aio=${aio_backend},detect-zeroes=on,if=none,id=hd0"
+        -drive "file=$(qemu_value "$HD_IMAGE"),format=qcow2,cache=writeback,aio=${aio_backend},detect-zeroes=on,if=none,id=hd0"
         -device "ide-hd,bus=ide.0,unit=0,drive=hd0,bootindex=${hd_i}"
     )
     if [[ "$SHARED_DISK_AVAILABLE" == true ]]; then
         QEMU_ARGS+=(
-            -drive "file=${SHARED_DISK_PATH},format=raw,if=none,id=shared0"
+            -drive "file=$(qemu_value "$SHARED_DISK_PATH"),format=raw,if=none,id=shared0"
             -device "ide-hd,bus=ide.1,unit=0,drive=shared0"
         )
     fi
     if [[ -n "$CD_ISO_FILE" ]]; then
         QEMU_ARGS+=(
-            -drive "file=${CD_ISO_FILE},format=raw,cache=writeback,aio=${aio_backend},if=none,id=cd0,media=cdrom"
+            -drive "file=$(qemu_value "$CD_ISO_FILE"),format=raw,cache=writeback,aio=${aio_backend},if=none,id=cd0,media=cdrom"
             -device "ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=${cd_i}"
         )
     fi
 }
 
-interactive_launch() {
-    header "Select a Virtual Machine to launch"
+# --- Choosing and loading a VM ----------------------------------------------
+
+# Sets CONFIG_FILE from a menu.
+choose_vm() {
     if ! find_files_with_names "vms" "*.conf" "parent_dir" "-mindepth 2 -maxdepth 2 -type f"; then
         error "No VM configurations found in 'vms/' directory"
         info "Create one with: ./run-mac.sh --create-config <vm-name>"
@@ -624,208 +698,167 @@ interactive_launch() {
     fi
 
     # Build menu entries with descriptions (if available)
-    local -a MENU_ENTRIES=()
+    local entries=() i description choice
     for i in "${!FOUND_FILES[@]}"; do
-        local vm_name="${FOUND_NAMES[$i]}"
-        local config_file="${FOUND_FILES[$i]}"
-
-        # Source config to read DESCRIPTION (in subshell to avoid polluting variables)
-        local description
+        # In a subshell, so one config's settings cannot leak into another
         # shellcheck source=/dev/null  # VM configs are user files
-        description=$(source "$config_file" 2>/dev/null && echo "${DESCRIPTION:-}")
-
-        # Build menu entry with description if available
-        if [[ -n "$description" ]]; then
-            MENU_ENTRIES+=("${vm_name} - ${description}")
-        else
-            MENU_ENTRIES+=("${vm_name}")
-        fi
+        description=$(source "${FOUND_FILES[$i]}" 2>/dev/null && echo "${DESCRIPTION:-}")
+        entries+=("${FOUND_NAMES[$i]}${description:+ - $description}")
     done
 
-    local vm_choice vm_index=""
-    vm_choice=$(menu "Choose a VM:" "${MENU_ENTRIES[@]}")
-    [[ "$vm_choice" == "QUIT" ]] && exit 0
+    choice=$(menu "Choose a VM:" "${entries[@]}")
+    [[ "$choice" == "QUIT" ]] && exit 0
 
-    # Match selection back to original index. vm_index must be initialised and
-    # checked: an unmatched selection would otherwise index FOUND_FILES with
-    # an unset variable and trip `set -u`.
-    for i in "${!MENU_ENTRIES[@]}"; do
-        [[ "${MENU_ENTRIES[$i]}" == "$vm_choice" ]] && vm_index="$i" && break
+    for i in "${!entries[@]}"; do
+        if [[ "${entries[$i]}" == "$choice" ]]; then
+            CONFIG_FILE="${FOUND_FILES[$i]}"
+            return 0
+        fi
     done
-    [[ -n "$vm_index" ]] || die "Selection '${vm_choice}' did not match any VM"
-    CONFIG_FILE="${FOUND_FILES[$vm_index]}"
-    
-    # Load config to check for first-run + default installer scenario
-    # shellcheck source=/dev/null  # VM configs are user files
-    source "$CONFIG_FILE"
-    
-    # Check if this is a first-run with default installer
-    local skip_iso_selection=false
-    if [[ ! -f "$HD_IMAGE" && -n "${DEFAULT_INSTALLER:-}" ]]; then
-        skip_iso_selection=true
-        local software_db installer_item installer_name
-        software_db=$(db_load "iso/software-database.json" "iso/custom-software.json")
-        installer_item=$(db_item "$software_db" "$DEFAULT_INSTALLER" "cd")
-        installer_name=$(echo "$installer_item" | jq -r '.name')
-
-        header "First Run Detected"
-        info "This VM will automatically use the default installer: ${C_BLUE}${installer_name}${C_RESET}"
-        CD_ISO_FILE=""  # Will be set by setup_first_run_installer()
-        BOOT_TARGET="cd"  # Boot from CD on first run
-    fi
-    
-    if [[ "$skip_iso_selection" == false ]]; then
-        header "Select an ISO file to attach (optional)"
-        # find -name is case-sensitive on every filesystem, so uppercase
-        # variants need their own pattern even on case-insensitive macOS.
-        local -a iso_options=("None (Boot from Hard Drive)")
-        local ISO_FILES=()
-        local pattern
-        for pattern in "*.iso" "*.ISO" "*.toast" "*.dmg" "*.img" "*.dsk"; do
-            if find_files_with_names "iso" "$pattern" "basename" "-maxdepth 1 -type f"; then
-                iso_options+=("${FOUND_NAMES[@]}")
-                ISO_FILES+=("${FOUND_FILES[@]}")
-            fi
-        done
-
-        local iso_choice
-        iso_choice=$(menu "Choose an ISO:" "${iso_options[@]}")
-        [[ "$iso_choice" == "QUIT" ]] && exit 0
-
-        if [[ "$iso_choice" == "NONE" ]] || [[ "$iso_choice" == "None"* ]]; then
-            CD_ISO_FILE=""
-        else
-            for iso in "${ISO_FILES[@]}"; do
-                [[ "$(basename "$iso")" == "$iso_choice" ]] && CD_ISO_FILE="$iso" && break
-            done
-        fi
-
-        if [[ -n "$CD_ISO_FILE" ]]; then
-            local boot_action
-            boot_action=$(menu "How should the ISO be used?" \
-                "Boot from Hard Drive (mount ISO on desktop)" \
-                "Boot from CD/ISO (for OS installation, etc.)")
-            [[ "$boot_action" == "QUIT" ]] && exit 0
-            if [[ "$boot_action" == *"CD/ISO"* ]]; then
-                BOOT_TARGET="cd"
-            else
-                BOOT_TARGET="hd"
-            fi
-        fi
-    fi
-
+    die "Selection '${choice}' did not match any VM"
 }
 
-main() {
-    local CONFIG_FILE="" BOOT_TARGET="hd" CD_ISO_FILE="" CREATE_VM_NAME=""
-    if [[ $# -eq 0 ]]; then
-        interactive_launch
-    else
-        # Manual argument parsing (works on both BSD and GNU systems)
-        while [[ $# -gt 0 ]]; do
-            case $1 in
-                -h|--help)
-                    echo "Usage: $0 [options]"
-                    echo ""
-                    echo "With no arguments, launches an interactive VM selector."
-                    echo ""
-                    echo "Options:"
-                    echo "  -c, --config <file>        VM configuration file to use"
-                    echo "  -i, --iso <file>           ISO/disk image to attach"
-                    echo "      --boot-from-cd         Boot from attached ISO instead of hard drive"
-                    echo "      --create-config <name> Create a new VM configuration"
-                    echo "  -h, --help                 Show this help message"
-                    exit 0
-                    ;;
-                --create-config)
-                    CREATE_VM_NAME="$2"
-                    shift 2
-                    ;;
-                -c|--config)
-                    CONFIG_FILE="$2"
-                    shift 2
-                    ;;
-                -i|--iso)
-                    CD_ISO_FILE="$2"
-                    shift 2
-                    ;;
-                --boot-from-cd)
-                    BOOT_TARGET="cd"
-                    shift
-                    ;;
-                *)
-                    die "Unknown option: $1"
-                    ;;
-            esac
+# Sets CD_ISO_FILE and BOOT_TARGET from menus. 1 means "Back".
+choose_iso() {
+    # find -name is case-sensitive on every filesystem, so uppercase variants
+    # need their own pattern even on case-insensitive macOS.
+    local options=("None (Boot from Hard Drive)") files=() pattern i
+    for pattern in "*.iso" "*.ISO" "*.toast" "*.dmg" "*.img" "*.dsk"; do
+        if find_files_with_names "iso" "$pattern" "basename" "-maxdepth 1 -type f"; then
+            options+=("${FOUND_NAMES[@]}")
+            files+=("${FOUND_FILES[@]}")
+        fi
+    done
+
+    local choice action
+    while true; do
+        header "Select an ISO file to attach (optional)"
+        CD_ISO_FILE="" BOOT_TARGET="hd"
+        choice=$(menu "Choose an ISO:" "${options[@]}" "Back")
+        case "$choice" in
+            "QUIT") exit 0 ;;
+            "BACK") return 1 ;;
+            "NONE") return 0 ;;
+        esac
+        for i in "${!files[@]}"; do
+            if [[ "$(basename "${files[$i]}")" == "$choice" ]]; then
+                CD_ISO_FILE="${files[$i]}"
+                break
+            fi
         done
-    fi
 
-    if [[ -n "$CREATE_VM_NAME" ]]; then
-        generate_config "$CREATE_VM_NAME"
-        exit 0
-    fi
+        action=$(menu "How should the ISO be used?" \
+            "Boot from Hard Drive (mount ISO on desktop)" \
+            "Boot from CD/ISO (for OS installation, etc.)" \
+            "Back")
+        case "$action" in
+            "QUIT") exit 0 ;;
+            "BACK") continue ;;
+            *"CD/ISO"*) BOOT_TARGET="cd" ;;
+        esac
+        return 0
+    done
+}
 
-    [[ -z "$CONFIG_FILE" ]] && die "No configuration specified or selected"
-    require_file "$CONFIG_FILE" "Config file not found"
+interactive_launch() {
+    while true; do
+        header "Select a Virtual Machine to launch"
+        choose_vm
+        load_config "$CONFIG_FILE"
+        # A new VM with a default installer needs no ISO menu.
+        if [[ ! -f "$HD_IMAGE" && -n "${DEFAULT_INSTALLER:-}" ]]; then
+            header "First Run Detected"
+            info "This VM will use its default installer: ${C_BLUE}${DEFAULT_INSTALLER}${C_RESET}"
+            return 0
+        fi
+        choose_iso && return 0
+    done
+}
 
+# Read a VM config, fill in the documented defaults and reject what cannot work.
+load_config() {
+    local conf="$1"
+    require_file "$conf" "Config file not found"
+
+    # Start clean: nothing from the environment or a previously chosen config.
+    unset ARCH HD_IMAGE HD_SIZE RAM_SIZE MACHINE_TYPE PRAM_FILE MAC_ADDRESS \
+        HD_SCSI_ID CD_SCSI_ID SHARED_SCSI_ID DISPLAY_GPU DEFAULT_INSTALLER \
+        DESCRIPTION SSH_PORT
     # shellcheck source=/dev/null  # VM configs are user files
-    source "$CONFIG_FILE"
-    CD_ISO_FILE="${CD_ISO_FILE:-}"
+    source "$conf" || die "Could not read ${conf}"
 
-    # Validate up front: ARCH selects both the QEMU binary and the argument
-    # builder, so an unrecognised value must not silently fall through to the
-    # PPC path.
     case "${ARCH:-}" in
-        m68k|ppc) ;;
-        "") die "Config '${CONFIG_FILE}' does not set ARCH (expected \"m68k\" or \"ppc\")" ;;
-        *) die "Config '${CONFIG_FILE}' has unsupported ARCH=\"${ARCH}\" (expected \"m68k\" or \"ppc\")" ;;
+        m68k)
+            : "${MACHINE_TYPE:=q800}" "${RAM_SIZE:=128M}" "${HD_SIZE:=2G}" ;;
+        ppc)
+            : "${MACHINE_TYPE:=mac99}" "${RAM_SIZE:=512M}" "${HD_SIZE:=10G}" ;;
+        "") die "Config '${conf}' does not set ARCH (expected \"m68k\" or \"ppc\")" ;;
+        *) die "Config '${conf}' has unsupported ARCH=\"${ARCH}\" (expected \"m68k\" or \"ppc\")" ;;
     esac
+    [[ -n "${HD_IMAGE:-}" ]] || die "Config '${conf}' does not set HD_IMAGE (the hard disk file)"
+
+    : "${PRAM_FILE:=$(dirname "$HD_IMAGE")/pram.img}"
+    : "${HD_SCSI_ID:=6}" "${CD_SCSI_ID:=3}" "${SHARED_SCSI_ID:=4}"
+    local name
+    for name in HD_SCSI_ID CD_SCSI_ID SHARED_SCSI_ID; do
+        [[ "${!name}" =~ ^[0-6]$ ]] || die "Config '${conf}': ${name} must be 0 to 6, not \"${!name}\""
+    done
+    [[ "$HD_SCSI_ID" != "$CD_SCSI_ID" && "$HD_SCSI_ID" != "$SHARED_SCSI_ID" \
+        && "$CD_SCSI_ID" != "$SHARED_SCSI_ID" ]] \
+        || die "Config '${conf}': HD_SCSI_ID, CD_SCSI_ID and SHARED_SCSI_ID must differ"
+    [[ "${SSH_PORT:-}" =~ ^[0-9]*$ ]] || die "Config '${conf}': SSH_PORT must be a port number"
 
     case "${DISPLAY_GPU:-std}" in
         std) ;;
         radeon9700)
-            [[ "$ARCH" == "ppc" ]] || die "Config '${CONFIG_FILE}' sets DISPLAY_GPU=\"radeon9700\", a PowerMac G4 card, on ARCH=\"${ARCH}\""
+            [[ "$ARCH" == "ppc" ]] || die "Config '${conf}' sets DISPLAY_GPU=\"radeon9700\", a PowerMac G4 card, on ARCH=\"${ARCH}\""
             ;;
-        *) die "Config '${CONFIG_FILE}' has unsupported DISPLAY_GPU=\"${DISPLAY_GPU}\" (expected \"std\" or \"radeon9700\")" ;;
+        *) die "Config '${conf}' has unsupported DISPLAY_GPU=\"${DISPLAY_GPU}\" (expected \"std\" or \"radeon9700\")" ;;
     esac
+}
 
+# --- Starting ----------------------------------------------------------------
+
+# Sets qemu_bin_path and qemu_img_path.
+find_qemu() {
     # QEMUMAC_QEMU_INSTALL_DIR exists for the test suite, whose stub QEMU on
-    # PATH would otherwise lose to a real ./qemu-install build.
-    local LOCAL_QEMU_INSTALL_DIR="${QEMUMAC_QEMU_INSTALL_DIR:-qemu-install}"
-    local QEMU_EXECUTABLE="qemu-system-${ARCH}"
-    local qemu_bin_path=""
-    local qemu_img_path="qemu-img"
+    # PATH would otherwise lose to a real local build.
+    local local_dir="${QEMUMAC_QEMU_INSTALL_DIR:-$LOCAL_QEMU_DIR}"
+    local name="qemu-system-${ARCH}"
 
-    if executable_exists "${LOCAL_QEMU_INSTALL_DIR}/bin/${QEMU_EXECUTABLE}"; then
-        info "Using local QEMU build from './${LOCAL_QEMU_INSTALL_DIR}/'"
-        qemu_bin_path="${LOCAL_QEMU_INSTALL_DIR}/bin/${QEMU_EXECUTABLE}"
-        qemu_img_path="${LOCAL_QEMU_INSTALL_DIR}/bin/qemu-img"
-    elif command_exists "$QEMU_EXECUTABLE"; then
+    if executable_exists "${local_dir}/bin/${name}"; then
+        info "Using local QEMU build from './${local_dir}/'"
+        qemu_bin_path="${local_dir}/bin/${name}"
+        qemu_img_path="${local_dir}/bin/qemu-img"
+    elif command_exists "$name"; then
         info "Using system QEMU found in PATH."
-        qemu_bin_path="$QEMU_EXECUTABLE"
+        qemu_bin_path="$name"
         qemu_img_path="qemu-img"
     else
-        die "QEMU executable '${QEMU_EXECUTABLE}' not found. Run ./install-deps.sh"
+        die "QEMU executable '${name}' not found. Run ./install-deps.sh"
     fi
+}
 
-    require_qemu_version "$qemu_bin_path"
-    [[ "${DISPLAY_GPU:-std}" == "radeon9700" ]] && require_radeon "$qemu_bin_path"
+# Checked before anything of this VM's is written: a second start would patch
+# the PRAM under the running one.
+refuse_if_running() {
+    disk_in_use "$HD_IMAGE"
+    case $? in
+        0) die "This VM is already running (something has ${HD_IMAGE} open). Shut it down first." ;;
+        2) die "Cannot tell whether this VM is already running. Install lsof, then retry." ;;
+    esac
+}
 
-    preflight_checks
+start_qemu() {
+    local QEMU_ARGS=("$qemu_bin_path")
 
-    declare -a QEMU_ARGS
-    QEMU_ARGS=("$qemu_bin_path")
-
-    # A unix-socket HMP monitor alongside the display, so the fleet can
-    # screendump a live VM (e.g. `echo screendump out.ppm | nc -U
-    # monitor.sock`) without touching the interactive session. Keyed to
-    # the VM's own directory so two VMs never share a path; the display
-    # itself still gets its own built-in monitor (Ctrl-Alt-2) too, since
-    # this is an additional chardev, not a replacement.
+    # A unix-socket HMP monitor alongside the display, so a live VM can be
+    # scripted or screendumped. It is in the VM's own directory so two VMs
+    # never share a path.
     local monitor_sock
     monitor_sock="$(dirname "$HD_IMAGE")/monitor.sock"
     rm -f "$monitor_sock"
-    QEMU_ARGS+=(-monitor "unix:${monitor_sock},server,nowait")
+    QEMU_ARGS+=(-monitor "unix:$(qemu_value "$monitor_sock"),server,nowait")
 
     build_display_and_input_args
     # if/else, not `test && a || b`: if build_m68k_args ever returned
@@ -839,6 +872,84 @@ main() {
     info "Starting QEMU..."
     >&2 echo "---"
     exec "${QEMU_ARGS[@]}"
+}
+
+usage() {
+    cat << EOF
+Usage: $0 [options]
+
+With no arguments, launches an interactive VM selector.
+
+Start a VM:
+  -c, --config <file>        VM configuration file to use
+  -i, --iso <file>           ISO/disk image to attach
+      --boot-from-cd         Boot from attached ISO instead of hard drive
+  -y, --yes                  Do not ask before downloading
+
+Create a VM:
+      --create-config <name> Create a new VM configuration
+      --arch <m68k|ppc>      Ask nothing: use this and the options below
+      --installer <key>      Default installer from the database, or "none"
+      --gpu <std|radeon9700> Display card (ppc)
+      --description <text>   Text shown in the VM menu
+
+  -h, --help                 Show this help message
+EOF
+}
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            -h|--help) usage; exit 0 ;;
+            --boot-from-cd) BOOT_TARGET="cd"; shift; continue ;;
+            -y|--yes) ASSUME_YES=true; shift; continue ;;
+            --create-config|-c|--config|-i|--iso|--arch|--installer|--gpu|--description) ;;
+            *) die "Unknown option: $1 (see --help)" ;;
+        esac
+        [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value (see --help)"
+        case $1 in
+            --create-config) CREATE_VM_NAME="$2" ;;
+            -c|--config) CONFIG_FILE="$2" ;;
+            -i|--iso) CD_ISO_FILE="$2" ;;
+            --arch) NEW_ARCH="$2" ;;
+            --installer) NEW_INSTALLER="$2" ;;
+            --gpu) NEW_GPU="$2" ;;
+            --description) NEW_DESCRIPTION="$2" ;;
+        esac
+        shift 2
+    done
+}
+
+main() {
+    local CONFIG_FILE="" BOOT_TARGET="hd" CD_ISO_FILE="" CREATE_VM_NAME=""
+    local NEW_ARCH="" NEW_INSTALLER="" NEW_GPU="" NEW_DESCRIPTION=""
+    local qemu_bin_path="" qemu_img_path=""
+
+    parse_args "$@"
+
+    if [[ -n "$CREATE_VM_NAME" ]]; then
+        [[ -z "${CONFIG_FILE}${CD_ISO_FILE}" ]] || die "--create-config takes no --config or --iso"
+        generate_config "$CREATE_VM_NAME"
+        exit 0
+    fi
+    [[ -z "${NEW_ARCH}${NEW_INSTALLER}${NEW_GPU}${NEW_DESCRIPTION}" ]] \
+        || die "--arch, --installer, --gpu and --description go with --create-config"
+
+    # Nothing, or only --yes, means the menus.
+    if [[ -z "$CONFIG_FILE" && -z "$CD_ISO_FILE" && "$BOOT_TARGET" == "hd" ]]; then
+        interactive_launch
+    else
+        [[ -n "$CONFIG_FILE" ]] || die "No configuration specified: use --config <file>"
+        load_config "$CONFIG_FILE"
+    fi
+
+    find_qemu
+    require_qemu_version "$qemu_bin_path"
+    [[ "${DISPLAY_GPU:-std}" == "radeon9700" ]] && require_radeon "$qemu_bin_path"
+
+    refuse_if_running
+    preflight_checks
+    start_qemu
 }
 
 main "$@"

@@ -169,7 +169,8 @@ fail() {
 assert_contains() {
     local haystack="$1" needle="$2" desc="$3"
     TESTS_RUN=$((TESTS_RUN + 1))
-    if printf '%s' "$haystack" | grep -qF -- "$needle"; then
+    # Not through a pipe: grep -q leaves early and pipefail then sees SIGPIPE.
+    if grep -qF -- "$needle" <<<"$haystack"; then
         pass "$desc"
     else
         fail "$desc" "expected to find: ${needle}"
@@ -179,7 +180,7 @@ assert_contains() {
 assert_not_contains() {
     local haystack="$1" needle="$2" desc="$3"
     TESTS_RUN=$((TESTS_RUN + 1))
-    if printf '%s' "$haystack" | grep -qF -- "$needle"; then
+    if grep -qF -- "$needle" <<<"$haystack"; then
         fail "$desc" "did not expect: ${needle}"
     else
         pass "$desc"
@@ -355,25 +356,17 @@ test_qemu_version_floor() {
 test_first_run_is_retryable() {
     suite "first-run installer is retryable" || return 0
 
-    # An installer key that is not in the database stands in for a failed
-    # acquisition. The VM must not be left with a disk image, or it would
-    # never be treated as a first run again.
+    # An installer key that is not in the database: stop, and leave no disk, or
+    # the VM would never be treated as a first run again.
     local conf out
     conf=$(make_vm retry \
         'ARCH="ppc"' 'MACHINE_TYPE="mac99"' 'RAM_SIZE="512M"' 'HD_SIZE="10G"' \
         'HD_IMAGE="vms/_test_retry/hdd.qcow2"' 'DEFAULT_INSTALLER="no_such_installer"')
 
     out=$(run_mac_stderr --config "$conf")
-    assert_contains "$out" "not found in software database" "reports the unusable installer key"
+    assert_contains "$out" "is not in the software database" "reports the unusable installer key"
+    assert_file_missing "vms/_test_retry/hdd.qcow2" "a bad installer key leaves no disk"
 
-    # A bad key is a config error, not a transient one, so the run continues
-    # and the user can attach media by hand.
-    TESTS_RUN=$((TESTS_RUN + 1))
-    if [[ -f "vms/_test_retry/hdd.qcow2" ]]; then
-        pass "creates the disk anyway for a bad installer key (manual setup)"
-    else
-        fail "creates the disk anyway for a bad installer key (manual setup)"
-    fi
 
     # A download failure must leave nothing behind. Point at an unroutable
     # host so curl fails fast without touching the network.
@@ -442,7 +435,7 @@ test_device_args_are_single_words() {
     # appearing on its own line proves it was passed as a single argument.
     out=$(run_mac --config "$conf")
     TESTS_RUN=$((TESTS_RUN + 1))
-    if printf '%s\n' "$out" | grep -qx 'scsi-hd,scsi-id=6,drive=hd0'; then
+    if grep -qx 'scsi-hd,scsi-id=6,drive=hd0' <<<"$out"; then
         pass "m68k device string is one argv element"
     else
         fail "m68k device string is one argv element" \
@@ -454,7 +447,7 @@ test_device_args_are_single_words() {
         'HD_IMAGE="vms/_test_split2/hdd.qcow2"')
     out=$(run_mac --config "$conf")
     TESTS_RUN=$((TESTS_RUN + 1))
-    if printf '%s\n' "$out" | grep -qx 'ide-hd,bus=ide.0,unit=0,drive=hd0,bootindex=1'; then
+    if grep -qx 'ide-hd,bus=ide.0,unit=0,drive=hd0,bootindex=1' <<<"$out"; then
         pass "ppc device string is one argv element"
     else
         fail "ppc device string is one argv element" \
@@ -586,7 +579,7 @@ STUB
 
     # The device must arrive as its own argument, not glued to -o options.
     TESTS_RUN=$((TESTS_RUN + 1))
-    if printf '%s\n' "$argv" | grep -qx -- "$disk"; then
+    if grep -qx -- "$disk" <<<"$argv"; then
         pass "mount receives the disk image as a standalone argument"
     else
         fail "mount receives the disk image as a standalone argument" \
@@ -594,7 +587,7 @@ STUB
     fi
 
     TESTS_RUN=$((TESTS_RUN + 1))
-    if printf '%s\n' "$argv" | grep -q "gid=[0-9]*${disk}"; then
+    if grep -q "gid=[0-9]*${disk}" <<<"$argv"; then
         fail "mount options are not concatenated with the device path" \
              "argv was: $(printf '%s' "$argv" | tr '\n' '|')"
     else
@@ -605,7 +598,7 @@ STUB
 
     # uid/gid must be a single -o value, still one argument.
     TESTS_RUN=$((TESTS_RUN + 1))
-    if printf '%s\n' "$argv" | grep -qxE "loop,rw,uid=[0-9]+,gid=[0-9]+"; then
+    if grep -qxE "loop,rw,uid=[0-9]+,gid=[0-9]+" <<<"$argv"; then
         pass "mount options form one well-shaped -o argument"
     else
         fail "mount options form one well-shaped -o argument" \
@@ -614,6 +607,267 @@ STUB
 
     rm -f "$STUB_DIR/uname" "$STUB_DIR/mountpoint" "$STUB_DIR/sudo" "$STUB_DIR/mount"
     return 0
+}
+
+# A fake /sys/block in which loop0 is attached to $1.
+fake_loop_attach() {
+    local sys
+    sys=$(mktemp -d)
+    mkdir -p "$sys/loop0/loop"
+    printf '%s\n' "$1" > "$sys/loop0/loop/backing_file"
+    echo "$sys"
+}
+
+test_host_mounted_shared_disk() {
+    suite "a host-mounted shared disk is never shared" || return 0
+
+    local conf out argv sys disk sandbox
+    sandbox=$(mktemp -d)
+    disk="$sandbox/shared.img"
+    printf 'BD' > "$disk"
+    conf=$(make_vm hostmount 'ARCH="ppc"' 'HD_IMAGE="vms/_test_hostmount/hdd.qcow2"')
+    sys=$(fake_loop_attach "$disk")
+
+    argv=$(QEMUMAC_SYSFS_BLOCK="$sys" SHARED_DISK="$disk" run_mac --config "$conf")
+    assert_contains "$argv" "mac99" "the VM still starts"
+    assert_not_contains "$argv" "$disk" "a loop-mounted shared disk is not attached"
+
+    out=$(QEMUMAC_SYSFS_BLOCK="$sys" SHARED_DISK="$disk" QEMUMAC_MOUNT_POINT="$sandbox/mnt" \
+        ./mount-shared.sh 2>&1)
+    assert_contains "$out" "in use" "mount-shared.sh refuses a disk a loop device holds"
+
+    out=$(QEMUMAC_SYSFS_BLOCK="$sys/none" bash -c "source lib/common.sh; disk_in_use '$disk'; echo \$?")
+    assert_eq "$out" "2" "without /sys/block the state is unknown, not free"
+
+    # macOS: an image attached with hdiutil, or mounted with hfsutils.
+    printf '#!/bin/sh\necho "image-path      : %s"\n' "$disk" > "$sandbox/hdiutil"
+    chmod +x "$sandbox/hdiutil"
+    out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c \
+        "source lib/common.sh; disk_in_use '$disk'; echo \$?")
+    assert_eq "$out" "0" "an hdiutil-attached image is in use"
+    printf '#!/bin/sh\nexit 0\n' > "$sandbox/hdiutil"
+    out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c \
+        "source lib/common.sh; disk_in_use '$disk'; echo \$?")
+    assert_eq "$out" "1" "an image nothing has attached is free on macOS"
+    printf '%s\n' "$disk" > "$sandbox/.hcwd"
+    out=$(PATH="$sandbox:$PATH" HOME="$sandbox" OSTYPE=darwin bash -c \
+        "source lib/common.sh; disk_in_use '$disk'; echo \$?")
+    assert_eq "$out" "0" "an hmount-ed image is in use"
+
+    # An lsof that fails says nothing about the disk.
+    printf '#!/bin/sh\necho "lsof: cannot read the process table" >&2\nexit 1\n' > "$sandbox/lsof"
+    chmod +x "$sandbox/lsof"
+    out=$(PATH="$sandbox:$PATH" bash -c "source lib/common.sh; disk_in_use '$disk'; echo \$?")
+    assert_eq "$out" "2" "an lsof error is unknown, not free"
+
+    rm -rf "$sandbox" "$sys"
+}
+
+test_already_running() {
+    suite "a running VM is not started again" || return 0
+
+    local dir="vms/_test_running" conf out before after holder
+    conf=$(make_vm running 'ARCH="m68k"' "HD_IMAGE=\"$dir/hdd.qcow2\"")
+    : > "$dir/hdd.qcow2"
+    printf 'untouched-pram' > "$dir/pram.img"
+    : > "$dir/monitor.sock"
+
+    # Stands in for the running QEMU: a process holding the disk open.
+    sleep 30 9<"$dir/hdd.qcow2" &
+    holder=$!
+
+    before=$(cksum < "$dir/pram.img")
+    out=$(run_mac_stderr --config "$conf" --boot-from-cd)
+    after=$(cksum < "$dir/pram.img")
+    kill "$holder" 2>/dev/null
+    wait "$holder" 2>/dev/null
+
+    assert_contains "$out" "already running" "a second start is refused"
+    assert_eq "$after" "$before" "the running VM's PRAM is not touched"
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [[ -e "$dir/monitor.sock" ]]; then pass "the running VM's monitor socket stays"
+    else fail "the running VM's monitor socket stays"; fi
+}
+
+test_nothing_left_after_failure() {
+    suite "a failed first run leaves no disk" || return 0
+
+    local conf dir="vms/_test_fail" broken
+    conf=$(make_vm fail 'ARCH="m68k"' "HD_IMAGE=\"$dir/hdd.qcow2\"" \
+        "PRAM_FILE=\"$dir/no-dir-here/pram.img\"")
+    : > "$dir/no-dir-here"          # so the PRAM cannot be created
+    run_mac --config "$conf" >/dev/null
+    assert_file_missing "$dir/hdd.qcow2" "no disk after the PRAM step fails"
+
+    conf=$(make_vm fail 'ARCH="ppc"' "HD_IMAGE=\"$dir/hdd.qcow2\"")
+    broken=$(mktemp -d)
+    cp "$STUB_DIR"/qemu-system-* "$broken/"
+    printf '#!/bin/sh\nfor a in "$@"; do case "$a" in *hdd.qcow2) : > "$a" ;; esac; done\nexit 1\n' \
+        > "$broken/qemu-img"
+    chmod +x "$broken/qemu-img"
+    printf 'BD' > "$broken/shared.img"   # so the hard disk is what fails
+    PATH="$broken:$PATH" QEMUMAC_QEMU_INSTALL_DIR="$broken/none" \
+        SHARED_DISK="$broken/shared.img" ./run-mac.sh --config "$conf" >/dev/null 2>&1
+    assert_file_missing "$dir/hdd.qcow2" "a half-made disk is removed when qemu-img fails"
+    rm -rf "$broken"
+}
+
+test_minimal_config() {
+    suite "a config with only ARCH and HD_IMAGE" || return 0
+
+    local conf argv out
+    conf=$(make_vm min68k 'ARCH="m68k"' 'HD_IMAGE="vms/_test_min68k/hdd.qcow2"')
+    argv=$(run_mac --config "$conf")
+    assert_contains "$argv" "q800,audiodev=audio0" "m68k gets the default machine"
+    assert_contains "$argv" "128M" "m68k gets the default RAM"
+    assert_contains "$argv" "file=vms/_test_min68k/pram.img" "the PRAM goes beside the disk"
+    assert_contains "$argv" "scsi-hd,scsi-id=6,drive=hd0" "the default SCSI ID is used"
+
+    conf=$(make_vm minppc 'ARCH="ppc"' 'HD_IMAGE="vms/_test_minppc/hdd.qcow2"')
+    argv=$(run_mac --config "$conf")
+    assert_contains "$argv" "mac99,via=pmu" "ppc gets the default machine"
+    assert_contains "$argv" "512M" "ppc gets the default RAM"
+
+    conf=$(make_vm nodisk 'ARCH="ppc"')
+    out=$(run_mac_stderr --config "$conf")
+    assert_contains "$out" "nodisk.conf' does not set HD_IMAGE" "a missing HD_IMAGE names file and setting"
+    assert_not_contains "$out" "unbound variable" "no raw bash error"
+
+    conf=$(make_vm badid 'ARCH="m68k"' 'HD_IMAGE="vms/_test_badid/hdd.qcow2"' 'HD_SCSI_ID="six"')
+    out=$(run_mac_stderr --config "$conf")
+    assert_contains "$out" "HD_SCSI_ID must be 0 to 6" "a bad SCSI ID is rejected"
+
+    printf 'iso' > "iso/_test_a,b.iso"
+    conf=$(make_vm comma 'ARCH="ppc"' 'HD_IMAGE="vms/_test_comma/hdd.qcow2"')
+    argv=$(run_mac --config "$conf" --iso "iso/_test_a,b.iso")
+    assert_contains "$argv" "file=iso/_test_a,,b.iso" "a comma in a path is doubled for QEMU"
+    rm -f "iso/_test_a,b.iso"
+}
+
+test_create_config() {
+    suite "--create-config" || return 0
+
+    local conf="vms/_test_new/_test_new.conf" out argv
+    # shellcheck disable=SC2016
+    local nasty='Matt'\''s "best" $(touch PWNED) `id`'
+
+    out=$(./run-mac.sh --create-config _test_bad/name 2>&1)
+    assert_contains "$out" "A VM name may use" "a name with a slash is rejected"
+
+    ./run-mac.sh --create-config _test_new --arch ppc --description "$nasty" </dev/null >/dev/null 2>&1
+    out=$(bash -c "source '$conf'; printf '%s' \"\$DESCRIPTION\"")
+    assert_eq "$out" "$nasty" "the description comes back exactly, without running anything"
+    assert_file_missing "PWNED" "nothing in the description is executed"
+    argv=$(run_mac --config "$conf")
+    assert_contains "$argv" "mac99,via=pmu" "the created VM starts"
+
+    out=$(./run-mac.sh --create-config _test_x --arch m68k --installer nope </dev/null 2>&1)
+    assert_contains "$out" "No m68k installer called 'nope'" "an unknown installer is rejected"
+    assert_file_missing "vms/_test_x/_test_x.conf" "and nothing is created"
+
+    # Menus: architecture ppc (2), Back (from the installer list), m68k (1),
+    # no installer (1), then the description.
+    rm -rf vms/_test_menu
+    local back
+    back=$(installer_back_number ppc)
+    printf '2\n%s\n1\n1\nFrom the menus\n' "$back" \
+        | ./run-mac.sh --create-config _test_menu >/dev/null 2>&1
+    out=$(cat vms/_test_menu/_test_menu.conf 2>/dev/null)
+    assert_contains "$out" 'ARCH="m68k"' "Back returns to the architecture menu"
+    assert_contains "$out" 'DESCRIPTION="From the menus"' "the menu route writes the description"
+    assert_not_contains "$out" "DEFAULT_INSTALLER" "None means no installer"
+}
+
+# The number of "Back" in the installer menu: None, the installers, Back.
+installer_back_number() {
+    jq -r --arg a "$1" '[.cds[] | select(.architectures // [] | index($a))] | length + 2' \
+        iso/software-database.json
+}
+
+test_download_verification() {
+    suite "downloads are verified" || return 0
+
+    local box out good
+    box=$(mktemp -d)
+    mkdir -p "$box/out" "$box/nomd5"
+    printf 'payload' > "$box/src"
+    good=$(bash -c "source lib/common.sh; compute_md5 '$box/src'")
+    local get="source lib/common.sh; download_and_place_file 'file://$box/src'"
+
+    out=$(bash -c "$get 00000000000000000000000000000000 '$box/out/a.iso' a.iso" 2>&1)
+    assert_contains "$out" "Checksum mismatch" "a wrong checksum stops the download"
+    assert_eq "$(ls -A "$box/out")" "" "nothing, not even a temp file, is left"
+
+    out=$(bash -c "source lib/common.sh; compute_md5() { return 1; }
+download_and_place_file 'file://$box/src' $good '$box/out/a.iso' a.iso" 2>&1)
+    assert_contains "$out" "Cannot verify" "no checksum tool stops the download"
+    assert_eq "$(ls -A "$box/out")" "" "nothing is installed unverified"
+
+    bash -c "$get $good '$box/out/a.iso' a.iso" >/dev/null 2>&1
+    assert_eq "$(cat "$box/out/a.iso" 2>/dev/null)" "payload" "a good download is installed"
+
+    printf 'damaged' > "$box/out/a.iso"
+    out=$(bash -c "$get $good '$box/out/a.iso' a.iso" 2>&1)
+    assert_contains "$out" "does not match" "a damaged existing file is not accepted"
+    assert_eq "$(cat "$box/out/a.iso")" "damaged" "and it is not deleted"
+
+    # Interrupted part way: the temp file goes.
+    printf '#!/bin/sh\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && : > "$2"; shift; done\nkill -TERM $PPID\n' \
+        > "$box/nomd5/curl"
+    chmod +x "$box/nomd5/curl"
+    rm -f "$box/out/a.iso"
+    PATH="$box/nomd5:$PATH" bash -c "$get $good '$box/out/a.iso' a.iso" >/dev/null 2>&1
+    assert_eq "$(ls -A "$box/out")" "" "an interrupted download leaves nothing"
+
+    rm -rf "$box"
+}
+
+test_downloader_flags() {
+    suite "iso-downloader.sh without menus" || return 0
+
+    local out
+    out=$(./iso-downloader.sh --list 2>&1)
+    assert_contains "$out" "macos_x_tiger" "--list shows item keys"
+    out=$(./iso-downloader.sh --get no_such_item 2>&1)
+    assert_contains "$out" "No item 'no_such_item'" "--get rejects an unknown key"
+
+    printf 'data' > roms/_test_src
+    cat > iso/custom-software.json <<EOF
+{"cds":{},"roms":{"_test_rom":{"name":"Test ROM","filename":"_test_placed.rom",
+"url":"file://$REPO_ROOT/roms/_test_src","md5":null}}}
+EOF
+    ./iso-downloader.sh --get _test_rom >/dev/null 2>&1
+    assert_eq "$(cat roms/_test_placed.rom 2>/dev/null)" "data" "--get downloads one item"
+    rm -f iso/custom-software.json roms/_test_src roms/_test_placed.rom
+}
+
+test_unknown_options() {
+    suite "unknown options are rejected" || return 0
+
+    local script out
+    for script in run-mac.sh iso-downloader.sh install-deps.sh mount-shared.sh; do
+        out=$(./"$script" --no-such-option </dev/null 2>&1)
+        assert_contains "$out" "Unknown option: --no-such-option" "$script rejects an unknown option"
+    done
+    out=$(./mount-shared.sh --umount 2>&1)
+    assert_contains "$out" "Unknown option" "a mistyped --unmount does not mount"
+    out=$(./run-mac.sh --config 2>&1)
+    assert_contains "$out" "--config needs a value" "a missing value is explained"
+}
+
+test_unformatted_shared_disk() {
+    suite "mounting an unformatted shared disk" || return 0
+
+    local box out
+    box=$(mktemp -d)
+    dd if=/dev/zero of="$box/shared.img" bs=1024 count=8 2>/dev/null
+    printf '#!/bin/sh\necho "mount: wrong fs type" >&2\nexit 32\n' > "$box/sudo"
+    chmod +x "$box/sudo"
+    out=$(PATH="$box:$PATH" OSTYPE=linux-gnu SHARED_DISK="$box/shared.img" \
+        QEMUMAC_MOUNT_POINT="$box/mnt" ./mount-shared.sh 2>&1)
+    assert_contains "$out" "not formatted yet" "the real cause is given"
+    assert_not_contains "$out" "hfsprogs" "and not a missing package"
+    rm -rf "$box"
 }
 
 # The host-side write guard is shared by mount-shared.sh and iso-downloader.sh.
@@ -630,10 +884,10 @@ test_shared_disk_write_guard() {
     out=$(bash -c "source lib/common.sh
 command_exists() { return 1; }
 if shared_disk_is_writable '$sandbox/disk.img' 2>/dev/null; then echo proceed; else echo refuse; fi")
-    if [[ "$out" == "proceed" ]]; then
-        pass "guard proceeds (with a warning) when neither lsof nor fuser exists"
+    if [[ "$out" == "refuse" ]]; then
+        pass "guard refuses when it cannot tell (no lsof or fuser)"
     else
-        fail "guard proceeds (with a warning) when neither lsof nor fuser exists" "got '${out}'"
+        fail "guard refuses when it cannot tell (no lsof or fuser)" "got '${out}'"
     fi
 
     TESTS_RUN=$((TESTS_RUN + 1))
@@ -779,7 +1033,7 @@ test_downloader_guards() {
     out=$(bash -c "set -euo pipefail
 cd '$REPO_ROOT'
 source '$lib'
-db=\$(load_database)
+db=\$(load_software_db)
 download_file \"\$db\" ''" 2>&1)
     assert_contains "$out" "No item selected" "an empty selection is rejected with a clear message"
     assert_not_contains "$out" "resolve host" "an empty selection never reaches curl"
@@ -787,7 +1041,7 @@ download_file \"\$db\" ''" 2>&1)
     out=$(bash -c "set -euo pipefail
 cd '$REPO_ROOT'
 source '$lib'
-db=\$(load_database)
+db=\$(load_software_db)
 download_file \"\$db\" \"\$(printf 'bogus_key\tBogus\tdesc\tcd')\"" 2>&1)
     assert_contains "$out" "not in the software database" "an unknown key is reported by name"
     assert_not_contains "$out" "resolve host" "an unknown key never reaches curl"
@@ -838,6 +1092,17 @@ STUB
     assert_contains "$(cat "$sandbox/calls.log")" "mount-shared.sh -u" \
         "the shared disk is released after delivery"
     assert_file_missing "$sandbox/payload.bin" "the temp file is not left behind"
+
+    # A copy that fails must release the disk and leave no half file.
+    : > "$sandbox/calls.log"
+    printf '#!/bin/sh\nfor last; do :; done\n: > "$last"\nexit 1\n' > "$sandbox/cp"
+    chmod +x "$sandbox/cp"
+    printf 'payload' > "$sandbox/payload3.bin"
+    out=$(PATH="$sandbox:$PATH" bash "$sandbox/runner.sh" "$sandbox/payload3.bin" "Full" 2>&1)
+    assert_contains "$(cat "$sandbox/calls.log")" "mount-shared.sh -u" "a failed copy releases the disk"
+    assert_not_contains "$out" "Successfully delivered" "a failed copy does not report success"
+    assert_eq "$(ls -A "$mountpoint")" "MyApp" "no half file stays on the disk"
+    rm -f "$sandbox/cp"
 
     # Mount failure: must not leave the temp file, and must not claim success.
     cat > "$sandbox/mount-shared.sh" <<'STUB'
@@ -1265,24 +1530,6 @@ write_qemu_build_info '$bi_dir/inst' '$bi_dir/nonexistent' || echo rc=\$?" 2>&1)
     assert_contains "$bi_out" "rc=1" "BUILD_INFO refuses to write without a source commit"
     rm -rf "$bi_dir"
 
-    # The regex, not the network, is what regressed before - assert on it
-    # directly so the test stays offline and deterministic.
-    TESTS_RUN=$((TESTS_RUN + 1))
-    out=$(printf 'v10.2.4\nv11.0.0\nv11.0.3\nv11.1.0-rc1\nv11.0.0-rc2\n' \
-        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
-    if [[ "$out" == "v11.0.3" ]]; then
-        pass "stable-tag filter picks the newest bugfix release and skips RCs"
-    else
-        fail "stable-tag filter picks the newest bugfix release and skips RCs" "got '${out}'"
-    fi
-
-    TESTS_RUN=$((TESTS_RUN + 1))
-    if grep -q "v\[0-9\]\*\.\[0-9\]\*\.0" install-deps.sh; then
-        fail "no regression to the x.y.0-only tag pattern"
-    else
-        pass "no regression to the x.y.0-only tag pattern"
-    fi
-
     # A local source build installs qemu-img under the prefix alongside the
     # emulators. Checking the bare name made verify_installation fail on every
     # local build unless a system qemu-img happened to exist.
@@ -1309,35 +1556,48 @@ verify_installation local 2>&1 | grep -c "qemu-img not found"' 2>/dev/null)
     rm -rf "$sandbox"
 
     # apt has no 'qemu-img' package; qemu-utils provides it.
-    TESTS_RUN=$((TESTS_RUN + 1))
-    if grep -qE 'apt-get install.*[^-]qemu-img' install-deps.sh; then
-        fail "does not ask apt for the non-existent 'qemu-img' package"
-    else
-        pass "does not ask apt for the non-existent 'qemu-img' package"
-    fi
+    out=$(bash -c "source '$lib'
+sudo() { echo \"sudo \$*\"; }
+install_qemu_from_packages linux" 2>/dev/null)
+    assert_contains "$out" "qemu-utils" "the apt route gets qemu-img from qemu-utils"
+    assert_not_contains "$out" " qemu-img" "does not ask apt for the non-existent 'qemu-img' package"
 
-    # Both platforms must be handled everywhere the OS is branched on.
-    TESTS_RUN=$((TESTS_RUN + 1))
-    local macos_refs linux_refs
-    macos_refs=$(grep -c 'macos' install-deps.sh)
-    linux_refs=$(grep -cE 'apt-get|linux' install-deps.sh)
-    if [[ "$macos_refs" -gt 0 && "$linux_refs" -gt 0 ]]; then
-        pass "install-deps.sh branches for both macOS and Linux"
-    else
-        fail "install-deps.sh branches for both macOS and Linux" \
-            "macos=${macos_refs} linux=${linux_refs}"
-    fi
+    # A failed required package must not be followed by a success message.
+    out=$(bash -c "source '$lib'
+sudo() { [[ \"\$*\" != *jq* ]]; }
+install_runtime_dependencies linux" 2>&1)
+    assert_contains "$out" "Could not install jq" "a failed runtime package stops the installer"
+    assert_not_contains "$out" "Success:" "a failed runtime package is not reported as success"
 
     # The Radeon route clones the Radeon branch; the plain one a release.
     out=$(bash -c "source '$lib'
 git() { echo \"git \$*\"; }
-resolve_latest_stable_tag() { echo v99.0.0; }
+QEMU_STABLE_TAG=v99.0.0
 QEMU_SOURCE_DIR=\$(mktemp -d)/src
 clone_qemu_source radeon; clone_qemu_source stable" 2>/dev/null)
     assert_contains "$out" "--branch radeon-9700 https://github.com/matthewdeaves/qemu.git" \
         "the Radeon source build clones the radeon-9700 branch"
     assert_contains "$out" "--branch v99.0.0 https://gitlab.com/qemu-project/qemu.git" \
-        "the plain source build still clones the latest release"
+        "the plain source build clones the pinned release"
+
+    local tree
+    tree=$(mktemp -d)
+    : > "$tree/my-change"
+    out=$(bash -c "source '$lib'
+git() { echo \"git \$*\"; }
+QEMU_SOURCE_DIR='$tree'
+clone_qemu_source stable" </dev/null 2>&1)
+    assert_contains "$out" "Kept" "an existing source tree is kept without a terminal or --yes"
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [[ -f "$tree/my-change" ]]; then pass "nothing in the source tree is deleted"
+    else fail "nothing in the source tree is deleted"; fi
+    bash -c "source '$lib'
+git() { :; }
+ASSUME_YES=true
+QEMU_SOURCE_DIR='$tree'
+clone_qemu_source stable" </dev/null >/dev/null 2>&1
+    assert_file_missing "$tree/my-change" "--yes replaces the source tree"
+    rm -rf "$tree"
 
     # Every optional library present must still configure: forcing VDE or
     # nettle on broke every macOS source build (see build_and_install_qemu).
@@ -1364,7 +1624,7 @@ pkg-config() { return 1; }
 sysctl() { echo 2; }
 make() { echo \"make \$* PATH=\${PATH%%:*}\"; }
 QEMU_SOURCE_DIR='$src'
-LOCAL_INSTALL_DIR='$src/prefix'
+LOCAL_QEMU_DIR='$src/prefix'
 build_and_install_qemu local macos" 2>/dev/null | grep '^make')
     rm -rf "$src"
     assert_eq "$out" "make -j2 PATH=/usr/bin
@@ -1573,6 +1833,15 @@ main() {
     test_download_extraction_failures
     test_downloader_guards
     test_shared_delivery_linux
+    test_host_mounted_shared_disk
+    test_already_running
+    test_nothing_left_after_failure
+    test_minimal_config
+    test_create_config
+    test_download_verification
+    test_downloader_flags
+    test_unknown_options
+    test_unformatted_shared_disk
     test_installer_logic
     test_help_and_noninteractive
 
