@@ -43,7 +43,7 @@ QEMU 11.2, from [ppcosxkvm](https://github.com/matthewdeaves/ppcosxkvm) and
 - The firmware it needs is in `roms/radeon/` (see its `README.md`) and built into `qemumac`.
 - Tested on the pinned commit:
   - Mac OS 9 with the Radeon attached reached the desktop on Linux. This was before the
-    last BAT fixes in the branch.
+    branch's last fixes to PowerPC memory mapping.
   - Tiger with the Radeon hangs at the grey spinner with the software renderer, before
     and after those fixes.
   - The Metal renderer is proved only by the fork's macOS build and its offline tests.

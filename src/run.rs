@@ -589,6 +589,29 @@ impl Vm<'_> {
             .then_some(item.key)
     }
 
+    /// "qemumac run NAME" for this VM, as the user can type it.
+    fn run_command(&self) -> String {
+        let vm = vms()
+            .into_iter()
+            .find(|(n, _)| self.conf == format!("vms/{n}/{n}.conf"))
+            .map_or(self.conf.clone(), |(n, _)| n);
+        format!("{} run {}", ui::me(), ui::shell_word(&vm))
+    }
+
+    /// The command that boots `cd`, from wherever the user is.
+    fn boot_cd_command(&self, cd: &str) -> String {
+        let path = if self.host.caller_dir == self.host.home {
+            cd.into()
+        } else {
+            self.host.home.join(cd).to_string_lossy().into_owned()
+        };
+        format!(
+            "{} --iso {} --boot-from-cd",
+            self.run_command(),
+            ui::shell_word(&path)
+        )
+    }
+
     fn first_boot_help(&self, media: &Media, shared: bool) {
         ui::header("First boot");
         let Some(cd) = &media.cd else {
@@ -596,38 +619,41 @@ impl Vm<'_> {
                 "The hard disk is empty and no installer is attached. Shut down, then run this,",
             );
             ui::info("with the path of your CD image in place of CD.iso:");
-            let vm = vms()
-                .into_iter()
-                .find(|(n, p)| self.conf == format!("vms/{n}/{n}.conf") && p.is_file())
-                .map_or(self.conf.clone(), |(n, _)| n);
             ui::plain(&format!(
-                "  {} run {} --iso CD.iso --boot-from-cd",
-                ui::me(),
-                ui::shell_word(&vm)
+                "  {} --iso CD.iso --boot-from-cd",
+                self.run_command()
             ));
             return;
         };
         ui::info("The hard disk is empty.");
         if shared {
-            // An installer shows two blank disks; only the sizes tell them apart.
-            let size = fs::metadata(&self.config.shared_disk).map_or(0, |m| m.len() / 1_048_576);
-            ui::info(&format!(
-                "Two disks are offered: the hard disk is the {} one, the {size}M one is the shared disk.",
-                self.config.hd_size
-            ));
-            ui::info("Do not install onto the shared disk. Erase it only while it is blank, as Mac OS Standard.");
+            self.which_disk_is_which();
         }
         ui::info("In the window that opens:");
         let installer = self.attached_installer(cd);
-        for step in first_boot_steps(installer.as_deref().unwrap_or("")) {
+        let run = self.run_command();
+        for step in first_boot_steps(installer.as_deref().unwrap_or(""), &run) {
             ui::info(&step);
         }
+        let again = self.boot_cd_command(cd);
         if installer.is_some() {
-            ui::info("If you stop before erasing the hard disk, run again: the installer starts by itself.");
-            ui::info("After that, pick it in the ISO list and boot from it.");
+            ui::info(&format!("If you stop before erasing the hard disk, run {run} again: the installer starts by itself."));
+            ui::info(&format!("After that, start the installer with: {again}"));
         } else {
-            ui::info("If you stop before installing, run again, pick the ISO and boot from it.");
+            ui::info(&format!(
+                "If you stop before installing, start the CD again with: {again}"
+            ));
         }
+    }
+
+    /// An installer shows two blank disks; only the sizes tell them apart.
+    fn which_disk_is_which(&self) {
+        let size = fs::metadata(&self.config.shared_disk).map_or(0, |m| m.len() / 1_048_576);
+        ui::info(&format!(
+            "Two disks are offered: the hard disk is the {} one, the {size}M one is the shared disk.",
+            self.config.hd_size
+        ));
+        ui::info("Do not install onto the shared disk. Erase it only while it is blank, as Mac OS Standard.");
     }
 
     /// Check, prepare, and become QEMU. Returns only on failure.
@@ -765,37 +791,39 @@ impl Vm<'_> {
     }
 }
 
-fn first_boot_steps(installer: &str) -> Vec<String> {
+/// What to do in the window, for the installers that are known. `run` is the
+/// command that starts this VM from its hard disk.
+fn first_boot_steps(installer: &str, run: &str) -> Vec<String> {
     let steps: &[&str] = match installer {
         "macos_x_leopard" => &[
             "In the installer, open Disk Utility and erase the hard disk",
             "Install. It ends by saying the installation failed: that is expected",
             "Choose the hard disk as the startup disk and let it restart from the CD",
             "At the language screen, close the window",
-            "Run again and choose 'None (Boot from hard disk)'",
+            "Start it from its hard disk with: {run}",
         ],
         "macos_x_tiger" => &[
             "In the installer, open Disk Utility and erase the hard disk",
             "Install onto it",
             "When it restarts into the installer again, close the window",
-            "Run again and choose 'None (Boot from hard disk)'",
+            "Start it from its hard disk with: {run}",
         ],
         "apple_legacy_recovery" => &[
             "Initialise the hard disk with Drive Setup",
             "Install Mac OS 7.6.1 from the CD onto it",
             "Shut down from the Special menu",
-            "Run again and choose 'None (Boot from hard disk)'",
+            "Start it from its hard disk with: {run}",
         ],
         _ => &[
             "Initialise the hard disk (Drive Setup; Disk Utility on Mac OS X)",
             "Run the installer onto it",
-            "Shut down, run again and choose 'None (Boot from hard disk)'",
+            "Shut down, then start it from its hard disk with: {run}",
         ],
     };
     let mut out: Vec<String> = steps
         .iter()
         .enumerate()
-        .map(|(i, s)| format!("  {}. {s}", i + 1))
+        .map(|(i, s)| format!("  {}. {}", i + 1, s.replace("{run}", run)))
         .collect();
     if installer == "apple_legacy_recovery" {
         out.push(
@@ -833,6 +861,7 @@ fn choose_iso(vm: &Vm) -> Result<Option<Media>> {
     options.extend(files.iter().cloned());
     loop {
         ui::header("Select an ISO file to attach (optional)");
+        ui::info("Your own CD images appear here once they are in the iso/ folder.");
         let Choice::Item(i) = ui::menu("Choose an ISO:", &options, true)? else {
             return Ok(None);
         };

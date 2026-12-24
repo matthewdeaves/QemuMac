@@ -2,7 +2,7 @@
 
 A VM config is a file at `vms/<name>/<name>.conf`. Each line is blank, a `#` comment or
 one `NAME="value"` of a setting below, with no spaces around `=`. Anything else is
-refused with its line number. `qemumac new <name>` writes one for you.
+refused with its line number. `./qemumac new <name>` writes one for you.
 
 The file is read, never run: a value may be in double or single quotes, a line may start
 with `export` or end with a comment, and the only expansions are `$HOME`, `${HOME}` and a

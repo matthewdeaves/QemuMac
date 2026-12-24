@@ -227,7 +227,12 @@ fn first_boot_help_for_each_installer() {
         s.file("cd", "cd");
         s.file("home/iso/custom-software.json", custom);
         s.vm(key, &[PPC, &format!("DEFAULT_INSTALLER=\"{key}\"")]);
-        s.run(&["run", key]).ok().says(step);
+        // The commands are whole: this test runs from outside the folder, so
+        // the CD has its full path.
+        s.run(&["run", key])
+            .ok()
+            .says(step)
+            .says(&format!("run {key} --iso {}/", s.text("home/iso")));
     }
 }
 
