@@ -3197,6 +3197,43 @@ test_refusals_and_messages() {
     rm -rf "$box" "$dir" iso/custom-software.json iso/_test_say.iso src.iso
 }
 
+# What a new config holds depends on the machine.
+test_config_contents() {
+    suite "new config contents" || return 0
+
+    local arch conf
+    for arch in m68k ppc; do
+        rm -rf vms/_test_contents
+        ./run-mac.sh --create-config _test_contents --arch "$arch" </dev/null >/dev/null 2>&1
+        conf=$(cat vms/_test_contents/_test_contents.conf 2>/dev/null)
+        if [[ "$arch" == m68k ]]; then
+            assert_contains "$conf" "PRAM_FILE=" "a Quadra has a PRAM file"
+            assert_contains "$conf" "HD_SCSI_ID=" "and SCSI IDs"
+            assert_not_contains "$conf" "DISPLAY_GPU=" "and no display card"
+        else
+            assert_contains "$conf" "DISPLAY_GPU=" "a PowerPC Mac has a display card"
+            assert_not_contains "$conf" "SCSI_ID=" "and no SCSI IDs"
+            assert_not_contains "$conf" "PRAM_FILE=" "and no PRAM file"
+        fi
+    done
+    rm -rf vms/_test_contents
+}
+
+# A disk whose lock cannot be written is not taken as free.
+test_lock_unwritable() {
+    suite "unwritable lock" || return 0
+    [[ $EUID -ne 0 ]] || return 0
+
+    local box
+    box=$(tool_dir)
+    : > "$box/d.img"
+    chmod a-w "$box"
+    assert_eq "$(bash -c "source lib/common.sh; lock_disk '$box/d.img'; echo \$?" 2>/dev/null)" "2" \
+        "no lock file, no lock"
+    chmod u+w "$box"
+    rm -rf "$box"
+}
+
 # The answers that keep a disk or a file safe, asked of the functions directly.
 test_library_guards() {
     suite "guards in lib/" || return 0
@@ -3357,6 +3394,8 @@ main() {
     test_changes_during_download
     test_refusals_and_messages
     test_library_guards
+    test_config_contents
+    test_lock_unwritable
     test_installer_checks
     test_checks_again_after_download
 
