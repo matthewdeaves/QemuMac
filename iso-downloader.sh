@@ -7,6 +7,7 @@ set -euo pipefail
 
 # Load common library
 source "$(dirname "$0")/lib/common.sh"
+source "$(dirname "$0")/lib/shared-disk.sh"
 
 check_dependencies() {
     require_commands jq curl unzip
@@ -47,14 +48,14 @@ select_item() {
         display_options+=("$tab_name")
     done
 
-    local options=("${display_options[@]}" "Back to Categories")
+    local options=("${display_options[@]}" "Back")
 
     local choice
-    choice=$(menu "Select the software you want to download:" "${options[@]}")
+    choice=$(menu "Select the software you want to download:" "${options[@]}") || return 1
 
     case "$choice" in
         "QUIT") echo "quit" ;;
-        "BACK"|"Back"*) echo "back" ;;
+        "BACK") echo "back" ;;
         *)
             # Find matching original item by comparing the name part
             for item in "${software_options[@]}"; do
@@ -66,109 +67,6 @@ select_item() {
                 fi
             done
             ;;
-    esac
-}
-
-# Set while this script has the shared disk mounted, so that a failure or
-# Ctrl-C releases it.
-release_shared_linux() {
-    "$(dirname "$0")/mount-shared.sh" -u || error "The shared disk is still mounted: run ./mount-shared.sh -u"
-}
-
-release_shared_macos() {
-    humount >/dev/null 2>&1 || error "The shared disk is still mounted: run humount"
-}
-
-delivered_message() {
-    success "Successfully delivered to shared disk:"
-    echo "  ${C_BLUE}${1}${C_RESET}"
-}
-
-# Handle delivery to the shared disk (Linux - uses loop mount)
-_handle_shared_delivery_linux() {
-    local temp_file="$1"
-    local filename="$2"
-    arm_cleanup
-    CLEANUP_PATHS+=("$temp_file")
-    local mounted_here=false
-
-    # A disk the user has already mounted is used, and left mounted.
-    if mountpoint -q "$SHARED_MOUNT_POINT" 2>/dev/null; then
-        info "The shared disk is already mounted at ${SHARED_MOUNT_POINT}"
-    else
-        info "Mounting shared disk..."
-        "$(dirname "$0")/mount-shared.sh" || die "Failed to mount shared disk"
-        mounted_here=true
-        CLEANUP_HOOKS+=(release_shared_linux)
-    fi
-
-    local dest_path="${SHARED_MOUNT_POINT}/${filename}"
-    # Copy under a short name (classic HFS allows 31 characters), then rename,
-    # so a full disk cannot leave half a file under the real name.
-    local partial="${SHARED_MOUNT_POINT}/.partial-$$"
-
-    if file_exists "$dest_path"; then
-        info "File already exists, replacing..."
-    else
-        info "Copying file to shared disk..."
-    fi
-
-    CLEANUP_PATHS+=("$partial")
-    cp "$temp_file" "$partial" || die "Could not copy the file to the shared disk (is it full?)"
-    mv -f "$partial" "$dest_path" || die "Could not copy the file to the shared disk"
-
-    if [[ "$mounted_here" == true ]]; then
-        info "Unmounting shared disk..."
-        CLEANUP_HOOKS=()
-        "$(dirname "$0")/mount-shared.sh" -u \
-            || die "The file was copied, but the shared disk is still mounted: run ./mount-shared.sh -u"
-    fi
-
-    delivered_message "$filename"
-}
-
-# Handle delivery to the shared disk (macOS - uses hfsutils)
-_handle_shared_delivery_macos() {
-    local temp_file="$1"
-    local filename="$2"
-    arm_cleanup
-    CLEANUP_PATHS+=("$temp_file")
-    local shared_disk
-    shared_disk=$(shared_disk_path)
-
-    require_commands hmount hcopy humount
-    require_file "$shared_disk" "Shared disk not found. Run a VM first to create it."
-
-    shared_disk_is_writable "$shared_disk" \
-        || die "The shared disk is not free. Shut down the VM using it, or run ./mount-shared.sh -u, and retry."
-
-    info "Mounting shared disk with hfsutils..."
-    hmount "$shared_disk" >/dev/null 2>&1 \
-        || die "Failed to mount the shared disk. Is it formatted? Is hfsutils installed (brew install hfsutils)?"
-    CLEANUP_HOOKS+=(release_shared_macos)
-
-    info "Copying file to shared disk..."
-    # hcopy uses : prefix for destination on HFS volume
-    hcopy "$temp_file" ":${filename}" || die "Failed to copy file to shared disk"
-
-    info "Releasing shared disk..."
-    CLEANUP_HOOKS=()
-    humount >/dev/null || die "The file was copied, but the shared disk is still mounted: run humount"
-
-    delivered_message "$filename"
-}
-
-# Handle delivery to the shared disk (dispatcher)
-_handle_shared_delivery() {
-    local temp_file="$1"
-    local filename="$2"
-    local host_os
-    host_os=$(detect_os)
-
-    case "$host_os" in
-        macos) _handle_shared_delivery_macos "$temp_file" "$filename" ;;
-        linux) _handle_shared_delivery_linux "$temp_file" "$filename" ;;
-        *) die "Unsupported OS for shared delivery: $host_os" ;;
     esac
 }
 
@@ -186,49 +84,31 @@ download_file() {
 
     info "Preparing to download '${C_BLUE}${selected_name}${C_RESET}'"
 
-    # Get all item details
-    local item
-    item=$(db_item "$software_db" "$selected_key" "$item_type")
-    [[ "$item" != "null" ]] || die "'${selected_key}' is not in the software database"
+    find_software "$selected_key" "$item_type" || die "'${selected_key}' is not in the software database"
+    [[ -n "$ITEM_URL" && "$ITEM_URL" != "null" ]] || die "Database entry '${selected_key}' has no download URL"
 
-    local url filename nice_filename md5 delivery serial
-    url=$(echo "$item" | jq -r '.url')
-    [[ -n "$url" && "$url" != "null" ]] || die "Database entry '${selected_key}' has no download URL"
-    filename=$(echo "$item" | jq -r '.filename')
-    nice_filename=$(echo "$item" | jq -r '.nice_filename // .filename')
-    md5=$(echo "$item" | jq -r '.md5')
-    delivery=$(echo "$item" | jq -r '.delivery // "iso"')
-    serial=$(echo "$item" | jq -r '.serial // null')
+    [[ -z "$ITEM_SERIAL" ]] || info "Serial number: ${C_GREEN}${ITEM_SERIAL}${C_RESET}"
 
-    # Display serial number if available
-    if [[ "$serial" != "null" && -n "$serial" ]]; then
-        info "Serial number: ${C_GREEN}${serial}${C_RESET}"
-    fi
+    local dest_path=""
+    [[ "$ITEM_DELIVERY" == "shared" ]] \
+        || dest_path=$(resolve_download_path "$item_type" "$selected_key" "$ITEM_FILENAME" "$ITEM_NICE")
 
-    if [[ "$item_type" == "cd" ]]; then
+    if [[ "$item_type" == "cd" && ! -f "$dest_path" ]]; then
         info "CD images range from a few hundred MB to several GB."
         confirm "Download '${selected_name}' now?" yes || die "Nothing downloaded."
     fi
 
-    # Handle delivery
-    if [[ "$delivery" == "shared" ]]; then
+    if [[ "$ITEM_DELIVERY" == "shared" ]]; then
         make_temp "${TMPDIR:-/tmp}"
         local temp_file=$TEMP_PATH
-        download_to "$url" "$md5" "$temp_file"
-        _handle_shared_delivery "$temp_file" "$filename"
+        download_to "$ITEM_URL" "$ITEM_MD5" "$temp_file"
+        put_on_shared_disk "$temp_file" "$ITEM_FILENAME"
         rm -f "$temp_file"
-        about_item "$selected_name" "$selected_description"
-        return
+    else
+        download_and_place_file "$ITEM_URL" "$ITEM_MD5" "$dest_path" "$ITEM_FILENAME"
+        success "Downloaded:"
+        echo "  ${C_BLUE}${dest_path}${C_RESET}"
     fi
-
-    # Resolve destination path and download file
-    local dest_path
-    dest_path=$(resolve_download_path "$item_type" "$selected_key" "$filename" "$nice_filename")
-    file_exists "$dest_path" && die "File already exists at '${dest_path}'"
-    download_and_place_file "$url" "$md5" "$dest_path" "$filename"
-
-    success "Successfully downloaded and installed:"
-    echo "  ${C_BLUE}${dest_path}${C_RESET}"
     about_item "$selected_name" "$selected_description"
 }
 
@@ -297,6 +177,7 @@ main() {
         esac
     done
 
+    enter_script_dir
     check_dependencies
 
     local software_db choice

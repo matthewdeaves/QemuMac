@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -Euo pipefail
 source "$(dirname "$0")/lib/common.sh"
+source "$(dirname "$0")/lib/vm-config.sh"
 
 # --- Creating a VM -----------------------------------------------------------
 
@@ -9,7 +10,7 @@ choose_arch() {
     local choice
     choice=$(menu "Choose an architecture for '${1}':" \
         "m68k (Macintosh Quadra)" \
-        "ppc (PowerMac G4)")
+        "ppc (PowerMac G4)") || exit 1
     case "$choice" in
         "QUIT") exit 0 ;;
         "m68k (Macintosh Quadra)") NEW_ARCH="m68k" ;;
@@ -18,12 +19,13 @@ choose_arch() {
     esac
 }
 
-# "key<tab>name" for every installer in the database that runs on $1.
+# "key<tab>name" for every operating system in the database that runs on $1.
 installers_for() {
     local db
     db=$(load_software_db) || die "Could not read the software database"
     printf '%s' "$db" | jq -r --arg arch "$1" \
-        '.cds | to_entries[] | select(.value.architectures // [] | index($arch))
+        '.cds | to_entries[] | select(.value.category == "Operating Systems"
+             and (.value.architectures // [] | index($arch)))
          | "\(.key)\t\(.value.name)"'
 }
 
@@ -37,7 +39,7 @@ choose_installer() {
 
     header "Select Default Installer (Optional)"
     info "An installer chosen here is downloaded and used on the first run."
-    choice=$(menu "Choose a default installer:" "${names[@]}" "Back")
+    choice=$(menu "Choose a default installer:" "${names[@]}" "Back") || exit 1
     case "$choice" in
         "QUIT") exit 0 ;;
         "BACK") return 1 ;;
@@ -59,7 +61,7 @@ choose_gpu() {
     choice=$(menu "Choose a display card:" \
         "Standard VGA - any Mac OS, no acceleration" \
         "ATI Radeon 9700 PRO - Mac OS X OpenGL and Quartz Extreme (needs the Radeon QEMU build)" \
-        "Back")
+        "Back") || exit 1
     case "$choice" in
         "QUIT") exit 0 ;;
         "BACK") return 1 ;;
@@ -111,68 +113,6 @@ check_vm_settings() {
     fi
 }
 
-# NAME="value" for a config file, which bash reads as code: anything bash
-# would act on goes in single quotes.
-conf_line() {
-    local value="$2"
-    case "$value" in
-        *[\"\$\`\\]*)
-            printf "%s='%s'\n" "$1" "$(printf '%s' "$value" | sed "s/'/'\\\\''/g")" ;;
-        *) printf '%s="%s"\n' "$1" "$value" ;;
-    esac
-}
-
-write_config() {
-    local vm_name="$1" vm_dir="$2" mac_addr
-    # Apple's OUI (08:00:07) and random bytes
-    mac_addr=$(printf '08:00:07:%02x:%02x:%02x' \
-        $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)))
-
-    echo "# VM Configuration for ${vm_name} (${NEW_ARCH})"
-    conf_line ARCH "$NEW_ARCH"
-    if [[ "$NEW_ARCH" == "m68k" ]]; then
-        conf_line MACHINE_TYPE q800
-        conf_line RAM_SIZE 128M
-        conf_line HD_SIZE 2G
-        conf_line PRAM_FILE "${vm_dir}/pram.img"
-    else
-        conf_line MACHINE_TYPE mac99
-        conf_line RAM_SIZE 512M
-        conf_line HD_SIZE 10G
-    fi
-    conf_line HD_IMAGE "${vm_dir}/hdd.qcow2"
-    conf_line DESCRIPTION "$NEW_DESCRIPTION"
-    conf_line MAC_ADDRESS "$mac_addr"
-    echo
-    if [[ "$NEW_ARCH" == "m68k" ]]; then
-        cat << 'EOL'
-# SCSI IDs. 7 is the host adapter; these three must not collide.
-HD_SCSI_ID=6
-CD_SCSI_ID=3
-SHARED_SCSI_ID=4
-
-# Display. The q800 framebuffer accepts a fixed set of modes:
-#   640x480 / 800x600 at depth 1,2,4,8,24
-#   1152x870          at depth 1,2,4,8
-# Lower resolutions make the Mac OS UI physically larger.
-DISPLAY_RES="1152x870x8"
-# Resizable window that scales the guest display (macOS Cocoa only).
-DISPLAY_ZOOM=true
-EOL
-    else
-        cat << 'EOL'
-# Initial display mode - the guest can change it once booted.
-DISPLAY_RES="1024x768x32"
-# Resizable window that scales the guest display (macOS Cocoa only).
-DISPLAY_ZOOM=true
-# Display card: "std" (QEMU VGA) or "radeon9700" (ATI Radeon 9700 PRO, 3D in
-# Mac OS X; needs the Radeon QEMU build from ./install-deps.sh).
-EOL
-        conf_line DISPLAY_GPU "$NEW_GPU"
-    fi
-    [[ "$NEW_INSTALLER" == "none" ]] || conf_line DEFAULT_INSTALLER "$NEW_INSTALLER"
-}
-
 generate_config() {
     local vm_name="$1"
     local vm_dir="vms/${vm_name}"
@@ -188,8 +128,10 @@ generate_config() {
     check_vm_settings
     info "Creating new VM: ${vm_name} (${NEW_ARCH})"
 
-    # Created last, so abandoning any prompt above leaves no empty directory
-    ensure_directory "$vm_dir" "Creating VM directory"
+    # Created last, so abandoning any prompt above leaves no empty directory.
+    # Plain mkdir fails if it appeared meanwhile, so no config is overwritten.
+    ensure_directory "vms"
+    mkdir "$vm_dir" || die "Could not create ${vm_dir}"
     write_config "$vm_name" "$vm_dir" > "$conf_file" || die "Could not write ${conf_file}"
 
     success "Config created at: ${C_BLUE}${conf_file}${C_RESET}"
@@ -200,91 +142,67 @@ generate_config() {
 # --- Before starting ---------------------------------------------------------
 
 setup_first_run_installer() {
-    local installer_key="$1"
-    
+    local installer_key="$1" iso_path
+
     header "Setting up first-run installer"
     info "VM appears to be new - setting up installer media automatically"
-    
-    local software_db installer_item filename nice_filename url md5
-    software_db=$(load_software_db) || die "Could not read the software database"
-    installer_item=$(db_item "$software_db" "$installer_key" "cd")
 
-    # Stop here, before any disk exists: once it does, this VM no longer
-    # counts as new and the installer is never offered again.
-    if [[ "$installer_item" == "null" ]]; then
-        die "DEFAULT_INSTALLER=\"${installer_key}\" in ${CONFIG_FILE} is not in the software database. Fix or remove that line, or pass --iso."
-    fi
+    # Stop here, before any disk exists.
+    find_software "$installer_key" "cd" \
+        || die "DEFAULT_INSTALLER=\"${installer_key}\" in ${CONFIG_FILE} is not in the software database. Fix or remove that line, or pass --iso."
 
-    filename=$(echo "$installer_item" | jq -r '.filename')
-    nice_filename=$(echo "$installer_item" | jq -r '.nice_filename // .filename')
-    url=$(echo "$installer_item" | jq -r '.url')
-    md5=$(echo "$installer_item" | jq -r '.md5')
-    
-    local iso_path
-    iso_path=$(resolve_download_path "cd" "$installer_key" "$filename" "$nice_filename")
+    iso_path=$(resolve_download_path "cd" "$installer_key" "$ITEM_FILENAME" "$ITEM_NICE")
     if ! file_exists "$iso_path"; then
-        info "'$(echo "$installer_item" | jq -r '.name')' will be downloaded to ${iso_path}."
+        info "'${ITEM_NAME}' will be downloaded to ${iso_path}."
         info "CD images range from a few hundred MB to several GB."
         confirm "Download it now?" yes \
             || die "Nothing downloaded. Use --iso to supply your own installer."
     fi
-    download_and_place_file "$url" "$md5" "$iso_path" "$filename"
-    
-    # Set up for booting from the installer
+    download_and_place_file "$ITEM_URL" "$ITEM_MD5" "$iso_path" "$ITEM_FILENAME"
+
     CD_ISO_FILE="$iso_path"
     BOOT_TARGET="cd"
     info "Configured to boot from installer media"
-    
-    return 0
 }
 
 setup_rom_if_missing() {
     local rom_path="$1"
-    
-    # Check if ROM already exists
+
     if file_exists "$rom_path"; then
         return 0
     fi
-    
+
     header "Setting up m68k ROM"
     info "ROM file not found - downloading automatically"
-    
-    # Load the software database
-    local software_db
-    software_db=$(load_software_db) || die "Could not read the software database"
-    
-    # Get ROM details from database
-    local rom_item filename url md5
-    rom_item=$(db_item "$software_db" "quadra800" "rom")
-    
-    if [[ "$rom_item" == "null" ]]; then
-        error "ROM 'quadra800' not found in software database"
-        die "Unable to auto-download ROM file. Please obtain '${rom_path}' manually"
-    fi
-    
-    filename=$(echo "$rom_item" | jq -r '.filename')
-    url=$(echo "$rom_item" | jq -r '.url')
-    md5=$(echo "$rom_item" | jq -r '.md5')
-    
-    local dest_path
-    dest_path=$(resolve_download_path "rom" "quadra800" "$filename" "$filename")
-    download_and_place_file "$url" "$md5" "$dest_path" "$filename"
-    
-    success "ROM file successfully downloaded and installed"
-    
-    return 0
+    find_software "quadra800" "rom" \
+        || die "The software database has no Quadra 800 ROM. Put it at '${rom_path}' yourself."
+    download_and_place_file "$ITEM_URL" "$ITEM_MD5" "$rom_path" "$ITEM_FILENAME"
+}
+
+# True when nothing is installed: there is no hard disk yet, or nothing was
+# ever written to it (QEMU did not start, or no installer was run). A disk
+# qemu-img will not report on counts as used.
+disk_needs_install() {
+    local map
+    [[ -e "$HD_IMAGE" ]] || return 0
+    map=$("$qemu_img_path" map --output=json "$HD_IMAGE" 2>/dev/null) || return 1
+    grep -q '"data": false' <<<"$map" && ! grep -q '"data": true' <<<"$map"
 }
 
 preflight_checks() {
-    local first_run=false
-    file_exists "$HD_IMAGE" || first_run=true
+    local create=false new_vm=false
+    if [[ ! -e "$HD_IMAGE" && ! -L "$HD_IMAGE" ]]; then
+        create=true
+    else
+        require_file "$HD_IMAGE" "HD_IMAGE is not a disk image file"
+    fi
+    disk_needs_install && new_vm=true
 
-    # The missing disk image is what marks a VM as "not yet installed", so it
-    # is created last: anything that fails here is retried next time.
+    # The disk is created last: anything that fails here leaves nothing behind.
     # An explicit --iso wins over DEFAULT_INSTALLER.
-    if [[ "$first_run" == true && -n "${DEFAULT_INSTALLER:-}" && -z "$CD_ISO_FILE" ]]; then
+    if [[ "$new_vm" == true && -n "$DEFAULT_INSTALLER" && -z "$CD_ISO_FILE" ]]; then
         setup_first_run_installer "$DEFAULT_INSTALLER"
-    elif [[ "$first_run" == true && -n "${DEFAULT_INSTALLER:-}" ]]; then
+    elif [[ "$new_vm" == true && -n "$DEFAULT_INSTALLER" ]]; then
         info "Using the ISO given on the command line instead of the default installer"
     fi
 
@@ -292,49 +210,100 @@ preflight_checks() {
 
     [[ -n "$CD_ISO_FILE" ]] && require_file "$CD_ISO_FILE" "ISO file '${CD_ISO_FILE}' is specified but not found."
 
+    # Prompts and downloads take a long time: look again.
+    refuse_if_running
+    if [[ "$create" == true ]]; then
+        [[ ! -e "$HD_IMAGE" ]] \
+            || die "'${HD_IMAGE}' appeared while this script was waiting. Run it again."
+    elif [[ "$new_vm" == true ]]; then
+        disk_needs_install \
+            || die "'${HD_IMAGE}' was written to while this script was waiting. Run it again."
+    fi
+
     [[ "$ARCH" == "m68k" ]] && prepare_pram
 
     setup_shared_disk
 
-    if [[ "$first_run" == true ]]; then
-        info "Hard drive not found. Creating '${HD_IMAGE}' (${HD_SIZE})."
+    if [[ "$create" == true ]]; then
+        info "Hard disk not found. Creating '${HD_IMAGE}' (${HD_SIZE})."
         create_image qcow2 "$HD_IMAGE" "$HD_SIZE"
-        FIRST_BOOT=true
     fi
+    [[ "$new_vm" != true ]] || FIRST_BOOT=true
 }
 
-# Create a disk image that did not exist. A failed or interrupted creation
-# leaves nothing behind.
+# Create a disk image where there is none. QEMU writes it in a temporary folder
+# beside it, and only that folder is ever removed; the finished disk is then
+# put in place by a step that cannot overwrite.
 create_image() {
-    local format="$1" path="$2" size="$3"
-    ensure_directory "$(dirname "$path")"
-    arm_cleanup
-    CLEANUP_PATHS=("$path")
-    "$qemu_img_path" create -f "$format" "$path" "$size" > /dev/null \
+    local format="$1" path="$2" size="$3" dir
+    dir=$(dirname "$path")
+    ensure_directory "$dir"
+    make_temp "$dir" -d
+    "$qemu_img_path" create -f "$format" "${TEMP_PATH}/disk" "$size" > /dev/null \
         || die "Failed to create disk image '${path}'"
-    CLEANUP_PATHS=()
+    place_new_file "${TEMP_PATH}/disk" "$path" \
+        || die "Could not put the new disk at '${path}'. If something else made that file meanwhile, it was left alone. Run again."
+    rmdir "$TEMP_PATH" 2>/dev/null || true
+}
+
+# The database key of the attached CD, if it is this VM's default installer.
+attached_installer() {
+    local path
+    [[ -n "$DEFAULT_INSTALLER" && -n "$CD_ISO_FILE" ]] || return 0
+    find_software "$DEFAULT_INSTALLER" "cd" || return 0
+    path=$(resolve_download_path "cd" "$DEFAULT_INSTALLER" "$ITEM_FILENAME" "$ITEM_NICE")
+    [[ "$(basename "$CD_ISO_FILE")" != "$(basename "$path")" ]] || echo "$DEFAULT_INSTALLER"
 }
 
 first_boot_help() {
     header "First boot"
     if [[ -z "$CD_ISO_FILE" ]]; then
-        info "The new hard disk is empty and no installer is attached."
+        info "The hard disk is empty and no installer is attached."
         info "Shut down, then run again with --iso <installer> --boot-from-cd"
         return
     fi
-    info "The new hard disk is empty. In the window that opens:"
-    info "  1. Initialise the hard disk (Drive Setup; Disk Utility on Mac OS X)"
-    info "  2. Run the installer onto it"
-    info "  3. Shut down, run again and choose 'None (Boot from Hard Drive)'"
+    info "The hard disk is empty. In the window that opens:"
+    case "$(attached_installer)" in
+        macos_x_leopard)
+            info "  1. In the installer, open Disk Utility and erase the hard disk"
+            info "  2. Install. It ends by saying the installation failed: that is expected"
+            info "  3. Choose the hard disk as the startup disk and let it restart from the CD"
+            info "  4. At the language screen, close the window"
+            info "  5. Run again and choose 'None (Boot from hard disk)'" ;;
+        macos_x_tiger)
+            info "  1. In the installer, open Disk Utility and erase the hard disk"
+            info "  2. Install onto it"
+            info "  3. When it restarts into the installer again, close the window"
+            info "  4. Run again and choose 'None (Boot from hard disk)'" ;;
+        apple_legacy_recovery)
+            info "  1. Initialise the hard disk with Drive Setup"
+            info "  2. Install Mac OS 7.6.1 from the CD onto it"
+            info "  3. Shut down from the Special menu"
+            info "  4. Run again and choose 'None (Boot from hard disk)'"
+            info "Mac OS 7 makes only one kind of volume, the one later called Mac OS Standard." ;;
+        *)
+            info "  1. Initialise the hard disk (Drive Setup; Disk Utility on Mac OS X)"
+            info "  2. Run the installer onto it"
+            info "  3. Shut down, run again and choose 'None (Boot from hard disk)'" ;;
+    esac
     info "If you stop before installing, run again, pick the ISO and boot from it."
 }
 
 prepare_pram() {
-    if ! file_exists "$PRAM_FILE"; then
+    local size
+    if [[ -e "$PRAM_FILE" ]]; then
+        # Never patch something that is not a PRAM file.
+        size=$(($(wc -c < "$PRAM_FILE")))
+        [[ $size -eq 256 ]] \
+            || die "PRAM_FILE '${PRAM_FILE}' is not a PRAM file (it should be 256 bytes). Move it away and run again."
+    else
         info "PRAM file not found. Creating '${PRAM_FILE}'."
         ensure_directory "$(dirname "$PRAM_FILE")"
-        dd if=/dev/zero of="$PRAM_FILE" bs=256 count=1 2>/dev/null \
+        make_temp "$(dirname "$PRAM_FILE")"
+        dd if=/dev/zero of="$TEMP_PATH" bs=256 count=1 2>/dev/null \
             || die "Failed to create PRAM file '${PRAM_FILE}'"
+        place_new_file "$TEMP_PATH" "$PRAM_FILE" \
+            || die "Could not put the new PRAM file at '${PRAM_FILE}'"
     fi
     set_boot_m68k "$PRAM_FILE" "$BOOT_TARGET"
 }
@@ -342,38 +311,26 @@ prepare_pram() {
 # Attach the shared disk only when it is known to be free. Nothing arbitrates
 # access to the image, so two writers corrupt the HFS volume.
 setup_shared_disk() {
-    local shared_disk
-    shared_disk=$(shared_disk_path)
     SHARED_DISK_AVAILABLE=false
 
-    disk_in_use "$shared_disk"
+    disk_in_use "$SHARED_DISK"
     case $? in
         0)
-            info "Shared disk is in use by another VM or mounted on the host"
-            info "This VM will launch without access to ${C_BLUE}${shared_disk}${C_RESET}"
-            info "Close other VMs (or run ./mount-shared.sh -u) to regain access"
+            SHARED_DISK_WARNING="The shared disk ${SHARED_DISK} is NOT attached: another VM or the host is using it. Close that (or run ./mount-shared.sh -u) and restart this VM."
             return 0
             ;;
         2)
-            error "Cannot tell whether ${shared_disk} is in use, so it is not attached"
-            info "Install lsof to use the shared disk"
+            SHARED_DISK_WARNING="The shared disk ${SHARED_DISK} is NOT attached: cannot tell whether it is in use. Install lsof."
             return 0
             ;;
     esac
 
     SHARED_DISK_AVAILABLE=true
-    SHARED_DISK_PATH="$shared_disk"
 
-    if ! file_exists "$shared_disk"; then
-        info "Shared disk not found. Creating '${shared_disk}' (${SHARED_DISK_SIZE:-512M})."
-        create_image raw "$shared_disk" "${SHARED_DISK_SIZE:-512M}"
-        success "Shared disk created (unformatted)"
-        info "Format as Mac OS Standard from within your Mac VM"
-        if [[ "$shared_disk" == "$DEFAULT_SHARED_DISK" ]]; then
-            info "Then mount with: ./mount-shared.sh"
-        else
-            info "Then mount with: SHARED_DISK=${shared_disk} ./mount-shared.sh"
-        fi
+    if ! file_exists "$SHARED_DISK"; then
+        info "Creating the shared disk '${SHARED_DISK}' (${SHARED_DISK_SIZE})."
+        create_image raw "$SHARED_DISK" "$SHARED_DISK_SIZE"
+        info "Erase it as Mac OS Standard inside a VM before using it."
     fi
 }
 
@@ -388,7 +345,7 @@ set_boot_m68k() {
         info "Patching PRAM to boot from CD-ROM (SCSI ID ${scsi_id})..."
     else
         scsi_id=$HD_SCSI_ID
-        info "Patching PRAM to boot from Hard Drive (SCSI ID ${scsi_id})..."
+        info "Patching PRAM to boot from the hard disk (SCSI ID ${scsi_id})..."
     fi
 
     refnum_value=$((~(scsi_id + 32) & 0xFFFF))
@@ -441,48 +398,37 @@ build_display_and_input_args() {
     local host_os
     host_os=$(detect_os)
 
-    info "Configuring display and input devices for host OS..."
     if [[ "$host_os" == "macos" ]]; then
         # zoom-to-fit makes the window freely resizable and scales the guest
         # framebuffer to match. Without it the window is locked to the guest
         # resolution, which looks tiny on a Retina display.
         # Command reaches the guest as Command, which is right for an Apple
-        # keyboard. swap-opt-cmd was on for every VM, so Command arrived as
-        # Option; KEYBOARD_SWAP_OPT_CMD=true keeps that for PC keyboards,
-        # whose Alt key sits where Command does.
+        # keyboard. KEYBOARD_SWAP_OPT_CMD=true is for PC keyboards, whose Alt
+        # key sits where Command does.
         local cocoa_opts="cocoa"
-        [[ "${KEYBOARD_SWAP_OPT_CMD:-false}" == true ]] && cocoa_opts+=",swap-opt-cmd=on"
-        local zoom_active=false
-        if [[ "${DISPLAY_ZOOM:-true}" == true ]]; then
+        [[ "$KEYBOARD_SWAP_OPT_CMD" == true ]] && cocoa_opts+=",swap-opt-cmd=on"
+        if [[ "$DISPLAY_ZOOM" == true ]]; then
             # zoom-to-fit is QEMU 8.2, which require_qemu_version has already
             # guaranteed, so it needs no probe.
             cocoa_opts+=",zoom-to-fit=on"
-            zoom_active=true
             # Smooth scaling; off (nearest-neighbour) keeps classic Mac OS
             # pixel art crisp at integer scale factors. This one is 9.0, above
             # the floor, so it is still probed.
-            if [[ "${DISPLAY_SMOOTH:-false}" == true ]] && cocoa_supports "zoom-interpolation=on"; then
+            if [[ "$DISPLAY_SMOOTH" == true ]] && cocoa_supports "zoom-interpolation=on"; then
                 cocoa_opts+=",zoom-interpolation=on"
             fi
         fi
-        [[ "${DISPLAY_FULLSCREEN:-false}" == true ]] && cocoa_opts+=",full-screen=on"
+        [[ "$DISPLAY_FULLSCREEN" == true ]] && cocoa_opts+=",full-screen=on"
 
-        info "Using Cocoa display on macOS."
-        [[ "$zoom_active" == true ]] && \
-            info "→ Drag the window edge to resize; the guest display scales to fit."
         QEMU_ARGS+=(-display "$cocoa_opts")
     else
         # SDL windows are already freely resizable and scale the guest display,
         # so DISPLAY_ZOOM is a no-op here - it exists for the Cocoa backend,
         # which locks the window to the guest resolution without it.
         local sdl_opts="sdl,grab-mod=rctrl"
-        [[ "${DISPLAY_FULLSCREEN:-false}" == true ]] && sdl_opts+=",full-screen=on"
+        [[ "$DISPLAY_FULLSCREEN" == true ]] && sdl_opts+=",full-screen=on"
 
-        info "Using SDL display on Linux."
-        info "→ Drag the window edge to resize; the guest display scales to fit."
-        info "→ Press Right-Ctrl + G to release mouse grab."
-        info "→ Press Left-Shift + Left-Command + Q/W for Quit/Close in 68k guest."
-        info "→ Right-Command + Q/W for Quit/Close in PPC guest."
+        info "Right-Ctrl + G releases the mouse."
         QEMU_ARGS+=(-display "$sdl_opts")
     fi
 }
@@ -519,23 +465,12 @@ select_audiodev() {
 }
 
 build_m68k_args() {
-    info "Building QEMU arguments for m68k (Quadra 800)..."
     local aio_backend="threads"
-    info "Performance optimizations: CPU=m68040, Storage=writeback+${aio_backend}"
-
-    local mac="${MAC_ADDRESS:-08:00:07:12:34:56}"
-
-    # The q800 framebuffer only accepts a fixed set of modes. QEMU lists them
-    # if DISPLAY_RES is invalid. 24-bit depth is available at 640x480 and
-    # 800x600 only; 1152x870 tops out at 8-bit (256 colours).
-    local display_res="${DISPLAY_RES:-1152x870x8}"
-    info "Display resolution: ${display_res}"
 
     # The q800 audiodev property is QEMU 8.2, guaranteed by
     # require_qemu_version, so it is passed unconditionally.
     local audiodev
     audiodev=$(select_audiodev)
-    info "Audio backend: ${audiodev}"
 
     QEMU_ARGS+=(
         -M "${MACHINE_TYPE},audiodev=audio0"
@@ -543,16 +478,16 @@ build_m68k_args() {
         -cpu m68040
         -m "$RAM_SIZE"
         -bios "$M68K_ROM"
-        -g "$display_res"
-        -nic "user,model=dp83932,mac=${mac}"
+        -g "$DISPLAY_RES"
+        -nic "user,model=dp83932,mac=${MAC_ADDRESS}"
         -drive "file=$(qemu_value "$PRAM_FILE"),format=raw,if=mtd"
         -device "scsi-hd,scsi-id=${HD_SCSI_ID},drive=hd0"
         -drive "file=$(qemu_value "$HD_IMAGE"),format=qcow2,cache=writeback,aio=${aio_backend},detect-zeroes=on,if=none,id=hd0"
     )
     if [[ "$SHARED_DISK_AVAILABLE" == true ]]; then
         QEMU_ARGS+=(
-            -device "scsi-hd,scsi-id=${SHARED_SCSI_ID:-4},drive=shared0"
-            -drive "file=$(qemu_value "$SHARED_DISK_PATH"),format=raw,if=none,id=shared0"
+            -device "scsi-hd,scsi-id=${SHARED_SCSI_ID},drive=shared0"
+            -drive "file=$(qemu_value "$SHARED_DISK"),format=raw,if=none,id=shared0"
         )
     fi
     if [[ -n "$CD_ISO_FILE" ]]; then
@@ -569,7 +504,7 @@ build_m68k_args() {
 add_ppc_display_args() {
     local display_res="$1"
 
-    if [[ "${DISPLAY_GPU:-std}" != "radeon9700" ]]; then
+    if [[ "$DISPLAY_GPU" != "radeon9700" ]]; then
         QEMU_ARGS+=(-vga std -g "$display_res")
         return
     fi
@@ -618,24 +553,14 @@ require_radeon() {
 }
 
 build_ppc_args() {
-    info "Building QEMU arguments for ppc (PowerMac G4)..."
     local machine_string="${MACHINE_TYPE},via=pmu"
     local aio_backend="threads"
-    info "Performance optimizations: CPU=G4-7400, Storage=writeback+${aio_backend}"
 
     local hd_i=1 cd_i=2
     [[ "$BOOT_TARGET" == "cd" ]] && hd_i=2 cd_i=1
 
-    local mac="${MAC_ADDRESS:-}"
     local mac_prop=""
-    if [[ -n "$mac" ]]; then
-        mac_prop=",mac=${mac}"
-    fi
-
-    # Initial mode only - the guest can change resolution from the Displays
-    # control panel / System Preferences once booted.
-    local display_res="${DISPLAY_RES:-1024x768x32}"
-    info "Display resolution: ${display_res} (initial)"
+    [[ -z "$MAC_ADDRESS" ]] || mac_prop=",mac=${MAC_ADDRESS}"
 
     QEMU_ARGS+=(
         -M "$machine_string"
@@ -644,14 +569,13 @@ build_ppc_args() {
     )
     # Before any other PCI device, so nothing is auto-assigned the
     # Radeon's slot first.
-    add_ppc_display_args "$display_res"
+    add_ppc_display_args "$DISPLAY_RES"
 
     # Sound, where the QEMU has a PowerMac sound chip: only the Radeon build
     # does, so it is probed rather than assumed.
     if qemu_has_screamer "$qemu_bin_path"; then
         local audiodev
         audiodev=$(select_audiodev)
-        info "Audio backend: ${audiodev} (Screamer)"
         QEMU_ARGS+=(
             -audiodev "${audiodev},id=audio0"
             -global "screamer.audiodev=audio0"
@@ -660,7 +584,7 @@ build_ppc_args() {
     # SSH_PORT forwards that host port, on 127.0.0.1 only, to the guest's
     # sshd (Mac OS X: Sharing > Remote Login), for scripting the guest.
     local netdev="user,id=net0"
-    if [[ -n "${SSH_PORT:-}" ]]; then
+    if [[ -n "$SSH_PORT" ]]; then
         netdev+=",hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22"
         info "SSH: ssh -p ${SSH_PORT} <user>@127.0.0.1 (turn on Remote Login in the guest)"
     fi
@@ -675,7 +599,7 @@ build_ppc_args() {
     )
     if [[ "$SHARED_DISK_AVAILABLE" == true ]]; then
         QEMU_ARGS+=(
-            -drive "file=$(qemu_value "$SHARED_DISK_PATH"),format=raw,if=none,id=shared0"
+            -drive "file=$(qemu_value "$SHARED_DISK"),format=raw,if=none,id=shared0"
             -device "ide-hd,bus=ide.1,unit=0,drive=shared0"
         )
     fi
@@ -702,11 +626,11 @@ choose_vm() {
     for i in "${!FOUND_FILES[@]}"; do
         # In a subshell, so one config's settings cannot leak into another
         # shellcheck source=/dev/null  # VM configs are user files
-        description=$(source "${FOUND_FILES[$i]}" 2>/dev/null && echo "${DESCRIPTION:-}")
+        description=$(unset DESCRIPTION; source "${FOUND_FILES[$i]}" 2>/dev/null && echo "${DESCRIPTION:-}")
         entries+=("${FOUND_NAMES[$i]}${description:+ - $description}")
     done
 
-    choice=$(menu "Choose a VM:" "${entries[@]}")
+    choice=$(menu "Choose a VM:" "${entries[@]}") || exit 1
     [[ "$choice" == "QUIT" ]] && exit 0
 
     for i in "${!entries[@]}"; do
@@ -722,7 +646,7 @@ choose_vm() {
 choose_iso() {
     # find -name is case-sensitive on every filesystem, so uppercase variants
     # need their own pattern even on case-insensitive macOS.
-    local options=("None (Boot from Hard Drive)") files=() pattern i
+    local options=("None (Boot from hard disk)") files=() pattern i
     for pattern in "*.iso" "*.ISO" "*.toast" "*.dmg" "*.img" "*.dsk"; do
         if find_files_with_names "iso" "$pattern" "basename" "-maxdepth 1 -type f"; then
             options+=("${FOUND_NAMES[@]}")
@@ -734,7 +658,7 @@ choose_iso() {
     while true; do
         header "Select an ISO file to attach (optional)"
         CD_ISO_FILE="" BOOT_TARGET="hd"
-        choice=$(menu "Choose an ISO:" "${options[@]}" "Back")
+        choice=$(menu "Choose an ISO:" "${options[@]}" "Back") || exit 1
         case "$choice" in
             "QUIT") exit 0 ;;
             "BACK") return 1 ;;
@@ -748,9 +672,9 @@ choose_iso() {
         done
 
         action=$(menu "How should the ISO be used?" \
-            "Boot from Hard Drive (mount ISO on desktop)" \
+            "Boot from hard disk (the CD appears on the desktop)" \
             "Boot from CD/ISO (for OS installation, etc.)" \
-            "Back")
+            "Back") || exit 1
         case "$action" in
             "QUIT") exit 0 ;;
             "BACK") continue ;;
@@ -766,7 +690,8 @@ interactive_launch() {
         choose_vm
         load_config "$CONFIG_FILE"
         # A new VM with a default installer needs no ISO menu.
-        if [[ ! -f "$HD_IMAGE" && -n "${DEFAULT_INSTALLER:-}" ]]; then
+        find_qemu_img
+        if [[ -n "$DEFAULT_INSTALLER" ]] && disk_needs_install; then
             header "First Run Detected"
             info "This VM will use its default installer: ${C_BLUE}${DEFAULT_INSTALLER}${C_RESET}"
             return 0
@@ -775,63 +700,30 @@ interactive_launch() {
     done
 }
 
-# Read a VM config, fill in the documented defaults and reject what cannot work.
-load_config() {
-    local conf="$1"
-    require_file "$conf" "Config file not found"
+# --- Starting ----------------------------------------------------------------
 
-    # Start clean: nothing from the environment or a previously chosen config.
-    unset ARCH HD_IMAGE HD_SIZE RAM_SIZE MACHINE_TYPE PRAM_FILE MAC_ADDRESS \
-        HD_SCSI_ID CD_SCSI_ID SHARED_SCSI_ID DISPLAY_GPU DEFAULT_INSTALLER \
-        DESCRIPTION SSH_PORT
-    # shellcheck source=/dev/null  # VM configs are user files
-    source "$conf" || die "Could not read ${conf}"
-
-    case "${ARCH:-}" in
-        m68k)
-            : "${MACHINE_TYPE:=q800}" "${RAM_SIZE:=128M}" "${HD_SIZE:=2G}" ;;
-        ppc)
-            : "${MACHINE_TYPE:=mac99}" "${RAM_SIZE:=512M}" "${HD_SIZE:=10G}" ;;
-        "") die "Config '${conf}' does not set ARCH (expected \"m68k\" or \"ppc\")" ;;
-        *) die "Config '${conf}' has unsupported ARCH=\"${ARCH}\" (expected \"m68k\" or \"ppc\")" ;;
-    esac
-    [[ -n "${HD_IMAGE:-}" ]] || die "Config '${conf}' does not set HD_IMAGE (the hard disk file)"
-
-    : "${PRAM_FILE:=$(dirname "$HD_IMAGE")/pram.img}"
-    : "${HD_SCSI_ID:=6}" "${CD_SCSI_ID:=3}" "${SHARED_SCSI_ID:=4}"
-    local name
-    for name in HD_SCSI_ID CD_SCSI_ID SHARED_SCSI_ID; do
-        [[ "${!name}" =~ ^[0-6]$ ]] || die "Config '${conf}': ${name} must be 0 to 6, not \"${!name}\""
-    done
-    [[ "$HD_SCSI_ID" != "$CD_SCSI_ID" && "$HD_SCSI_ID" != "$SHARED_SCSI_ID" \
-        && "$CD_SCSI_ID" != "$SHARED_SCSI_ID" ]] \
-        || die "Config '${conf}': HD_SCSI_ID, CD_SCSI_ID and SHARED_SCSI_ID must differ"
-    [[ "${SSH_PORT:-}" =~ ^[0-9]*$ ]] || die "Config '${conf}': SSH_PORT must be a port number"
-
-    case "${DISPLAY_GPU:-std}" in
-        std) ;;
-        radeon9700)
-            [[ "$ARCH" == "ppc" ]] || die "Config '${conf}' sets DISPLAY_GPU=\"radeon9700\", a PowerMac G4 card, on ARCH=\"${ARCH}\""
-            ;;
-        *) die "Config '${conf}' has unsupported DISPLAY_GPU=\"${DISPLAY_GPU}\" (expected \"std\" or \"radeon9700\")" ;;
-    esac
+# The local source build if there is one. QEMUMAC_QEMU_INSTALL_DIR exists for
+# the test suite, whose stub QEMU on PATH would otherwise lose to a real build.
+local_qemu_dir() {
+    echo "${QEMUMAC_QEMU_INSTALL_DIR:-$LOCAL_QEMU_DIR}"
 }
 
-# --- Starting ----------------------------------------------------------------
+# Sets qemu_img_path.
+find_qemu_img() {
+    qemu_img_path="$(local_qemu_dir)/bin/qemu-img"
+    executable_exists "$qemu_img_path" || qemu_img_path="qemu-img"
+}
 
 # Sets qemu_bin_path and qemu_img_path.
 find_qemu() {
-    # QEMUMAC_QEMU_INSTALL_DIR exists for the test suite, whose stub QEMU on
-    # PATH would otherwise lose to a real local build.
-    local local_dir="${QEMUMAC_QEMU_INSTALL_DIR:-$LOCAL_QEMU_DIR}"
-    local name="qemu-system-${ARCH}"
+    local local_dir name="qemu-system-${ARCH}"
+    local_dir=$(local_qemu_dir)
 
     if executable_exists "${local_dir}/bin/${name}"; then
-        info "Using local QEMU build from './${local_dir}/'"
+        info "Using the local QEMU build in ${local_dir}"
         qemu_bin_path="${local_dir}/bin/${name}"
-        qemu_img_path="${local_dir}/bin/qemu-img"
+        find_qemu_img
     elif command_exists "$name"; then
-        info "Using system QEMU found in PATH."
         qemu_bin_path="$name"
         qemu_img_path="qemu-img"
     else
@@ -857,7 +749,7 @@ start_qemu() {
     # never share a path.
     local monitor_sock
     monitor_sock="$(dirname "$HD_IMAGE")/monitor.sock"
-    rm -f "$monitor_sock"
+    [[ ! -S "$monitor_sock" ]] || rm -f "$monitor_sock"
     QEMU_ARGS+=(-monitor "unix:$(qemu_value "$monitor_sock"),server,nowait")
 
     build_display_and_input_args
@@ -871,6 +763,7 @@ start_qemu() {
     fi
     # Last, so that nothing scrolls it away.
     [[ "$FIRST_BOOT" != true ]] || first_boot_help
+    [[ -z "$SHARED_DISK_WARNING" ]] || error "$SHARED_DISK_WARNING"
     info "Starting QEMU..."
     >&2 echo "---"
     exec "${QEMU_ARGS[@]}"
@@ -885,7 +778,7 @@ With no arguments, launches an interactive VM selector.
 Start a VM:
   -c, --config <file>        VM configuration file to use
   -i, --iso <file>           ISO/disk image to attach
-      --boot-from-cd         Boot from attached ISO instead of hard drive
+      --boot-from-cd         Boot from the attached ISO, not the hard disk
   -y, --yes                  Do not ask before downloading
 
 Create a VM:
@@ -911,8 +804,8 @@ parse_args() {
         [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value (see --help)"
         case $1 in
             --create-config) CREATE_VM_NAME="$2" ;;
-            -c|--config) CONFIG_FILE="$2" ;;
-            -i|--iso) CD_ISO_FILE="$2" ;;
+            -c|--config) CONFIG_FILE=$(absolute_path "$2") ;;
+            -i|--iso) CD_ISO_FILE=$(absolute_path "$2") ;;
             --arch) NEW_ARCH="$2" ;;
             --installer) NEW_INSTALLER="$2" ;;
             --gpu) NEW_GPU="$2" ;;
@@ -925,9 +818,11 @@ parse_args() {
 main() {
     local CONFIG_FILE="" BOOT_TARGET="hd" CD_ISO_FILE="" CREATE_VM_NAME=""
     local NEW_ARCH="" NEW_INSTALLER="" NEW_GPU="" NEW_DESCRIPTION=""
-    local qemu_bin_path="" qemu_img_path="" FIRST_BOOT=false
+    local qemu_bin_path="" qemu_img_path="" FIRST_BOOT=false SHARED_DISK_WARNING=""
 
     parse_args "$@"
+    enter_script_dir
+    require_commands jq curl unzip
 
     if [[ -n "$CREATE_VM_NAME" ]]; then
         [[ -z "${CONFIG_FILE}${CD_ISO_FILE}" ]] || die "--create-config takes no --config or --iso"
@@ -947,7 +842,7 @@ main() {
 
     find_qemu
     require_qemu_version "$qemu_bin_path"
-    [[ "${DISPLAY_GPU:-std}" == "radeon9700" ]] && require_radeon "$qemu_bin_path"
+    [[ "$DISPLAY_GPU" == "radeon9700" ]] && require_radeon "$qemu_bin_path"
 
     refuse_if_running
     preflight_checks

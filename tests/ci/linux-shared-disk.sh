@@ -2,7 +2,7 @@
 #
 # Real HFS+ shared-disk test for Linux.
 #
-# The unit suite covers the delivery *orchestration* with a stubbed
+# The unit suite covers copying to and from the disk with a stubbed
 # mount-shared.sh. This does the genuine article: formats an HFS+ volume,
 # mounts it through mount-shared.sh, writes a file, unmounts, remounts and
 # checks the file survived - then confirms the in-use guard refuses a disk
@@ -71,32 +71,16 @@ grep -q built-on-the-host "${MOUNT_POINT}/MyApp" \
 ./mount-shared.sh -u
 echo "round trip OK"
 
-step "iso-downloader delivers onto the real volume"
-# The unit suite covers this function with a stubbed mount-shared.sh. Here it
-# runs against a genuine HFS+ mount: the whole point of the project is getting
-# a host-built artifact onto a disk a classic Mac can read.
-payload="${TMPDIR:-/tmp}/qemumac-payload.bin"
-printf 'a-host-built-artifact' > "$payload"
-
-# iso-downloader.sh locates lib/common.sh and mount-shared.sh through
-# `dirname "$0"`, so the harness has to sit at the repo root - sourcing it
-# from /tmp makes both lookups resolve against the wrong directory.
-sed '$d' iso-downloader.sh > .qemumac-ci-lib.sh
-cat > .qemumac-ci-delivery.sh <<'RUNNER'
-# shellcheck source=/dev/null  # generated at runtime from iso-downloader.sh
-source "$(dirname "$0")/.qemumac-ci-lib.sh"
-_handle_shared_delivery_linux "$1" "$2"
-RUNNER
-bash .qemumac-ci-delivery.sh "$payload" "MyApp"
-rm -f .qemumac-ci-lib.sh .qemumac-ci-delivery.sh
-
-[[ -f "$payload" ]] && fail "the temp file was left behind after delivery"
-
-./mount-shared.sh
-grep -q a-host-built-artifact "${MOUNT_POINT}/MyApp" \
-    || fail "the delivered artifact is not readable from the mounted volume"
-./mount-shared.sh -u
-echo "delivered through iso-downloader onto a real HFS+ volume"
+step "--put and --get on the real volume"
+# The whole point of the project: a host-built file onto a disk a classic Mac
+# can read, and back.
+mkdir -p "$CI_REPO_ROOT/out"
+printf 'a-host-built-artifact' > "$CI_REPO_ROOT/MyApp.bin"
+./mount-shared.sh --put MyApp.bin
+mountpoint -q "$MOUNT_POINT" && fail "--put left the disk mounted"
+( cd "$CI_REPO_ROOT/out" && ../mount-shared.sh --get MyApp.bin )
+cmp -s MyApp.bin out/MyApp.bin || fail "the file did not come back unchanged"
+echo "put and got through a real HFS+ volume"
 
 step "The in-use guard refuses a real mount"
 # Holding the image open stands in for a running VM. Nothing arbitrates

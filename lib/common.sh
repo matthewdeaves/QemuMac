@@ -15,7 +15,8 @@ M68K_ROM="roms/800.ROM"
 LOCAL_QEMU_DIR="qemu-install"     # install-deps.sh "local" source builds
 
 # Color constants for consistent output (gracefully handle missing terminal)
-if [[ -t 2 ]] && [[ -n "${TERM:-}" ]]; then
+# No colour codes in a redirected stdout or stderr.
+if [[ -t 1 && -t 2 && -n "${TERM:-}" ]]; then
     C_RED=$(tput setaf 1 2>/dev/null || echo "")
     C_GREEN=$(tput setaf 2 2>/dev/null || echo "")
     C_YELLOW=$(tput setaf 3 2>/dev/null || echo "")
@@ -59,8 +60,10 @@ CLEANUP_HOOKS=()
 
 run_cleanup() {
     local item
-    # Hooks first: an unmount has to happen before anything is removed.
-    for item in ${CLEANUP_HOOKS[@]+"${CLEANUP_HOOKS[@]}"}; do "$item"; done
+    # Hooks first: an unmount has to happen before anything is removed. Newest
+    # first, so a half-copied file goes before its disk is released.
+    local i
+    for ((i = ${#CLEANUP_HOOKS[@]} - 1; i >= 0; i--)); do "${CLEANUP_HOOKS[$i]}"; done
     CLEANUP_HOOKS=()
     for item in ${CLEANUP_PATHS[@]+"${CLEANUP_PATHS[@]}"}; do rm -rf "$item"; done
     CLEANUP_PATHS=()
@@ -80,6 +83,36 @@ make_temp() {
     TEMP_PATH=$(mktemp ${2:-} "${1}/.qemumac.XXXXXX") \
         || die "Could not create a temporary file in ${1}"
     CLEANUP_PATHS+=("$TEMP_PATH")
+}
+
+# Move $1 to $2 only if nothing is there, so nothing is ever overwritten. Both
+# must be on one filesystem. Not every filesystem has hard links.
+place_new_file() {
+    [[ ! -e "$2" && ! -L "$2" ]] || return 1
+    if ln "$1" "$2" 2>/dev/null; then
+        rm -f "$1"
+        return 0
+    fi
+    [[ ! -e "$2" && ! -L "$2" ]] || return 1
+    mv -n "$1" "$2" 2>/dev/null
+    [[ ! -e "$1" ]]
+}
+
+absolute_path() {
+    case "$1" in
+        /*) printf '%s\n' "$1" ;;
+        *) printf '%s\n' "$PWD/$1" ;;
+    esac
+}
+
+# Work from the scripts' own folder, so that the relative paths in configs mean
+# the same wherever a script is run from. Paths the user gave in the
+# environment are made absolute first.
+enter_script_dir() {
+    [[ -z "${SHARED_DISK:-}" ]] || SHARED_DISK=$(absolute_path "$SHARED_DISK")
+    [[ -z "${QEMUMAC_QEMU_INSTALL_DIR:-}" ]] \
+        || QEMUMAC_QEMU_INSTALL_DIR=$(absolute_path "$QEMUMAC_QEMU_INSTALL_DIR")
+    CDPATH='' cd "$(dirname "$0")" || die "Cannot open the folder of $0"
 }
 
 # download_to <url> <md5> <file>: download and verify, or die.
@@ -146,10 +179,10 @@ download_and_place_file() {
             (cd "$extract" && find . -type f | sed 's|^\./|  |') >&2
             die "Cannot install $(basename "$dest_path") - fix 'filename' in the software database"
         fi
-        mv "${extract}/${filename}" "$dest_path" || die "Failed to install $(basename "$dest_path")"
+        place_new_file "${extract}/${filename}" "$dest_path" || die "Failed to install $(basename "$dest_path")"
         rm -rf "$extract"
     else
-        mv "$download" "$dest_path" || die "Failed to install $(basename "$dest_path")"
+        place_new_file "$download" "$dest_path" || die "Failed to install $(basename "$dest_path")"
     fi
     rm -f "$download"
 
@@ -160,12 +193,16 @@ download_and_place_file() {
 # the file itself (not of a zip around it). It is never deleted here.
 check_existing_file() {
     local url="$1" md5="$2" path="$3" actual
-    [[ -n "$md5" && "$md5" != "null" && "$url" != *.zip ]] || return 0
+    if [[ -z "$md5" || "$md5" == "null" || "$url" == *.zip ]]; then
+        info "${path} is already there (not verified: the database has no checksum of this file)"
+        return 0
+    fi
     info "Checking the existing ${path}..."
     actual=$(compute_md5 "$path") \
         || die "Cannot verify ${path}: neither md5sum nor md5 is installed"
     [[ "$actual" == "$md5" ]] \
         || die "${path} does not match the database checksum. Delete it to download it again."
+    success "${path} is already there and its checksum matches"
 }
 
 # Resolve final download path based on item type and metadata
@@ -216,11 +253,11 @@ executable_exists() {
 }
 
 require_commands() {
+    local cmd missing=""
     for cmd in "$@"; do
-        if ! command_exists "$cmd"; then
-            die "Required command '${cmd}' is not installed."
-        fi
+        command_exists "$cmd" || missing+=" ${cmd}"
     done
+    [[ -z "$missing" ]] || die "Not installed:${missing}. Run ./install-deps.sh"
 }
 
 # QEMU version handling
@@ -238,8 +275,10 @@ QEMU_MIN_VERSION="8.2"
 # drivers run it, giving Quartz Extreme, Core Image and OpenGL. Its 3D engine
 # is translated to Metal, so 3D needs a macOS host; elsewhere it only scans out.
 RADEON_QEMU_GIT_URL="https://github.com/matthewdeaves/qemu.git"
-# The one place to pin the Radeon build: a branch or tag of the fork.
-RADEON_QEMU_BRANCH="${RADEON_QEMU_BRANCH:-radeon-9700}"
+# The commit of the fork that is built. Change this line to move on.
+RADEON_QEMU_PIN="d02ad6fcd318218202e9e833d566d95665abcee5"
+# Set RADEON_QEMU_BRANCH (radeon-9700) to build the tip of a branch instead.
+RADEON_QEMU_BRANCH="${RADEON_QEMU_BRANCH:-}"
 RADEON_DEVICE="ati-radeon-9700"
 RADEON_FIRMWARE_DIR="roms/radeon"
 RADEON_VRAM_MB=128
@@ -311,7 +350,7 @@ ensure_directory() {
 # arbitrates access, so two writers - two VMs, or a VM and the host - will
 # corrupt the volume. Every entry point checks disk_in_use() first.
 
-# Path to the shared disk, honouring a per-VM SHARED_DISK override.
+# Path to the shared disk: SHARED_DISK if set.
 shared_disk_path() {
     echo "${SHARED_DISK:-$DEFAULT_SHARED_DISK}"
 }
@@ -408,11 +447,27 @@ shared_disk_is_writable() {
     return 1
 }
 
+# find_software <key> <cd|rom>: sets ITEM_NAME, ITEM_FILENAME, ITEM_NICE,
+# ITEM_URL, ITEM_MD5, ITEM_DELIVERY and ITEM_SERIAL. Returns 1 when the database has no such item.
+find_software() {
+    local db item
+    db=$(load_software_db) || die "Could not read the software database"
+    item=$(db_item "$db" "$1" "$2")
+    [[ -n "$item" && "$item" != "null" ]] || return 1
+    ITEM_NAME=$(jq -r '.name' <<<"$item")
+    ITEM_FILENAME=$(jq -r '.filename' <<<"$item")
+    ITEM_NICE=$(jq -r '.nice_filename // .filename' <<<"$item")
+    ITEM_URL=$(jq -r '.url' <<<"$item")
+    ITEM_MD5=$(jq -r '.md5' <<<"$item")
+    ITEM_DELIVERY=$(jq -r '.delivery // "iso"' <<<"$item")
+    ITEM_SERIAL=$(jq -r '.serial // ""' <<<"$item")
+}
+
 # Menu utility functions for consistent user interaction
 
 # Simple universal menu - handles all cases
-# Usage: result=$(menu "prompt" options...)
-# Returns: selected option string, or exits on quit
+# Usage: result=$(menu "prompt" options...) || exit 1
+# Prints the selection, or QUIT, BACK or NONE. Returns 1 at end of input.
 menu() {
     local prompt="$1"
     shift
@@ -424,7 +479,7 @@ menu() {
     # Set COLUMNS to 1 to force one option per line in select menu
     local COLUMNS=1
     PS3="${C_YELLOW}${prompt} ${C_RESET}"
-    local choice result=""
+    local choice result="" status=0
 
     # `select` writes a stray newline to stdout when it reaches EOF, which
     # would end up in whatever the caller captured with $(menu ...). Running
@@ -434,19 +489,20 @@ menu() {
         select choice in "${options[@]}"; do
             case "$choice" in
                 "Quit")  result="QUIT"; break ;;
-                "Back"*) result="BACK"; break ;;
-                "None"*) result="NONE"; break ;;
+                "Back")  result="BACK"; break ;;
+                "None (Boot from hard disk)"|"None (manual setup)")
+                         result="NONE"; break ;;
                 "")      error "Invalid selection" ;;
                 *)       result="$choice"; break ;;
             esac
         done
     } >&2
 
-    # Empty means EOF (Ctrl-D) - treat it as quitting rather than returning
-    # nothing and letting the caller act on an empty selection.
-    [[ -n "$result" ]] || result="QUIT"
+    # Empty means end of input (Ctrl-D): quit, and say it was not a choice.
+    [[ -n "$result" ]] || { result="QUIT"; status=1; }
     [[ "$result" == "QUIT" ]] && info "Exiting"
     echo "$result"
+    return $status
 }
 
 # File discovery utility functions

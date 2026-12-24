@@ -12,9 +12,11 @@ source "$(dirname "$0")/lib/common.sh"
 # --- Configuration ---
 QEMU_GIT_URL="https://gitlab.com/qemu-project/qemu.git"
 QEMU_SOURCE_DIR="qemu-source"
-# The release the stable source build uses. Change it here to move on; see
-# docs/QEMU-BUILDS.md.
-QEMU_STABLE_TAG="${QEMU_STABLE_TAG:-v11.2.0}"
+# The release the stable source build uses, and the commit its tag names.
+# Change both to move on; see docs/QEMU-BUILDS.md.
+QEMU_STABLE_RELEASE="v11.2.0"
+QEMU_STABLE_COMMIT="88504569ca0b866453260fbc01f7990bbbf40b47"
+QEMU_STABLE_TAG="${QEMU_STABLE_TAG:-$QEMU_STABLE_RELEASE}"
 
 # QEMU_MIN_VERSION comes from lib/common.sh - run-mac.sh enforces the same
 # floor at launch, so the two must not drift apart.
@@ -25,7 +27,15 @@ CONFIGURE_ARGS=()
 # Homebrew reads stdin while it builds and upgrades, so without </dev/null it
 # swallows the answers queued for the menus that follow: `printf '3\n1\n' |
 # ./install-deps.sh` reached the second menu with nothing left and quit.
+require_brew() {
+    command_exists brew && return 0
+    error "Homebrew is not installed. Install it first:"
+    echo "  /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
+    die "Homebrew required"
+}
+
 brew_install() {
+    require_brew
     brew install "$@" </dev/null
 }
 
@@ -39,15 +49,16 @@ install_runtime_dependencies() {
     header "Installing Runtime Dependencies"
 
     if [[ "$os_type" == "macos" ]]; then
+        require_brew
         info "Installing via Homebrew: jq, hfsutils"
         brew_install jq hfsutils || {
             command_exists jq || die "Homebrew could not install jq, which the scripts need"
             command_exists hmount || error "hfsutils is missing - ./mount-shared.sh will not work until it is installed"
         }
     else
-        info "Installing via apt: jq, curl, unzip, hfsprogs"
+        info "Installing via apt: jq, curl, unzip, lsof, hfsprogs"
         sudo apt-get update
-        sudo apt-get install -y jq curl unzip || die "Could not install jq, curl and unzip"
+        sudo apt-get install -y jq curl unzip lsof || die "Could not install jq, curl, unzip and lsof"
         # hfsprogs lives in universe and may be unavailable on some derivatives
         sudo apt-get install -y hfsprogs || \
             error "hfsprogs unavailable - ./mount-shared.sh will not work until it is installed"
@@ -92,11 +103,7 @@ install_build_dependencies() {
     header "Installing Build Dependencies"
 
     if [[ "$os_type" == "macos" ]]; then
-        if ! command_exists "brew"; then
-            error "Homebrew is not installed. Install it first:"
-            echo "  /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
-            die "Homebrew required"
-        fi
+        require_brew
 
         info "Installing core build toolchain..."
         brew_install libffi gettext glib pkg-config pixman ninja meson \
@@ -151,19 +158,21 @@ install_build_dependencies() {
 # Source build
 # ============================================================================
 
-# $1 = "stable" for the pinned QEMU release, or "radeon" for the branch that
-# carries the ATI Radeon 9700 on top of a QEMU release (RADEON_QEMU_* in
-# lib/common.sh).
+# $1 = "stable" for the QEMU release, or "radeon" for the fork that carries the
+# ATI Radeon 9700. Either way the commit is checked, unless the caller chose
+# another tag or branch.
 clone_qemu_source() {
     local flavour="${1:-stable}"
     header "Downloading QEMU Source"
 
-    local url="$QEMU_GIT_URL" ref="$QEMU_STABLE_TAG"
+    local url="$QEMU_GIT_URL" ref="$QEMU_STABLE_TAG" commit=""
     if [[ "$flavour" == "radeon" ]]; then
         url="$RADEON_QEMU_GIT_URL"
         ref="$RADEON_QEMU_BRANCH"
-        info "QEMU with the ATI Radeon 9700: ${url} (${ref})"
+        [[ -n "$ref" ]] || commit="$RADEON_QEMU_PIN"
+        info "QEMU with the ATI Radeon 9700: ${url} (${ref:-commit ${commit}})"
     else
+        [[ "$ref" != "$QEMU_STABLE_RELEASE" ]] || commit="$QEMU_STABLE_COMMIT"
         info "QEMU release: ${ref}"
     fi
 
@@ -174,12 +183,26 @@ clone_qemu_source() {
         rm -rf "$QEMU_SOURCE_DIR"
     fi
 
-    # Shallow clone of the one ref - a full QEMU history is over 1GB
-    info "Cloning QEMU ${ref}..."
-    git clone --depth 1 --branch "$ref" "$url" "$QEMU_SOURCE_DIR" \
-        || die "Failed to clone QEMU repository"
+    # Shallow: a full QEMU history is over 1GB
+    info "Cloning QEMU..."
+    if [[ -n "$ref" ]]; then
+        git clone --depth 1 --branch "$ref" "$url" "$QEMU_SOURCE_DIR" \
+            || die "Failed to clone QEMU repository"
+    else
+        # A commit cannot be cloned by name, only fetched.
+        { git init -q "$QEMU_SOURCE_DIR" \
+            && git -C "$QEMU_SOURCE_DIR" remote add origin "$url" \
+            && git -C "$QEMU_SOURCE_DIR" fetch --depth 1 origin "$commit" \
+            && git -C "$QEMU_SOURCE_DIR" checkout -q FETCH_HEAD; } \
+            || die "Failed to fetch QEMU commit ${commit}"
+    fi
 
-    success "QEMU ${ref} downloaded, commit $(git -C "$QEMU_SOURCE_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+    local built
+    built=$(git -C "$QEMU_SOURCE_DIR" rev-parse HEAD 2>/dev/null) || built=""
+    [[ -z "$commit" || "$built" == "$commit" ]] \
+        || die "QEMU source is at commit '${built}', not ${commit}. The tag moved; nothing was built."
+
+    success "QEMU downloaded, commit ${built:-unknown}"
 }
 
 # Append a configure flag to CONFIGURE_ARGS only when one of the named
@@ -238,6 +261,26 @@ build_and_install_qemu() {
     info "Installation prefix: $install_prefix"
 
     cd "$QEMU_SOURCE_DIR" || die "Could not enter ${QEMU_SOURCE_DIR}"
+    set_configure_args "$install_prefix" "$os_type"
+
+    info "Configuring QEMU build..."
+    ./configure "${CONFIGURE_ARGS[@]}" || {
+        error "QEMU configuration failed - check the messages above for missing dependencies"
+        die "QEMU configuration failed"
+    }
+    make_and_install "$install_type" "$os_type"
+
+    cd ..
+    if [[ "$install_type" == "local" ]]; then
+        write_qemu_build_info "$LOCAL_QEMU_DIR" "$QEMU_SOURCE_DIR" \
+            || error "Could not write ${LOCAL_QEMU_DIR}/BUILD_INFO"
+    fi
+    success "QEMU built and installed successfully"
+}
+
+# Sets CONFIGURE_ARGS: what to build, with the optional libraries this host has.
+set_configure_args() {
+    local install_prefix="$1" os_type="$2"
 
     CONFIGURE_ARGS=(
         "--prefix=$install_prefix"
@@ -278,14 +321,11 @@ build_and_install_qemu() {
     add_if_available "--enable-libusb" libusb-1.0
     add_if_available "--enable-usb-redir" libusbredirparser-0.5
     add_if_available "--enable-libssh" libssh
+}
 
-    info "Configuring QEMU build..."
-    ./configure "${CONFIGURE_ARGS[@]}" || {
-        error "QEMU configuration failed - check the messages above for missing dependencies"
-        die "QEMU configuration failed"
-    }
-
-    local num_jobs
+# Run in the configured source folder.
+make_and_install() {
+    local install_type="$1" os_type="$2" num_jobs
     if [[ "$os_type" == "macos" ]]; then
         num_jobs=$(sysctl -n hw.ncpu)
     else
@@ -308,13 +348,6 @@ build_and_install_qemu() {
     else
         sudo env PATH="$build_path" make install || die "QEMU installation failed"
     fi
-
-    cd ..
-    if [[ "$install_type" == "local" ]]; then
-        write_qemu_build_info "$LOCAL_QEMU_DIR" "$QEMU_SOURCE_DIR" \
-            || error "Could not write ${LOCAL_QEMU_DIR}/BUILD_INFO"
-    fi
-    success "QEMU built and installed successfully"
 }
 
 # ============================================================================
@@ -335,9 +368,9 @@ check_qemu_features() {
 
     local version
     version=$(qemu_version "$qemu_m68k")
-    info "QEMU version: ${version}"
-
-    if version_at_least "$version" "$QEMU_MIN_VERSION"; then
+    if [[ -z "$version" ]]; then
+        info "Could not read the QEMU version - not checked against ${QEMU_MIN_VERSION}"
+    elif version_at_least "$version" "$QEMU_MIN_VERSION"; then
         success "✓ Version supports all QemuMac features"
     else
         error "✗ QEMU ${version} is older than ${QEMU_MIN_VERSION} - run-mac.sh will refuse to launch"
@@ -410,9 +443,11 @@ verify_installation() {
         ok=false
     fi
 
-    # jq and curl come from the package manager either way.
-    local tool
-    for tool in jq curl; do
+    # These come from the package manager either way. Linux needs lsof to tell
+    # whether a disk is in use; macOS ships it.
+    local tool tools="jq curl unzip"
+    [[ "$(detect_os)" != "linux" ]] || tools+=" lsof"
+    for tool in $tools; do
         if command_exists "$tool"; then
             success "✓ ${tool}"
         else
@@ -528,6 +563,7 @@ parse_args() {
 main() {
     local METHOD="" INSTALL_TYPE=""
     parse_args "$@"
+    enter_script_dir
 
     header "QemuMac Dependency Installer"
 

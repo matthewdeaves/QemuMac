@@ -7,6 +7,13 @@ set -euo pipefail
 
 # Load common library
 source "$(dirname "$0")/lib/common.sh"
+source "$(dirname "$0")/lib/shared-disk.sh"
+
+# Where --put and --get paths are relative to.
+CALLER_DIR=$PWD
+FILE_ARG=""
+
+enter_script_dir
 
 # SHARED_DISK can be overridden to match a VM config that sets its own
 # per-VM shared disk, e.g. SHARED_DISK=vms/foo/shared.img ./mount-shared.sh
@@ -22,10 +29,13 @@ HOST_OS=""
 HOST_OS=$(detect_os)
 
 usage() {
-    echo "Usage: $0 [-u|-l|-h]"
+    echo "Usage: $0 [option]"
     echo "  (no option)    Mount the shared disk"
+    echo "  --put <file>   Copy a file of yours onto the shared disk, then release it"
+    echo "  --get <name>   Copy a file from the shared disk into the current folder"
     echo "  -u, --unmount  Unmount/release the shared disk"
     echo "  -l, --list     List files on the shared disk"
+    echo "  -y, --yes      With --put: replace a different file of the same name"
     echo "  -h, --help     Show this help message"
     echo ""
     echo "Set SHARED_DISK to target a per-VM shared disk instead of the default:"
@@ -48,14 +58,22 @@ usage() {
     fi
 }
 
-[[ $# -le 1 ]] || die "Give one option at most (see --help)"
-case "${1:-}" in
-    "") ;;
-    -u|--unmount) OPERATION="unmount" ;;
-    -l|--list) OPERATION="list" ;;
-    -h|--help) usage; exit 0 ;;
-    *) die "Unknown option: $1 (see --help)" ;;
-esac
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -y|--yes) ASSUME_YES=true; shift; continue ;;
+        -h|--help) usage; exit 0 ;;
+        -u|--unmount|-l|--list|--put|--get) ;;
+        *) die "Unknown option: $1 (see --help)" ;;
+    esac
+    [[ "$OPERATION" == "mount" ]] || die "Give one option at most (see --help)"
+    case "$1" in
+        -u|--unmount) OPERATION="unmount"; shift ;;
+        -l|--list) OPERATION="list"; shift ;;
+        *)
+            [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value (see --help)"
+            OPERATION="${1#--}"; FILE_ARG="$2"; shift 2 ;;
+    esac
+done
 
 # ============================================================================
 # Concurrency guard
@@ -105,7 +123,7 @@ mount_shared_linux() {
     elif errors=$(sudo mount -t hfs -o "loop,rw,uid=${uid},gid=${gid}" "$SHARED_DISK" "$MOUNT_POINT" 2>&1); then
         info "Mounted as HFS (read-write)"
     else
-        rmdir "$MOUNT_POINT" 2>/dev/null
+        rmdir "$MOUNT_POINT" 2>/dev/null || true
         mount_failure "$errors" "HFS support may be missing: sudo apt install hfsprogs"
     fi
 
@@ -221,4 +239,8 @@ case "$OPERATION" in
     mount) mount_shared ;;
     unmount) unmount_shared ;;
     list) list_shared ;;
+    put)
+        [[ "$FILE_ARG" == /* ]] || FILE_ARG="${CALLER_DIR}/${FILE_ARG}"
+        put_on_shared_disk "$FILE_ARG" "$(basename "$FILE_ARG")" ;;
+    get) get_from_shared_disk "$FILE_ARG" "$CALLER_DIR" ;;
 esac

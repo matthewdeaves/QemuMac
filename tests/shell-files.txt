@@ -7,6 +7,8 @@ iso-downloader.sh
 install-deps.sh
 mount-shared.sh
 lib/common.sh
+lib/vm-config.sh
+lib/shared-disk.sh
 tests/run-tests.sh
 tests/sandbox.sh
 tests/ci/shell-files.sh
