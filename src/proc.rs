@@ -52,6 +52,15 @@ pub fn check_interrupt() -> Result<()> {
     }
 }
 
+/// Said before anything needs sudo: bare containers and some Debian installs
+/// have none, and "No such file or directory" sends nobody anywhere.
+pub fn require_sudo() -> Result<()> {
+    if which("sudo").is_none() {
+        crate::fail!("sudo is not installed, and this step needs it. As root (su -), run this with your user name in place of NAME, then log in again:\n  apt-get update && apt-get install -y sudo && usermod -aG sudo NAME");
+    }
+    Ok(())
+}
+
 pub fn which(name: &str) -> Option<PathBuf> {
     let executable = |p: &PathBuf| {
         std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)

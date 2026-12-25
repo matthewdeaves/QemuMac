@@ -123,7 +123,10 @@ fn qemu_tools(host: &Host, report: &mut Report, install: &str) {
             Version::Broken(why) => report.problem(
                 "broken",
                 &format!("{name} {} does not run: {why}", path.display()),
-                format!("reinstall QEMU, for example with: {install}"),
+                format!(
+                    "reinstall QEMU, for example with: {install}{}",
+                    run::set_aside(host, &path.to_string_lossy())
+                ),
             ),
         }
         if name == "qemu-system-ppc" && runs {
@@ -160,7 +163,11 @@ fn host_tools(host: &Host, report: &mut Report, install: &str) {
                 "mountpoint" => "install the package util-linux".into(),
                 _ => format!("run: {install}"),
             };
-            report.problem("missing", tool, fix);
+            report.problem("missing", tool, fix.clone());
+            // Without sudo, `install` cannot do what an earlier line asks of it.
+            if tool == "sudo" {
+                report.next = Some(fix);
+            }
         }
     }
     let line = "lsof or fuser (to tell whether a disk is in use)";

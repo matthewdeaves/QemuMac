@@ -302,6 +302,7 @@ impl<'a> Shared<'a> {
         // a password; look again after it: the prompt may have waited long.
         self.require_free()?;
         self.require_volume()?;
+        proc::require_sudo()?;
         if !sudo(&["-v"])?.success() {
             crate::fail!("Mounting needs sudo");
         }

@@ -177,10 +177,14 @@ pub fn new(host: &Host, options: Options) -> Result<()> {
     });
     let conf = write_config(&dir, name, &text)?;
     ui::success(&format!("VM configuration created: {conf}"));
-    ui::info(&format!(
-        "Start it with: {} run {}",
-        ui::me(),
-        ui::shell_word(name)
-    ));
+    let run = format!("{} run {}", ui::me(), ui::shell_word(name));
+    if answers.installer.is_some() {
+        ui::info(&format!("Start it with: {run}"));
+    } else {
+        // A new hard disk is empty: without a CD there is nothing to start.
+        ui::info(&format!(
+            "Start it with your CD image in place of CD.iso: {run} --iso CD.iso --boot-from-cd"
+        ));
+    }
     Ok(())
 }

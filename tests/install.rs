@@ -485,3 +485,36 @@ fn a_qemu_without_the_display_modes_is_not_reported_as_installed() {
     )
     .failed("does not know the display modes");
 }
+
+#[test]
+fn packages_on_ubuntu_without_sudo_say_how_to_get_it() {
+    let s = box_with_tools("linux", STABLE);
+    fs::remove_file(s.path("bin/sudo")).unwrap();
+    s.run(&["install", "--method", "packages", "-y"])
+        .failed("sudo is not installed")
+        .says("apt-get install -y sudo")
+        .never("No such file");
+}
+
+/// `run` takes a build in qemu-install/ before the installed QEMU, so one that
+/// is broken must not end in "complete", and neither may send the user round.
+#[test]
+fn a_broken_local_build_is_judged_and_the_way_out_is_said() {
+    let s = box_with_tools("linux", STABLE);
+    s.file(
+        "no-qemu/bin/qemu-system-ppc",
+        "#!/bin/sh\necho libgone >&2\nexit 127\n",
+    );
+    let ppc = s.path("no-qemu/bin/qemu-system-ppc");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&ppc, mode).unwrap();
+    let said = "local build in ";
+    s.run(&["install", "--method", "packages", "-y"])
+        .failed("Installation is incomplete")
+        .says("libgone")
+        .says(said)
+        .says("change QEMUMAC_QEMU_INSTALL_DIR")
+        .never("Installation Complete");
+    s.installed("p", &["ARCH=\"ppc\""]);
+    s.run(&["run", "p"]).failed("does not run").says(said);
+}

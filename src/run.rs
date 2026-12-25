@@ -118,6 +118,27 @@ pub fn local_or_path(host: &Host, name: &str) -> Option<String> {
     which(name).map(|_| name.to_string())
 }
 
+/// The way out when `bin` is a local build that does not serve: it is used
+/// before any installed QEMU, so installing one changes nothing by itself.
+/// Nothing is said of an installed one.
+pub fn set_aside(host: &Host, bin: &str) -> String {
+    if !Path::new(bin).starts_with(&host.qemu_install_dir) {
+        return String::new();
+    }
+    let dir = host.qemu_install_dir.to_string_lossy();
+    // A folder the user named is not one to tell them to rename.
+    let way = if host.qemu_install_dir.ends_with("qemu-install") {
+        format!(
+            "rename it: mv {} {}",
+            ui::shell_word(&dir),
+            ui::shell_word(&format!("{dir}.old"))
+        )
+    } else {
+        "change QEMUMAC_QEMU_INSTALL_DIR".into()
+    };
+    format!("\nThis is the local build in {dir}, which is used before an installed QEMU. To use the installed one, {way}")
+}
+
 pub struct Qemu {
     pub bin: String,
     pub img: String,
@@ -153,19 +174,21 @@ pub fn probe(bin: &str, args: &[&str]) -> String {
 
 /// Refuse a QEMU older than the floor with a message that says what to do; its
 /// own complaint about an unknown property gives no hint.
-fn require_version(bin: &str) -> Result<()> {
+fn require_version(host: &Host, bin: &str) -> Result<()> {
     match qemu_version(bin) {
         Version::Broken(why) => crate::fail!(
-            "'{bin}' does not run: {why}\nPut it right, or reinstall with: {} install",
-            ui::me()
+            "'{bin}' does not run: {why}\nPut it right, or reinstall with: {} install{}",
+            ui::me(),
+            set_aside(host, bin)
         ),
         Version::Unreadable => ui::info(&format!(
             "Could not read the QEMU version from '{bin}' - continuing anyway"
         )),
         Version::TooOld(v) => crate::fail!(
-            "{}. Build a current one with:\n  {} install --method stable --location local",
+            "{}. Build a current one with:\n  {} install --method stable --location local{}",
             qemu::too_old(&v),
-            ui::me()
+            ui::me(),
+            set_aside(host, bin)
         ),
         Version::Fits(_) => {}
     }
@@ -299,7 +322,7 @@ fn require_socket_path(host: &Host, conf: &str, c: &Config) -> Result<()> {
 /// anything. `run` and `doctor` both ask here. Some: the config is sound, but
 /// this computer cannot show it: no window, or no such card in this QEMU.
 fn preflight(host: &Host, conf: &str, c: &Config, bin: &str) -> Result<Option<String>> {
-    require_version(bin)?;
+    require_version(host, bin)?;
     require_audiodev(conf, c, bin)?;
     require_disk_file(host, conf, c)?;
     require_expanded(conf, c)?;
@@ -311,12 +334,13 @@ fn preflight(host: &Host, conf: &str, c: &Config, bin: &str) -> Result<Option<St
 pub fn start_problem(host: &Host, conf: &str) -> Result<Option<String>> {
     let config = load_config(conf)?;
     let name = format!("qemu-system-{}", config.arch.name());
-    let Some(bin) = local_or_path(host, &name) else {
-        crate::fail!("needs {name}, which is not installed");
-    };
     if !config.default_installer.is_empty() {
         default_installer(conf, &config, &catalog::database()?)?;
     }
+    // Not the VM's fault, and already counted where QEMU is looked at.
+    let Some(bin) = local_or_path(host, &name) else {
+        return Ok(Some(format!("It needs {name}, which is not installed.")));
+    };
     preflight(host, conf, &config, &bin)
 }
 

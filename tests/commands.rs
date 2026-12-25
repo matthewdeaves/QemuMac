@@ -21,7 +21,14 @@ fn new_makes_a_config_and_no_disk() {
         "a \"quoted\" $thing",
     ])
     .ok()
-    .says("run 'My Mac'");
+    .says("Start it with: ")
+    .says("run 'My Mac'")
+    .never("--boot-from-cd");
+    // No installer: a bare `run` would open a Mac with nothing to start from.
+    s.run(&["new", "bare", "--arch", "m68k"])
+        .ok()
+        .says("run bare --iso CD.iso --boot-from-cd");
+    fs::remove_dir_all(s.path("home/vms/bare")).unwrap();
     assert_eq!(s.names("home/vms/My Mac"), ["My Mac.conf"]);
     let ran = s.run(&["list"]).ok();
     assert_eq!(ran.out, "My Mac\tppc\ta \"quoted\" $thing\n");
@@ -203,6 +210,23 @@ fn mounting_tools(s: &Sandbox) {
     for tool in ["sudo", "mount", "umount", "mountpoint"] {
         s.stub(tool, "#!/bin/sh\n");
     }
+}
+
+/// Without QEMU that is what is wrong, not every VM; and without sudo, `install`
+/// is no next step.
+#[test]
+fn doctor_counts_one_cause_once_and_sends_nobody_round() {
+    let s = Sandbox::new();
+    mounting_tools(&s);
+    s.vm("a", &["ARCH=\"ppc\""]);
+    s.vm("b", &["ARCH=\"ppc\""]);
+    fs::remove_file(s.path("bin/qemu-system-ppc")).unwrap();
+    s.run(&["doctor"])
+        .says("VM a: not available here. It needs qemu-system-ppc")
+        .says("1 problem. Next: run: ");
+    fs::remove_file(s.path("bin/sudo")).unwrap();
+    s.run(&["doctor"])
+        .says("2 problems. Next: install the package sudo");
 }
 
 /// The last line says what to do next, and nothing that is not so.

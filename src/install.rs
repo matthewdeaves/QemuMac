@@ -150,6 +150,7 @@ fn install_packages(host: &Host, o: &Options, method: Method) -> Result<()> {
         let (major, minor) = qemu::MIN_VERSION;
         crate::fail!("install knows Homebrew and apt. On this system, install QEMU {major}.{minor} or later, curl and lsof yourself (hfsutils too, where there is a package).");
     }
+    proc::require_sudo()?;
     let tools = "curl lsof";
     let mut named = format!("{tools} hfsutils");
     if method == Method::Packages {
@@ -389,6 +390,8 @@ fn record_build(host: &Host, commit: &str) -> Result<()> {
 
 /// What the finished installation has, and whether QemuMac can use it.
 fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
+    // Judged is what `run` will use: a build in qemu-install/ comes before
+    // the installed QEMU, whichever was just installed.
     let bin = |name: &str| {
         if local {
             host.qemu_install_dir
@@ -397,7 +400,7 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
                 .to_string_lossy()
                 .into_owned()
         } else {
-            name.to_string()
+            run::local_or_path(host, name).unwrap_or_else(|| name.to_string())
         }
     };
     let mut complete = true;
@@ -429,6 +432,10 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
         method,
     );
     if !complete {
+        let shadow = run::set_aside(host, &bin("qemu-system-ppc"));
+        if !local && !shadow.is_empty() {
+            ui::error(shadow.trim_start());
+        }
         crate::fail!("Installation is incomplete - see the errors above");
     }
     Ok(())
