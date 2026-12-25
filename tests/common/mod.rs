@@ -43,6 +43,9 @@ case " $* " in
 *" -display cocoa,zoom-interpolation=on "*)
     [ -z "${QEMU_STUB_NO_SMOOTH:-}" ] || echo "Parameter 'zoom-interpolation' is unexpected"
     exit 1 ;;
+*" -bios /nonexistent "*)
+    [ -z "${QEMU_STUB_NO_MODES:-}" ] || echo 'qemu-system-m68k: unknown display mode'
+    exit 1 ;;
 *) exit 0 ;;
 esac
 printf '%s\n' "$@"

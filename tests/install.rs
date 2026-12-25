@@ -332,3 +332,53 @@ fn an_earlier_source_folder_is_deleted_only_on_a_yes() {
     s.answered("y\ny\ny\n", &BUILD[..5]).ok();
     assert!(!s.exists("home/qemu-source/my-patch"));
 }
+
+/// A branch or tag of the user's own is built as it is: there is no commit to
+/// hold it to.
+#[test]
+fn a_branch_or_tag_of_your_own_is_built_without_the_pin() {
+    let elsewhere = "1111111111111111111111111111111111111111";
+    for (os, method, name, value) in [
+        ("macos", "radeon", "RADEON_QEMU_BRANCH", "mine"),
+        ("linux", "stable", "QEMU_STABLE_TAG", "v99.0.0"),
+    ] {
+        let s = box_with_tools(os, elsewhere);
+        let args = ["install", "--method", method, "--location", "local", "-y"];
+        s.run_env(&[(name, value)], &args).ok();
+        let log = log(&s);
+        assert!(
+            log.contains(&format!("clone --depth 1 --branch {value} ")),
+            "{log}"
+        );
+        let info = String::from_utf8(s.read("no-qemu/BUILD_INFO")).unwrap();
+        assert!(info.contains(&format!("commit={elsewhere}\n")), "{info}");
+    }
+}
+
+#[test]
+fn an_optional_package_that_fails_does_not_end_the_build() {
+    let s = box_with_tools("linux", STABLE);
+    s.stub("sudo", "#!/bin/sh\n[ \"$1\" = apt-get ] && exec \"$@\"\nexit 0\n");
+    let apt = format!(
+        "#!/bin/sh\necho \"apt-get $*\" >> '{}'\ncase \"$*\" in *libgnutls28-dev*) exit 100 ;; esac\n",
+        s.text("log")
+    );
+    s.stub("apt-get", &apt);
+    s.run(&["install", "--method", "stable", "--location", "local", "-y"])
+        .ok()
+        .says("Some optional packages could not be installed")
+        .says("Installation Complete");
+    assert!(log(&s).contains("make install"), "{}", log(&s));
+}
+
+/// QemuMac starts a Quadra in 800x600x24 and others; a QEMU that has not
+/// those modes is not a finished installation.
+#[test]
+fn a_qemu_without_the_display_modes_is_not_reported_as_installed() {
+    let s = box_with_tools("linux", STABLE);
+    s.run_env(
+        &[("QEMU_STUB_NO_MODES", "1")],
+        &["install", "--method", "stable", "--location", "local", "-y"],
+    )
+    .failed("does not know the display modes");
+}
