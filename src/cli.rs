@@ -116,9 +116,9 @@ software: key, category, name, Macs and the Mac OS needed, of everything that ca
     Spec {
         name: "shared",
         words: "<what>",
-        summary: "the shared disk: list, put FILE, get NAME, mount, release",
+        summary: "the shared disk: list, put FILE..., get NAME, mount, release",
         about: "  list        the files on the shared disk
-  put FILE    copy a file of yours onto it
+  put FILE... copy files of yours onto it, one after another
   get NAME [FOLDER]
               copy a file from it into FOLDER, or the current folder
   mount       mount it (Linux) or open it with hfsutils (macOS)
@@ -288,7 +288,7 @@ pub enum Listing {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     List,
-    Put(String),
+    Put(Vec<String>),
     /// The name, and the folder for the copy if one was given.
     Get(String, Option<String>),
     Mount,
@@ -444,11 +444,11 @@ fn build_shared(a: &Args) -> Result<Command> {
         ["list"] => Action::List,
         ["mount"] => Action::Mount,
         ["release"] => Action::Release,
-        ["put", file] => Action::Put((*file).into()),
+        ["put", _, ..] => Action::Put(a.words[1..].to_vec()),
         ["get", name] => Action::Get((*name).into(), None),
         ["get", name, folder] => Action::Get((*name).into(), Some((*folder).into())),
         _ => return Err(Fail::new(
-            "shared needs one of: list, put FILE, get NAME [FOLDER], mount, release (see --help)",
+            "shared needs one of: list, put FILE..., get NAME [FOLDER], mount, release (see --help)",
         )),
     };
     // An option that would do nothing is refused, not passed over.

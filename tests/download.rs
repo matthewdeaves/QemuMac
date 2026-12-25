@@ -496,3 +496,69 @@ fn only_a_large_download_to_the_shared_disk_needs_a_yes_without_a_terminal() {
         assert_eq!(ran.err.contains("fetched"), !asks, "{}", ran.err);
     }
 }
+
+/// A connection that breaks goes on from where it was, not from the start.
+#[test]
+fn a_broken_download_is_resumed() {
+    let s = Sandbox::new();
+    s.stub(
+        "curl",
+        r#"#!/bin/sh
+case $1 in -sIL) exit 0 ;; esac
+echo "$*" >> "$HOME/asked"
+resume=
+while [ $# -gt 1 ]; do [ "$1" = -C ] && resume=1; [ "$1" = -o ] && out=$2; shift; done
+[ "$resume" ] && { printf load >> "$out"; exit 0; }
+printf pay > "$out"
+exit 18
+"#,
+    );
+    item(&s, "src", "t.iso", GOOD);
+    s.run(&["download", "t", "-y"])
+        .ok()
+        .says("going on from 0 MB")
+        .says("Checksum verified");
+    assert_eq!(s.read("home/iso/t.iso"), b"payload");
+    assert_eq!(
+        String::from_utf8_lossy(&s.read("user/asked"))
+            .lines()
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_download_that_gets_nowhere_is_given_up() {
+    let s = Sandbox::new();
+    s.stub(
+        "curl",
+        r#"#!/bin/sh
+case $1 in -sIL) exit 0 ;; esac
+echo >> "$HOME/asked"
+while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
+printf x >> "$out"
+exit 18
+"#,
+    );
+    item(&s, "src", "t.iso", GOOD);
+    s.run(&["download", "t", "-y"]).failed("Download failed");
+    assert_eq!(
+        String::from_utf8_lossy(&s.read("user/asked"))
+            .lines()
+            .count(),
+        6
+    );
+    assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+    // And one that brings nothing new is not asked for again.
+    s.stub(
+        "curl",
+        "#!/bin/sh\ncase $1 in -sIL) exit 0 ;; esac\necho >> \"$HOME/nothing\"\nexit 18\n",
+    );
+    s.run(&["download", "t", "-y"]).failed("Download failed");
+    assert_eq!(
+        String::from_utf8_lossy(&s.read("user/nothing"))
+            .lines()
+            .count(),
+        1
+    );
+}

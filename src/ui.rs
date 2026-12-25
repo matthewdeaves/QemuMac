@@ -7,7 +7,9 @@ use std::io::Write;
 fn coloured() -> bool {
     // SAFETY: isatty only reads the descriptor number.
     let both = unsafe { libc::isatty(1) == 1 && libc::isatty(2) == 1 };
-    both && std::env::var_os("TERM").is_some_and(|t| !t.is_empty())
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    // NO_COLOR: https://no-color.org
+    both && set("TERM") && !set("NO_COLOR")
 }
 
 pub fn stdin_is_terminal() -> bool {

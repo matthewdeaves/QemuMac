@@ -155,6 +155,7 @@ Standard (Drive Setup, or Disk Utility on Mac OS X). Then, with the VM shut down
 
 ```bash
 ./qemumac shared put MyApp.sit    # host to shared disk
+./qemumac shared put a.sit b.sit  # several, one after another
 ./qemumac shared get Saved.txt    # shared disk to the current folder
 ./qemumac shared get Saved.txt d  # or into the folder d
 ./qemumac shared list             # what is on it
@@ -166,7 +167,8 @@ inside a VM first.
 `put` and `get` work the same on macOS and Linux, release the disk when
 done, and do not replace a different file of the same name unless you pass `--replace` with
 `put` (`--yes` does not answer that). `put` looks at the free room before it copies: replacing
-a file needs room for both copies. `get` never replaces. Names are at most 31 characters. A name the Mac
+a file needs room for both copies. With several files, `put` stops at the first it cannot
+copy and names the ones left. `get` never replaces. Names are at most 31 characters. A name the Mac
 shows with a slash has to be changed inside a VM before `get` can copy that file.
 
 On Linux a Mac OS Standard disk is reached with `hfsutils`, without `sudo`. An HFS+ disk, or any
@@ -214,6 +216,10 @@ A source build takes the same kind of lock on `qemu-source/` and, for a local on
 install folder, so a second `install` stops and says which process is building.
 
 ## Downloading software
+
+A download whose connection breaks goes on from where it was, up to five times. One that still
+fails, or that you interrupt, is removed and starts from the beginning next time. Messages are
+coloured at a terminal; `NO_COLOR=1` turns that off.
 
 ```bash
 ./qemumac download              # menus

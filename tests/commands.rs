@@ -619,6 +619,22 @@ fn messages(s: &Sandbox, term: &str, out_tty: bool, err_tty: bool) -> String {
 #[test]
 fn colour_is_only_for_a_terminal() {
     let s = Sandbox::new();
+    // https://no-color.org: any value but an empty one turns it off.
+    for (value, coloured) in [("1", false), ("", true)] {
+        let (keyboard, screen) = common::terminal();
+        let on_screen = || std::process::Stdio::from(screen.try_clone().unwrap());
+        let mut command = s.command(&["frob"]);
+        command.env("TERM", "xterm").env("NO_COLOR", value);
+        command
+            .stdout(on_screen())
+            .stderr(on_screen())
+            .status()
+            .unwrap();
+        let mut shown = [0; 4096];
+        let n = fs::File::from(keyboard).read(&mut shown).unwrap();
+        let shown = String::from_utf8_lossy(&shown[..n]);
+        assert_eq!(shown.contains('\x1b'), coloured, "NO_COLOR={value:?}");
+    }
     for (term, out_tty, err_tty, coloured) in [
         ("xterm", true, true, true),
         ("xterm", true, false, false),

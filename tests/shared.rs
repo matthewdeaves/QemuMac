@@ -1228,3 +1228,25 @@ fn linux_what_was_mounted_while_sudo_asked_is_not_mounted_over() {
     s.shell(&ran.advised("sudo umount")).ok();
     assert!(!s.exists("mounted"));
 }
+
+#[test]
+fn hfs_several_files_are_put_and_a_refusal_names_the_ones_left() {
+    let Some(s) = hfs_box() else { return };
+    for name in ["a", "b", "c d"] {
+        s.file(name, name);
+    }
+    s.run(&["shared", "put", "a", "b", "c d"]).ok();
+    s.run(&["shared", "list"]).ok().says("c d");
+    for name in ["a", "b", "c d"] {
+        fs::remove_file(s.path(name)).unwrap();
+    }
+    s.run(&["shared", "get", "c d"]).ok();
+    assert_eq!(s.read("c d"), b"c d");
+    s.file("e", "e");
+    s.file("f", "f");
+    s.run(&["shared", "put", "e", "absent", "f"])
+        .failed("No such file")
+        .says("Not copied: absent f");
+    s.run(&["shared", "list"]).ok().says(" e");
+    assert!(released(&s));
+}

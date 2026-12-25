@@ -72,24 +72,35 @@ fn carry_out(host: &host::Host, command: cli::Command) -> Result<()> {
     }
 }
 
+fn put_one(host: &host::Host, disk: &shared::Shared, file: &str, replace: bool) -> Result<()> {
+    let path = host.caller_dir.join(file);
+    let name = match path.file_name() {
+        Some(n) => n.to_str().ok_or_else(|| {
+            crate::fail::Fail::new(format!(
+                "The file name of {} is not text. Rename it, then run this again.",
+                path.display()
+            ))
+        })?,
+        None => file,
+    };
+    disk.put(&path, name, replace)
+}
+
 fn shared_disk(host: &host::Host, o: cli::SharedOptions) -> Result<()> {
     let disk = shared::Shared::new(host, o.disk.as_deref());
     match o.action {
         cli::Action::Mount => disk.mount(),
         cli::Action::Release => disk.release(),
         cli::Action::List => disk.list(),
-        cli::Action::Put(file) => {
-            let path = host.caller_dir.join(&file);
-            let name = match path.file_name() {
-                Some(n) => n.to_str().ok_or_else(|| {
-                    crate::fail::Fail::new(format!(
-                        "The file name of {} is not text. Rename it, then run this again.",
-                        path.display()
-                    ))
-                })?,
-                None => &file,
-            };
-            disk.put(&path, name, o.replace)
+        cli::Action::Put(files) => {
+            for (done, file) in files.iter().enumerate() {
+                let put = put_one(host, &disk, file, o.replace);
+                if put.is_err() && files.len() > 1 {
+                    ui::info(&format!("Not copied: {}", files[done..].join(" ")));
+                }
+                put?;
+            }
+            Ok(())
         }
         cli::Action::Get(name, folder) => {
             let folder = folder.map(|f| host.caller_dir.join(f));

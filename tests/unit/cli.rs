@@ -67,7 +67,7 @@ fn a_word_after_two_dashes_is_not_an_option() {
     let Ok(Command::Shared(o)) = parse(&words("shared put -- --help")) else {
         panic!("shared");
     };
-    assert_eq!(o.action, Action::Put("--help".into()));
+    assert_eq!(o.action, Action::Put(vec!["--help".into()]));
     assert!(!o.replace);
 }
 

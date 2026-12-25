@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::sync::{Mutex, PoisonError};
 
 pub fn md5_of(path: &Path) -> Result<String> {
@@ -61,28 +61,49 @@ pub fn require_room(dir: &Path, size: Option<u64>) -> Result<()> {
     Ok(())
 }
 
+/// Fetch with curl, going on from what has arrived when a connection breaks.
+fn curl(url: &str, file: &Path) -> Result<ExitStatus> {
+    let mut had = 0;
+    let mut resumed = 0;
+    loop {
+        let mut command = Command::new("curl");
+        // --retry covers timeouts and 5xx; archive.org answers 500 under load.
+        command.args([
+            // Brackets and braces in an address are themselves.
+            "--globoff",
+            "--fail",
+            "-L",
+            "--progress-bar",
+            "--retry",
+            "3",
+            "--retry-delay",
+            "2",
+        ]);
+        if had > 0 {
+            command.args(["-C", "-"]);
+        }
+        command.arg("-o").arg(file).args(["--url", url]);
+        let status = proc::run(&mut command)?;
+        let have = std::fs::metadata(file).map_or(0, |m| m.len());
+        // Cut short, timed out, receive error, HTTP/2 stream error.
+        let broke = matches!(status.code(), Some(18 | 28 | 56 | 92));
+        if !broke || have <= had || resumed == 5 {
+            return Ok(status);
+        }
+        had = have;
+        resumed += 1;
+        ui::info(&format!(
+            "The connection broke; going on from {} MB...",
+            have >> 20
+        ));
+    }
+}
+
 /// Download to `file` (ours) and verify.
 pub fn to_file(url: &str, md5: &str, file: &Path) -> Result<()> {
     proc::require(&["curl"])?;
     ui::info(&format!("Downloading from: {url}"));
-    // --retry covers timeouts and 5xx; archive.org answers 500 under load.
-    let status = proc::run(
-        Command::new("curl")
-            .args([
-                // Brackets and braces in an address are themselves.
-                "--globoff",
-                "--fail",
-                "-L",
-                "--progress-bar",
-                "--retry",
-                "3",
-                "--retry-delay",
-                "2",
-                "-o",
-            ])
-            .arg(file)
-            .args(["--url", url]),
-    )?;
+    let status = curl(url, file)?;
     // 23 is curl's "write error": nothing is wrong with the address.
     if status.code() == Some(23) {
         crate::fail!(
