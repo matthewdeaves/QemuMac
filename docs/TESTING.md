@@ -9,7 +9,8 @@ The one program has no library beside it: a module made `pub` for a test would h
 ## Mutation testing
 `cargo mutants` changes the program in one place at a time and wants a test to fail. `.cargo/mutants.toml` says which files it covers. Run it before a release (hours on 2 cores) or, for a change, `cargo mutants --in-diff <(git diff main)`; `--iterate` leaves out what an earlier run caught. Run it only in a container without network, with a copy of the repo and an empty `QEMUMAC_QEMU_INSTALL_DIR` mounted and nothing else of the host: a changed disk program may remove whatever it can reach.
 
-The last full run (969 changes) left these uncaught, each because no test can tell the difference:
+The last runs (969 changes, then `host.rs` and `ui.rs`, 81 changes) left these uncaught, each because no test on Linux can tell the difference:
+- `host.rs` `Host::detect`: without the `linux` arm, `QEMUMAC_OS=linux` still means Linux on a Linux machine; only a Mac tells them apart.
 - `files.rs` `place_new`, `catalog.rs` `new_folder`: another program makes the file or folder between two calls.
 - `lock.rs` `DiskLock::take`: the flags share no bit, so `^` is `|`. `keep_across_exec`: `fcntl` on the program's own open file does not fail.
 - `fetch.rs` `size_of`: a size of 0 and no size both ask the disk for no room.
