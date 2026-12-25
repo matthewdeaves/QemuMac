@@ -148,3 +148,15 @@ fn a_file_put_in_place_is_never_there_empty() {
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(&to).unwrap(), b"ours");
 }
+
+/// A new shared disk is one large hole, and is known to be empty without
+/// reading it through.
+#[test]
+fn a_disk_that_holds_nothing_at_all_is_not_read_through() {
+    let dir = Temp::folder(&std::env::temp_dir()).unwrap();
+    let disk = dir.path.join("disk");
+    File::create(&disk).unwrap().set_len(1 << 34).unwrap();
+    let began = std::time::Instant::now();
+    assert!(all_zero(&disk).unwrap());
+    assert!(began.elapsed().as_secs() < 3, "{:?}", began.elapsed());
+}

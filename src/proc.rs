@@ -154,6 +154,7 @@ fn wait(child: &mut Child, name: &str) -> Result<ExitStatus> {
     }
 }
 
+#[derive(Clone)]
 pub struct Output {
     /// None when a signal ended it.
     pub status: Option<i32>,

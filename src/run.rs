@@ -9,17 +9,19 @@ use crate::files::{self, Temp};
 use crate::host::Host;
 use crate::inuse::{disk_use, Use};
 use crate::lock::{DiskLock, Refused};
-use crate::proc::{self, capture, which};
+use crate::proc::{self, capture, which, Output};
 use crate::qemu::Version;
 use crate::shared::command_for;
 use crate::ui::{self, Choice};
 use crate::{catalog, fetch, pram, qemu};
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Default)]
 pub struct Options {
@@ -169,7 +171,20 @@ fn find_qemu(host: &Host, arch: Arch) -> Result<Qemu> {
 
 /// What QEMU answers to a question, on either stream.
 pub fn probe(bin: &str, args: &[&str]) -> String {
-    capture(bin, args).map(|o| o.all()).unwrap_or_default()
+    asked(bin, args).map(|o| o.all()).unwrap_or_default()
+}
+
+/// QEMU takes a moment to start, and its answers do not change while we run.
+fn asked(bin: &str, args: &[&str]) -> Option<Output> {
+    static SAID: Mutex<BTreeMap<String, Output>> = Mutex::new(BTreeMap::new());
+    let question = format!("{bin}\0{}", args.join("\0"));
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(answer) = said.get(&question) {
+        return Some(answer.clone());
+    }
+    let answer = capture(bin, args)?;
+    said.insert(question, answer.clone());
+    Some(answer)
 }
 
 /// Refuse a QEMU older than the floor with a message that says what to do; its
@@ -196,7 +211,7 @@ fn require_version(host: &Host, bin: &str) -> Result<()> {
 }
 
 pub fn qemu_version(bin: &str) -> Version {
-    match capture(bin, ["--version"]) {
+    match asked(bin, &["--version"]) {
         Some(o) if o.ok() => qemu::version(&o.stdout),
         Some(o) => Version::Broken(qemu::failure(o.status, &o.stderr)),
         None => Version::Broken("it could not be started".into()),

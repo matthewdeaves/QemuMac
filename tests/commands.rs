@@ -746,3 +746,27 @@ fn a_typed_description_is_one_line() {
     let conf = s.read("home/vms/q/q.conf");
     assert!(!conf.contains(&b'\r'), "{}", String::from_utf8_lossy(&conf));
 }
+
+/// QEMU takes a moment to start: each question is put to it once.
+#[test]
+fn doctor_asks_qemu_each_thing_once() {
+    let s = Sandbox::new();
+    for name in ["a", "b", "c"] {
+        s.vm(name, &["ARCH=\"ppc\""]);
+    }
+    fs::rename(s.path("bin/qemu-system-ppc"), s.path("bin/real-ppc")).unwrap();
+    s.stub(
+        "qemu-system-ppc",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            s.text("asked"),
+            s.text("bin/real-ppc")
+        ),
+    );
+    s.run(&["doctor"]).says("ok      VM c");
+    let asked = String::from_utf8(s.read("asked")).unwrap();
+    let mut different: Vec<&str> = asked.lines().collect();
+    different.sort_unstable();
+    different.dedup();
+    assert_eq!(asked.lines().count(), different.len(), "{asked}");
+}

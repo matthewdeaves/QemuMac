@@ -6,6 +6,7 @@ use std::ffi::CString;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -216,6 +217,9 @@ pub fn part(path: &Path, start: u64, n: u64) -> Result<Vec<u8>> {
 pub fn all_zero(path: &Path) -> Result<bool> {
     let cannot = || format!("Could not read {}", path.display());
     let mut file = File::open(path).context(cannot)?;
+    if holds_no_data(&file) {
+        return Ok(true);
+    }
     let mut buf = vec![0; 1 << 16];
     loop {
         let n = file.read(&mut buf).context(cannot)?;
@@ -223,6 +227,16 @@ pub fn all_zero(path: &Path) -> Result<bool> {
             return Ok(n == 0);
         }
     }
+}
+
+/// All one hole, so there is nothing to read. Both have to say so; else, and
+/// where they cannot, the file is read through.
+fn holds_no_data(file: &File) -> bool {
+    // SAFETY: asking where the data of our own open file starts.
+    let data = unsafe { libc::lseek(file.as_raw_fd(), 0, libc::SEEK_DATA) };
+    data == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENXIO)
+        && file.metadata().is_ok_and(|m| m.blocks() == 0)
 }
 
 /// The same bytes in both.
