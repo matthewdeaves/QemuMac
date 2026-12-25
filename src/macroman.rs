@@ -57,7 +57,7 @@ pub fn encode(name: &str) -> Result<Vec<u8>> {
             match HIGH.chars().position(|h| h == c) {
                 Some(at) => Ok(0x80 + at as u8),
                 None => Err(crate::fail::Fail::new(format!(
-                    "'{name}' has a character Mac OS Standard cannot hold ({c}). Rename it, then run this again."
+                    "'{name}' has a character Mac OS Standard (HFS) cannot hold ({c}). Rename it, then run this again."
                 ))),
             }
         })

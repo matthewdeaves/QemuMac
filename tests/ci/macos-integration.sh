@@ -89,9 +89,14 @@ step "A disk image attached to the host is left alone"
 # hdiutil attaches and lists a real image here; the tests only stub it.
 img="$CI_REPO_ROOT/attached.dmg"
 hdiutil create -size 20m -fs HFS+ -volname CITEST -layout NONE "$img" >/dev/null
+# Mac OS Extended, as hdiutil makes it here, is refused by name.
+out=$("$QEMUMAC" shared list --disk "$img" 2>&1) && fail "listed a Mac OS Extended disk"
+grep -q "is Mac OS Extended" <<<"$out" || { printf '%s\n' "$out"; fail "list gave another reason"; }
+# With the Standard signature it gets as far as being asked who has it.
+printf BD | dd of="$img" bs=1 seek=1024 conv=notrunc status=none
 dev=$(hdiutil attach -nomount "$img" | awk 'NR == 1 { print $1 }')
 before=$(shasum "$img")
-if out=$("$QEMUMAC" shared put "$QEMUMAC" --disk "$img" --yes </dev/null 2>&1); then
+if out=$("$QEMUMAC" shared put "$QEMUMAC" --disk "$img" </dev/null 2>&1); then
     printf '%s\n' "$out"
     fail "shared put wrote to an attached image"
 fi

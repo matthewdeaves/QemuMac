@@ -7,7 +7,7 @@
 use crate::config::DEFAULT_SHARED_DISK;
 use crate::fail::{Context, Fail, Result};
 use crate::files::{self, Temp};
-use crate::hfs::{self, Entry, ReadOnly, Standard};
+use crate::hfs::{self, Entry, Kind, ReadOnly, Standard};
 use crate::hfsutils::Hfsutils;
 use crate::host::Host;
 use crate::inuse::{disk_use, hfs_volumes, Use};
@@ -34,11 +34,11 @@ fn read_only_help(why: Option<ReadOnly>) -> String {
     const JOURNAL: &str = "run in its Terminal: sudo diskutil disableJournal /Volumes/NAME (NAME is what the Mac calls the disk)";
     match why {
         Some(ReadOnly::Journaled) => format!(
-            "It is journaled HFS+, which Mac OS X makes by default and Linux does not write. To write to it from here, start a Mac OS X VM, {JOURNAL}, and shut down. Or copy the files inside a VM."
+            "It is journaled Mac OS Extended (HFS+), which Mac OS X makes by default and Linux does not write. To write to it from here, start a Mac OS X VM, {JOURNAL}, and shut down. Or copy the files inside a VM."
         ),
         Some(ReadOnly::Locked) => "The volume is marked as locked. Start a VM, unlock it there, and shut down.".into(),
         Some(ReadOnly::Unclean { journaled: true }) => format!(
-            "{READ_ONLY_HELP} It is journaled HFS+ as well, which Linux does not write: while the VM is up, {JOURNAL}."
+            "{READ_ONLY_HELP} It is journaled Mac OS Extended (HFS+) as well, which Linux does not write: while the VM is up, {JOURNAL}."
         ),
         _ => READ_ONLY_HELP.into(),
     }
@@ -101,13 +101,26 @@ impl<'a> Shared<'a> {
 
     fn require_disk(&self) -> Result<()> {
         match fs::metadata(self.path()) {
-            Ok(m) if m.is_file() => Ok(()),
+            Ok(m) if m.is_file() => self.require_openable(),
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(self.unreadable(&e)),
             _ => Err(Fail::new(format!(
                 "Shared disk not found. Run a VM first to create it. ({})",
                 self.disk
             ))),
         }
+    }
+
+    /// On a Mac the disk is opened by hfsutils, which reads Mac OS Standard
+    /// alone, and would open the wrapper round an Extended volume.
+    fn require_openable(&self) -> Result<()> {
+        let kind = hfs::volume_kind(|at| files::part(self.path(), at, 1536).unwrap_or_default());
+        if self.host.macos && matches!(kind, Kind::Extended | Kind::Wrapped) {
+            crate::fail!(
+                "The shared disk is Mac OS Extended (HFS+), which QemuMac cannot open on macOS. Copy its files off inside a VM, then initialise it again there as Mac OS Standard (HFS), which erases it. ({})",
+                self.disk
+            );
+        }
+        Ok(())
     }
 
     fn unreadable(&self, why: &dyn std::fmt::Display) -> Fail {
@@ -188,7 +201,7 @@ impl<'a> Shared<'a> {
             return Ok(());
         }
         if files::all_zero(self.path()).map_err(|e| self.unreadable(&e))? {
-            crate::fail!("The shared disk is not initialised yet (it holds only zeros). Start a VM and initialise it there as Mac OS Standard.");
+            crate::fail!("The shared disk is not initialised yet (it holds only zeros). Start a VM and initialise it there as Mac OS Standard (HFS).");
         }
         Err(Fail::new(format!(
             "{} holds data but no Mac OS volume, so it was left as it is. Do not initialise it if you want that data: move the file away, and the next VM start makes a new shared disk.",
@@ -247,7 +260,7 @@ impl<'a> Shared<'a> {
             Some(o) if o.ok() => Ok(o.all().contains("\" (locked)")),
             o => Err(self.mount_failure(
                 &o.map_or("hmount did not run".into(), |o| o.all()),
-                "Is it a Mac OS Standard disk?",
+                "Is it a Mac OS Standard (HFS) disk?",
             )),
         }
     }
@@ -381,7 +394,10 @@ impl<'a> Shared<'a> {
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         let options = format!("loop,rw,uid={uid},gid={gid}");
         let mut errors = String::new();
-        for (kind, label) in [("hfsplus", "HFS+"), ("hfs", "HFS")] {
+        for (kind, label) in [
+            ("hfsplus", "Mac OS Extended (HFS+)"),
+            ("hfs", "Mac OS Standard (HFS)"),
+        ] {
             let out = self.mount_as(kind, &options, quiet)?;
             if out.status.success() {
                 self.say_mounted(label, quiet);
@@ -550,6 +566,7 @@ impl<'a> Shared<'a> {
     }
 
     pub fn list(&self) -> Result<()> {
+        self.require_disk()?;
         // A volume of ours that the user holds open is read as it is.
         let current = proc::which("hls").is_some()
             && hfs_volumes().is_ok_and(|v| {
@@ -1106,7 +1123,7 @@ impl Session<'_> {
         proc::check_interrupt()?;
         if fs::metadata(to).is_ok_and(|m| m.len() == 0) {
             crate::fail!(
-                "'{name}' has nothing in its data fork and a mount shows nothing else, so nothing was copied: an application lives in its resource fork. With hfsutils installed, release the disk and get it again (Mac OS Standard disks), or pack it into an archive inside a VM."
+                "'{name}' has nothing in its data fork and a mount shows nothing else, so nothing was copied: an application lives in its resource fork. If the disk is Mac OS Standard (HFS), install hfsutils, release the disk and get it again. Or pack it into an archive inside a VM."
             );
         }
         Ok(Got::DataFork)

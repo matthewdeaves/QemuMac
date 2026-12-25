@@ -1159,12 +1159,16 @@ fn linux_a_disk_it_cannot_write_is_said_before_a_download() {
     for (attributes, says, never) in [
         (
             UNMOUNTED | JOURNALED,
-            "It is journaled HFS+",
+            "It is journaled Mac OS Extended (HFS+)",
             "not shut down",
         ),
         (UNMOUNTED | LOCKED, "marked as locked", "disableJournal"),
         (0, "shut down", "disableJournal"),
-        (JOURNALED, "disableJournal", "It is journaled HFS+,"),
+        (
+            JOURNALED,
+            "disableJournal",
+            "It is journaled Mac OS Extended (HFS+),",
+        ),
     ] {
         let s = linux_box();
         s.file(DISK, hfs_plus_disk(attributes));
@@ -1377,6 +1381,88 @@ fn hfs_a_file_without_a_resource_fork_is_not_said_to_have_one() {
         .never("has a resource fork");
 }
 
+/// A disk whose first volume has this signature, and inside it this one.
+fn volume(signature: [u8; 2], embedded: [u8; 2]) -> Vec<u8> {
+    let mut disk = mac_disk();
+    disk[1024..1026].copy_from_slice(&signature);
+    disk[1148..1150].copy_from_slice(&embedded);
+    disk
+}
+
+/// hfsutils reads Mac OS Standard alone, and of an Extended volume in a
+/// wrapper it opens the wrapper, which the Mac never shows: a file copied
+/// there is lost to it. So both are refused before anything is opened.
+#[test]
+fn macos_mac_os_extended_is_refused_before_the_disk_is_opened() {
+    const REFUSED: &str = "The shared disk is Mac OS Extended (HFS+)";
+    for (signature, embedded, refused) in [
+        (b"H+", b"\0\0", true),
+        (b"HX", b"\0\0", true),
+        (b"BD", b"H+", true),
+        (b"BD", b"\0\0", false),
+        (b"\0\0", b"\0\0", false),
+    ] {
+        let s = hmount_refuses();
+        s.stub("hmount", "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n");
+        s.file(DISK, volume(*signature, *embedded));
+        s.file(
+            "home/iso/custom-software.json",
+            r#"{"cds":{"t":{"filename":"App","url":"file:///nothing","md5":null,"delivery":"shared"}}}"#,
+        );
+        s.stub(
+            "curl",
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/curl.log\"\nexit 1\n",
+        );
+        let all: [&[&str]; 5] = [
+            &["shared", "list"],
+            &["shared", "mount"],
+            &["shared", "put", "f"],
+            &["shared", "get", "f"],
+            &["download", "t", "-y"],
+        ];
+        for args in all {
+            let ran = s.run(args);
+            if refused {
+                ran.failed(REFUSED)
+                    .says("initialise it again there as Mac OS Standard (HFS)");
+            } else {
+                ran.never(REFUSED);
+            }
+        }
+        assert_eq!(s.exists("bin/hmount.ran"), !refused);
+        if refused {
+            let asked = String::from_utf8(s.read("user/curl.log")).unwrap();
+            assert_eq!(asked.lines().count(), 1, "only the size:\n{asked}");
+        }
+    }
+}
+
+#[test]
+fn an_empty_shared_disk_is_said_to_be_empty() {
+    const EMPTY: &str = "The shared disk is empty";
+    let s = linux_box();
+    s.run(&["shared", "list"]).ok().says(EMPTY);
+    s.file("mnt/f", "x");
+    s.run(&["shared", "list"]).ok().says(" f\n").never(EMPTY);
+    let Some(s) = hfs_box() else { return };
+    s.run(&["shared", "list"]).ok().says(EMPTY);
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"]).ok();
+    s.run(&["shared", "list"]).ok().says(" f\n").never(EMPTY);
+}
+
+/// sudo asks for a password with no word of who wants it, or why.
+#[test]
+fn linux_why_sudo_is_wanted_is_said_before_it_asks() {
+    const WHY: &str = "sudo, which asks for your password";
+    let s = linux_box();
+    s.run(&["shared", "list"]).ok().never(WHY);
+    let sudo = String::from_utf8(s.read("bin/sudo")).unwrap();
+    let asks = sudo.replacen("&& exit 0", "&& exit 1", 1);
+    s.stub("sudo", &asks);
+    s.run(&["shared", "list"]).ok().says(WHY);
+}
+
 /// Comparing a large file takes long enough to be taken for a hang, and the
 /// first difference settles it.
 #[test]
@@ -1409,30 +1495,4 @@ fn hfs_a_comparison_is_said_and_ends_at_the_first_difference() {
     s.run(&["shared", "put", "f", "--replace"])
         .failed("so it was left alone");
     assert!(released(&s));
-}
-
-#[test]
-fn an_empty_shared_disk_is_said_to_be_empty() {
-    const EMPTY: &str = "The shared disk is empty";
-    let s = linux_box();
-    s.run(&["shared", "list"]).ok().says(EMPTY);
-    s.file("mnt/f", "x");
-    s.run(&["shared", "list"]).ok().says(" f\n").never(EMPTY);
-    let Some(s) = hfs_box() else { return };
-    s.run(&["shared", "list"]).ok().says(EMPTY);
-    s.file("f", "x");
-    s.run(&["shared", "put", "f"]).ok();
-    s.run(&["shared", "list"]).ok().says(" f\n").never(EMPTY);
-}
-
-/// sudo asks for a password with no word of who wants it, or why.
-#[test]
-fn linux_why_sudo_is_wanted_is_said_before_it_asks() {
-    const WHY: &str = "sudo, which asks for your password";
-    let s = linux_box();
-    s.run(&["shared", "list"]).ok().never(WHY);
-    let sudo = String::from_utf8(s.read("bin/sudo")).unwrap();
-    let asks = sudo.replacen("&& exit 0", "&& exit 1", 1);
-    s.stub("sudo", &asks);
-    s.run(&["shared", "list"]).ok().says(WHY);
 }

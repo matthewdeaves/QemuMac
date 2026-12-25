@@ -90,16 +90,30 @@ fn the_fork_sizes_as_hls_prints_them() {
 }
 
 #[test]
-fn only_a_plain_standard_volume_is_for_hfsutils() {
+fn the_four_kinds_of_volume() {
     let mut start = vec![0u8; 1536];
-    assert!(!is_standard(&start));
-    start[1024..1026].copy_from_slice(b"H+");
-    assert!(!is_standard(&start));
+    let kind = |start: &[u8]| volume_kind(reads(start));
+    assert_eq!(kind(&start), Kind::Other);
+    for plus in [b"H+", b"HX"] {
+        start[1024..1026].copy_from_slice(plus);
+        assert_eq!(kind(&start), Kind::Extended);
+    }
     start[1024..1026].copy_from_slice(b"BD");
-    assert!(is_standard(&start));
+    assert_eq!(kind(&start), Kind::Standard);
     start[1148..1150].copy_from_slice(b"H+");
-    assert!(!is_standard(&start), "HFS wrapped round HFS+");
-    assert!(!is_standard(&start[..1025]));
+    assert_eq!(kind(&start), Kind::Wrapped);
+    assert_eq!(kind(&start[..1025]), Kind::Other);
+    // In a partition too, and a Standard one is taken before the others.
+    let map = ("Apple_partition_map", b"\0\0");
+    let (hfs, plus) = (("Apple_HFS", b"BD"), ("Apple_HFS", b"H+"));
+    let cased = ("Apple_HFSX", b"HX");
+    assert_eq!(kind(&partitioned(&[map, plus])), Kind::Extended);
+    assert_eq!(kind(&partitioned(&[map, cased])), Kind::Extended);
+    assert_eq!(kind(&partitioned(&[map, plus, hfs])), Kind::Standard);
+    assert_eq!(kind(&partitioned(&[map])), Kind::Other);
+    let mut wrapped = partitioned(&[map, hfs]);
+    set(&mut wrapped, 24 * 512 + 1148, b"H+");
+    assert_eq!(kind(&wrapped), Kind::Wrapped);
 }
 
 /// A disk of 512-byte blocks, read the way the program reads one.

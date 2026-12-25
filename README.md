@@ -67,7 +67,7 @@ shared disk, and boots from the CD.
 
 1. Start Drive Setup and initialise the hard disk, the **2 GB** one.
 2. The **512 MB** disk is the shared one. Initialise it too. Mac OS 7.6.1 offers no choice of
-   format; what it makes is what later systems call **Mac OS Standard**, which your computer
+   format; what it makes is what later systems call **Mac OS Standard (HFS)**, which your computer
    can read.
 3. Run the installer and choose the hard disk.
 4. Shut down from the Finder's Special menu.
@@ -117,7 +117,8 @@ starts only with a CD: its default installer, or one named with `--iso`.
 - **Hard disk**: the VM's own disk, a file in its folder under `vms/`.
 - **Shared disk**: a disk image, `shared/shared-disk.img`, that the host and every VM can
   read and write, one at a time.
-- **HFS**: the classic Mac file system. Mac OS calls it Mac OS Standard.
+- **Mac OS Standard (HFS)**: the classic Mac file system.
+- **Mac OS Extended (HFS+)**: its successor, which Mac OS X uses unless told otherwise.
 - **ROM**: a copy of the Mac's built-in start-up chip. The Quadra needs one.
 - **PRAM**: the small memory a Mac keeps settings in while switched off. For the Quadra,
   `qemumac` writes into it which disk to boot.
@@ -134,7 +135,9 @@ starts only with a CD: its default installer, or one named with `--iso`.
 - The shared disk has one user at a time. `lsof` without `sudo` sees only your own
   programs, so do not use one shared disk from two accounts.
 - `shared list`, `put` and `get` reach only the top of the shared disk, not its folders.
-- Linux does not write journaled HFS+, which Mac OS X makes by default.
+- On a macOS host the shared disk has to be Mac OS Standard (HFS): `qemumac` cannot open a
+  Mac OS Extended (HFS+) one there.
+- Linux does not write journaled Mac OS Extended (HFS+), which Mac OS X makes by default.
 - A plain copy of a classic Mac application breaks it
   ([resource forks](#resource-forks)).
 
@@ -151,7 +154,8 @@ there and what is missing, and changes nothing.
 ## The shared disk
 
 Every VM sees the shared disk. It is made blank; initialise it once inside a VM as Mac OS
-Standard (Drive Setup, or Disk Utility on Mac OS X). Then, with the VM shut down:
+Standard (HFS), with Drive Setup, or Disk Utility on Mac OS X. On a macOS host no other format
+works. Then, with the VM shut down:
 
 ```bash
 ./qemumac shared put MyApp.sit    # host to shared disk
@@ -164,21 +168,22 @@ Standard (Drive Setup, or Disk Utility on Mac OS X). Then, with the VM shut down
 All three reach only the top of the disk. For a file in a folder, move it out of the folder
 inside a VM first.
 
-`put` and `get` work the same on macOS and Linux, release the disk when
-done, and do not replace a different file of the same name unless you pass `--replace` with
-`put` (`--yes` does not answer that). `put` looks at the free room before it copies: replacing
+`put` and `get` work the same on macOS and Linux, release the disk when done, and do not
+replace a different file of the same name unless you pass `--replace` with `put`. `put` looks
+at the free room before it copies: replacing
 a file needs room for both copies. With several files, `put` stops at the first it cannot
 copy and names the ones left. `get` never replaces. Names are at most 31 characters. A name the Mac
 shows with a slash has to be changed inside a VM before `get` can copy that file.
 
-On Linux a Mac OS Standard disk is reached with `hfsutils`, without `sudo`. An HFS+ disk, or any
-disk where `hfsutils` is not installed (Debian 13 has no package), is mounted with `sudo` instead,
-which carries no resource forks. Linux does not write journaled HFS+. To turn the journal off,
+On Linux a Mac OS Standard (HFS) disk is reached with `hfsutils`, without `sudo`. A Mac OS
+Extended (HFS+) disk, or any disk where `hfsutils` is not installed (Debian 13 has no package), is mounted with `sudo`
+instead, which carries no resource forks. Linux does not write journaled Mac OS Extended
+(HFS+). To turn the journal off,
 start a Mac OS X VM, run `sudo diskutil disableJournal /Volumes/NAME` in its Terminal (NAME is
 what the Mac calls the disk), and shut down.
 
 To work on several files, mount it: `./qemumac shared mount` mounts it at `/tmp/qemu-shared`
-on Ubuntu. macOS cannot mount HFS for writing, so there it opens the disk with
+on Ubuntu. macOS cannot mount Mac OS Standard (HFS) for writing, so there it opens the disk with
 `hfsutils` (`hls`, `hcopy`). Either way, `./qemumac shared release` releases it.
 
 The shared disk is also the way to move files between VMs.
@@ -310,7 +315,7 @@ VM down, or run `./qemumac shared release`.
 is missing. `./qemumac doctor` checks. Nothing is written until it can tell.
 
 **"The shared disk is not initialised yet".** It holds only zeros. Start a VM and initialise
-it as Mac OS Standard. "Could not read the shared disk" and "holds data but no Mac OS
+it as Mac OS Standard (HFS). "Could not read the shared disk" and "holds data but no Mac OS
 volume" are different: do not initialise the disk then, the message says what to do.
 
 **"Port ... cannot be used".** Another VM or program has that port. Change `SSH_PORT` in the

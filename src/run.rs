@@ -756,7 +756,7 @@ impl Vm<'_> {
             ui::info(&format!("Creating the shared disk '{disk}' ({size})."));
             self.make_image("raw", disk, size, "SHARED_DISK_SIZE")?
                 .place()?;
-            ui::info("Initialise it as Mac OS Standard inside a VM before using it.");
+            ui::info("Initialise it as Mac OS Standard (HFS) inside a VM before using it.");
         }
         Ok(Ok(lock))
     }
@@ -828,7 +828,7 @@ impl Vm<'_> {
             "Two disks are offered: the hard disk is the {} one, the {size}M one is the shared disk.",
             self.config.hd_size
         ));
-        ui::info("Do not install onto the shared disk. Initialise it only while it is blank, as Mac OS Standard.");
+        ui::info("Do not install onto the shared disk. Initialise it only while it is blank, as Mac OS Standard (HFS).");
     }
 
     /// The VM's disks and port, taken for this start. The locks, to be kept.

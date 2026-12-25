@@ -12,7 +12,7 @@ pub fn check_name(name: &str) -> Result<()> {
     }
     if crate::macroman::composed(name).chars().count() > 31 {
         crate::fail!(
-            "'{name}' is longer than the 31 characters Mac OS Standard allows. Rename it."
+            "'{name}' is longer than the 31 characters Mac OS Standard (HFS) allows. Rename it."
         );
     }
     Ok(())
@@ -118,12 +118,47 @@ pub struct Standard {
     pub start: Vec<u8>,
 }
 
+/// What a volume is, by the Mac's own names for the two file systems.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Kind {
+    /// Mac OS Standard (HFS).
+    Standard,
+    /// Mac OS Extended (HFS+).
+    Extended,
+    /// Mac OS Extended inside a Mac OS Standard volume that holds only a note
+    /// for Macs too old to read it.
+    Wrapped,
+    Other,
+}
+
+/// From the volume's first 1536 bytes.
+fn kind_of(start: &[u8]) -> Kind {
+    match (start.get(1024..1026), start.get(1148..1150)) {
+        (Some(b"BD"), Some(b"H+")) => Kind::Wrapped,
+        (Some(b"BD"), _) => Kind::Standard,
+        (Some(b"H+" | b"HX"), _) => Kind::Extended,
+        _ => Kind::Other,
+    }
+}
+
+/// The volume a command would mean: a Mac OS Standard one where the disk has
+/// it, else the first of another kind, whole disk or partition.
+pub fn volume_kind(read: impl Fn(u64) -> Vec<u8>) -> Kind {
+    if standard_volume(&read).is_some() {
+        return Kind::Standard;
+    }
+    let mut starts = hfs_partitions(&read, b"Apple_HFS");
+    starts.push(0);
+    let mut kinds = starts.into_iter().map(|at| kind_of(&read(at)));
+    kinds.find(|k| *k != Kind::Other).unwrap_or(Kind::Other)
+}
+
 /// The volume that is the whole disk, or else the first such partition of an
 /// Apple partition map, which Drive Setup writes. `read` gives the 1536 bytes
 /// at an offset of the disk, fewer at its end.
 pub fn standard_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Standard> {
     let first = read(0);
-    if is_standard(&first) {
+    if kind_of(&first) == Kind::Standard {
         return Some(Standard {
             partition: None,
             partitions: 1,
@@ -135,7 +170,7 @@ pub fn standard_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Standard> {
     let (partition, start) = (1..)
         .zip(&starts)
         .map(|(n, &at)| (n, read(at)))
-        .find(|(_, start)| is_standard(start))?;
+        .find(|(_, start)| kind_of(start) == Kind::Standard)?;
     Some(Standard {
         partition: Some(partition),
         partitions: u32::try_from(starts.len()).unwrap_or(u32::MAX),
@@ -231,12 +266,6 @@ pub fn read_only_reason(start: &[u8]) -> Option<ReadOnly> {
     } else {
         has(JOURNALED).then_some(ReadOnly::Journaled)
     }
-}
-
-/// Whether these 1536 bytes start a Mac OS Standard volume, as opposed to HFS+
-/// inside an HFS wrapper.
-fn is_standard(start: &[u8]) -> bool {
-    start.get(1024..1026) == Some(b"BD") && start.get(1148..1150) != Some(b"H+")
 }
 
 /// Free bytes of an HFS or HFS+ volume, from the start of the volume (at least
