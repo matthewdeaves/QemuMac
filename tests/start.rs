@@ -408,6 +408,10 @@ fn a_taken_ssh_port_is_named_with_the_setting_before_any_disk() {
         .says("Change SSH_PORT in vms/p/p.conf");
     assert!(!s.exists("home/vms/p/hdd.qcow2"));
     drop(taken);
+    // A test that started a program meanwhile may hold a copy of it a moment more.
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     s.run_cd("p").ok();
 }
 
