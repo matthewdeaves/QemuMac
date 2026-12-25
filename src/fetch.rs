@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
 pub fn md5_of(path: &Path) -> Result<String> {
     let cannot = || format!("Could not read {}", path.display());
@@ -200,8 +201,21 @@ pub fn confirm_cd(url: &str, question: &str, yes: bool, refused: &str) -> Result
     ui::require_yes(question, true, yes, refused)
 }
 
-/// The size the server says the download is, following redirects.
+/// The size the server says the download is, asked once for each address:
+/// an unreachable server takes twenty seconds to say nothing.
 pub fn size_of(url: &str) -> Option<u64> {
+    static ASKED: Mutex<Vec<(String, Option<u64>)>> = Mutex::new(Vec::new());
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, size)) = asked.iter().find(|(u, _)| u == url) {
+        return *size;
+    }
+    ui::info("Asking the server how big the download is...");
+    let size = probe_size(url);
+    asked.push((url.to_string(), size));
+    size
+}
+
+fn probe_size(url: &str) -> Option<u64> {
     let args = ["-sIL", "--globoff", "--max-time", "20", "--url", url];
     let out = proc::capture("curl", args)?;
     out.stdout

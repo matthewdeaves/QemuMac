@@ -327,6 +327,22 @@ fn only_a_cd_that_is_not_there_is_asked_about() {
     assert!(!there.err.contains(warning), "{}", there.err);
 }
 
+/// The question and the room check need the size; the server is asked once,
+/// and the wait is explained before it starts.
+#[test]
+fn the_size_of_a_download_is_asked_once_and_said_first() {
+    let s = Sandbox::new();
+    s.stub(
+        "curl",
+        "#!/bin/sh\ncase $1 in -sIL) echo >> \"$HOME/asked\" ;; *) exit 23 ;; esac\n",
+    );
+    item(&s, "src", "t.iso", GOOD);
+    s.run(&["download", "t"])
+        .failed("")
+        .says("Asking the server how big the download is");
+    assert_eq!(s.read("user/asked"), b"\n");
+}
+
 #[test]
 fn shared_disk_options_do_not_go_with_other_downloads() {
     let s = Sandbox::new();

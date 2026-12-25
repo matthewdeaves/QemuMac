@@ -39,7 +39,7 @@ impl Drop for Running {
 }
 
 fn wait_for(mut done: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_mins(1);
+    let until = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < until, "timed out");
         std::thread::sleep(Duration::from_millis(20));
