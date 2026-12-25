@@ -190,12 +190,26 @@ fn radeon_missing(host: &Host, conf: &str, c: &Config, bin: &str) -> Option<Stri
     ))
 }
 
-fn require_disk_file(c: &Config) -> Result<()> {
+/// The hard disk is attached as qcow2, so anything else there is refused before
+/// a pram file or a shared disk is made for it.
+fn require_disk_file(host: &Host, conf: &str, c: &Config) -> Result<()> {
     let hd = Path::new(&c.hd_image);
-    if files::occupied(hd) && !hd.is_file() {
+    if !files::occupied(hd) {
+        return Ok(());
+    }
+    if !hd.is_file() {
         crate::fail!("HD_IMAGE is not a disk image file ({})", c.hd_image);
     }
-    Ok(())
+    if files::head(hd, 4)? == qemu::QCOW2_MAGIC {
+        return Ok(());
+    }
+    let copy = format!("{}-copy.qcow2", c.hd_image.trim_end_matches(".qcow2"));
+    crate::fail!(
+        "Config '{conf}': HD_IMAGE=\"{}\" is not a qcow2 disk image, the only kind a VM starts from. Convert a copy, which leaves the file as it is:\n  qemu-img convert -O qcow2 {} {}\nThen set HD_IMAGE to the copy.",
+        c.hd_image,
+        host.typed_path(&c.hd_image),
+        host.typed_path(&copy)
+    )
 }
 
 /// A "~user", or a "~/" inside quotes, is not expanded: the disk would be made
@@ -258,7 +272,7 @@ fn require_socket_path(host: &Host, conf: &str, c: &Config) -> Result<()> {
 fn preflight(host: &Host, conf: &str, c: &Config, bin: &str) -> Result<Option<String>> {
     require_version(bin)?;
     require_audiodev(conf, c, bin)?;
-    require_disk_file(c)?;
+    require_disk_file(host, conf, c)?;
     require_expanded(conf, c)?;
     require_socket_path(host, conf, c)?;
     Ok(window_missing(host, bin).or_else(|| radeon_missing(host, conf, c, bin)))

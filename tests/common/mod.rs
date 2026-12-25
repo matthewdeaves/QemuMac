@@ -56,8 +56,8 @@ fi
 const QEMU_IMG: &str = r#"#!/bin/sh
 case "$1" in
 --version) echo "qemu-img version 11.0.3" ;;
-map) if [ -s "$3" ]; then d=true; else d=false; fi; echo "[{\"start\":0,\"data\":$d}]" ;;
-create) : > "$4" ;;
+map) x=$(cat "$3"); if [ ${#x} -gt 4 ]; then d=true; else d=false; fi; echo "[{\"start\":0,\"data\":$d}]" ;;
+create) printf 'QFI\373' > "$4" ;;
 esac
 "#;
 
@@ -261,6 +261,11 @@ impl Sandbox {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// A qcow2 image holding this; with nothing, a blank one.
+    pub fn disk(&self, path: &str, holds: &str) {
+        self.file(path, [b"QFI\xfb", holds.as_bytes()].concat());
+    }
+
     /// vms/NAME/NAME.conf with these lines, and HD_IMAGE unless one is given.
     pub fn vm(&self, name: &str, lines: &[&str]) {
         let mut text = lines.join("\n");
@@ -273,7 +278,7 @@ impl Sandbox {
     /// A VM whose hard disk has something on it.
     pub fn installed(&self, name: &str, lines: &[&str]) {
         self.vm(name, lines);
-        self.file(&format!("home/vms/{name}/hdd.qcow2"), "system");
+        self.disk(&format!("home/vms/{name}/hdd.qcow2"), "system");
     }
 
     /// The stubs, then the real tools that are allowed.

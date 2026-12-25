@@ -20,7 +20,7 @@ is made, with a message naming the file and the setting.
 | Setting | Default | Values and meaning |
 |---|---|---|
 | `ARCH` | required | `m68k` or `ppc` |
-| `HD_IMAGE` | required | The hard disk file |
+| `HD_IMAGE` | required | The hard disk file, qcow2 (made on the first run) |
 | `MACHINE_TYPE` | `q800` (m68k), `mac99` (ppc) | QEMU machine; no other value works |
 | `RAM_SIZE` | `128M` (m68k), `512M` (ppc) | Memory: a number, then `M` or `G`. At most `1024M` (m68k), `2048M` (ppc) |
 | `HD_SIZE` | `2G` (m68k), `10G` (ppc) | Size of the hard disk when it is made: a number, such as `10G` or `1.5G`, then `K`, `M`, `G` or `T`; 1M to 2T |

@@ -244,7 +244,7 @@ fn every_start_asks_who_has_the_hard_disk() {
     for s in [Sandbox::new(), Sandbox::macos()] {
         for (name, contents) in [("used", "system"), ("empty", "")] {
             s.vm(name, &[PPC]);
-            s.file(&format!("home/vms/{name}/hdd.qcow2"), contents);
+            s.disk(&format!("home/vms/{name}/hdd.qcow2"), contents);
             let refused = |why: &str| {
                 let ran = s.run(&["run", name, "-y"]).failed(why);
                 assert!(!ran.started(), "{}", s.os);
@@ -325,7 +325,7 @@ fn two_disks_in_one_folder_share_no_pram_and_no_socket() {
     for vm in ["a", "b"] {
         let disk = format!("HD_IMAGE=\"disks/{vm}.qcow2\"");
         s.vm(vm, &["ARCH=\"m68k\"", &disk]);
-        s.file(&format!("home/disks/{vm}.qcow2"), "system");
+        s.disk(&format!("home/disks/{vm}.qcow2"), "system");
     }
     // Left by an earlier QemuMac, which gave both this one file.
     s.file("home/disks/pram.img", [7u8; 256]);
@@ -342,7 +342,11 @@ fn two_disks_in_one_folder_share_no_pram_and_no_socket() {
         "{}",
         ran.out
     );
-    assert!(ran.out.contains("unix:disks/b.qcow2.sock,"), "{}", ran.out);
+    assert!(
+        ran.out.contains("unix:path=disks/b.qcow2.sock,"),
+        "{}",
+        ran.out
+    );
     assert_eq!(s.read("home/disks/pram.img"), first, "a's was not patched");
     // From then on b has its own, whether a runs or not.
     drop(running);

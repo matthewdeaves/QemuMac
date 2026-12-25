@@ -164,7 +164,7 @@ fn a_config_may_not_point_two_things_at_one_file() {
     s.installed("b", &[M68K, "PRAM_FILE=\"vms/b/hdd.qcow2\""]);
     s.run(&["run", "b"])
         .failed("PRAM_FILE and HD_IMAGE are the same file");
-    assert_eq!(s.read("home/vms/b/hdd.qcow2"), b"system");
+    assert_eq!(s.read("home/vms/b/hdd.qcow2"), b"QFI\xfbsystem");
     s.vm("c", &[PPC, "HD_IMAGE=\"vms\""]);
     s.run(&["run", "c"]).failed("not a disk image file");
 }
@@ -199,7 +199,7 @@ fn a_first_run_downloads_the_default_installer_and_boots_it() {
     assert_eq!(isos.len(), 1);
     // Stopped before installing: the disk is still empty, so it starts again.
     s.run(&["run", "t"]).ok().says("First boot");
-    s.file("home/vms/t/hdd.qcow2", "system");
+    s.disk("home/vms/t/hdd.qcow2", "system");
     let ran = s.run(&["run", "t"]).ok().never("First boot");
     assert!(!ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"));
 }
@@ -455,12 +455,12 @@ fn a_disk_that_appears_during_the_download_is_not_used_as_new() {
 #[test]
 fn a_disk_written_or_opened_during_the_download_stops_the_start() {
     let s = meanwhile("echo theirs > \"$hd\"");
-    s.file("home/vms/t/hdd.qcow2", "");
+    s.disk("home/vms/t/hdd.qcow2", "");
     s.run(&["run", "t"])
         .failed("was written to while QemuMac was waiting");
     // Attached while waiting.
     let s = meanwhile("d=$(dirname \"$0\")/../sys/loop0/loop; mkdir -p \"$d\"; echo \"$hd\" > \"$d/backing_file\"");
-    s.file("home/vms/t/hdd.qcow2", "");
+    s.disk("home/vms/t/hdd.qcow2", "");
     s.run(&["run", "t"]).failed("already running");
 }
 
@@ -482,7 +482,7 @@ fn ctrl_c_while_a_disk_is_made_leaves_none() {
 fn a_disk_qemu_img_will_not_report_on_counts_as_used() {
     let s = Sandbox::new();
     s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
-    s.file("home/vms/t/hdd.qcow2", "");
+    s.disk("home/vms/t/hdd.qcow2", "");
     s.stub(
         "qemu-img",
         "#!/bin/sh\n[ \"$1\" = create ] && { : > \"$4\"; exit 0; }\nexit 1\n",
@@ -654,7 +654,7 @@ fn a_path_or_display_no_start_can_use_stops_before_any_disk() {
 fn a_disk_already_in_a_folder_of_that_name_is_used() {
     let s = Sandbox::new();
     s.vm("p", &[PPC, "HD_IMAGE=\"~/disk.qcow2\""]);
-    s.file("home/~/disk.qcow2", "system");
+    s.disk("home/~/disk.qcow2", "system");
     let ran = s.run(&["run", "p"]).ok();
     assert!(ran.out.contains("file=~/disk.qcow2,"), "{}", ran.out);
 }
@@ -720,7 +720,7 @@ fn a_quadra_takes_no_notice_of_ssh_port() {
 fn a_disk_with_anything_written_on_it_is_not_set_up_again() {
     let s = Sandbox::new();
     s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
-    s.file("home/vms/t/hdd.qcow2", "");
+    s.disk("home/vms/t/hdd.qcow2", "");
     s.stub(
         "qemu-img",
         "#!/bin/sh\n[ \"$1\" = create ] && { : > \"$4\"; exit 0; }\n\
@@ -735,7 +735,7 @@ fn a_socket_path_may_be_as_long_as_the_system_holds() {
     for (name, long) in [("fits", 107), ("over", 108)] {
         let disk = format!("vms/{name}/{}", "d".repeat(long - "vms/xxxx/.sock".len()));
         s.vm(name, &[PPC, &format!("HD_IMAGE=\"{disk}\"")]);
-        s.file(&format!("home/{disk}"), "system");
+        s.disk(&format!("home/{disk}"), "system");
     }
     s.run(&["run", "fits"]).ok();
     s.run(&["run", "over"]).failed("too long");
@@ -745,7 +745,7 @@ fn a_socket_path_may_be_as_long_as_the_system_holds() {
 #[test]
 fn a_config_named_by_its_file_is_the_users() {
     let s = Sandbox::new();
-    s.file("user/disk", "system");
+    s.disk("user/disk", "system");
     s.file("mine", "ARCH=\"ppc\"\nHD_IMAGE=\"$HOME/disk\"\n");
     let ran = s.run(&["run", "mine"]).ok();
     assert!(ran.out.contains(&s.text("user/disk")), "{}", ran.out);
@@ -907,4 +907,38 @@ fn a_qemu_or_a_computer_that_cannot_show_a_window_is_said_first() {
     mac.run_env(&[("DISPLAY", "")], &["run", "v"]).ok();
     mac.run_env(&[("QEMU_STUB_DISPLAYS", "sdl")], &["run", "v"])
         .failed("does not list cocoa");
+}
+
+/// Characters that mean something in a QEMU option. The "=" broke the monitor,
+/// whose path was QEMU's first, unnamed key.
+#[test]
+fn a_disk_path_with_equals_comma_and_space_reaches_qemu_whole() {
+    let s = Sandbox::new();
+    let disk = "HD_IMAGE=\"vms/v/a=b,c d.qcow2\"";
+    s.vm("v", &[PPC, disk, "SHARED_DISK=\"sh=1,2 x/s.img\""]);
+    let ran = s.run(&["run", "v"]).ok();
+    for arg in [
+        "unix:path=vms/v/a=b,,c d.qcow2.sock,server=on,wait=off",
+        "file=vms/v/a=b,,c d.qcow2,format=qcow2,detect-zeroes=on,if=none,id=hd0",
+        "file=sh=1,,2 x/s.img,format=raw,if=none,id=shared0",
+    ] {
+        assert!(ran.arg(arg), "{arg}: {}", ran.out);
+    }
+}
+
+/// Refused before anything is made: QEMU would only say so afterwards.
+#[test]
+fn a_hard_disk_that_is_not_qcow2_is_refused_with_the_way_to_convert_it() {
+    let s = Sandbox::new();
+    s.vm("v", &[PPC, "HD_IMAGE=\"vms/v/old disk.img\""]);
+    s.file("home/vms/v/old disk.img", "a raw disk");
+    s.run(&["run", "v"])
+        .failed("HD_IMAGE=\"vms/v/old disk.img\" is not a qcow2")
+        .says("v.conf")
+        .says("qemu-img convert -O qcow2")
+        .says("old disk.img-copy.qcow2");
+    assert_eq!(s.read("home/vms/v/old disk.img"), b"a raw disk");
+    assert!(!s.exists("home/shared/shared-disk.img"));
+    assert_eq!(s.names("home/vms/v"), ["old disk.img", "v.conf"]);
+    s.run(&["doctor"]).says("is not a qcow2");
 }

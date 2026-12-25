@@ -72,6 +72,9 @@ pub fn has_audiodev(help: &str, name: &str) -> bool {
     audio_backends(help).is_none_or(|list| list.iter().any(|b| b == name))
 }
 
+/// How every qcow2 image begins.
+pub const QCOW2_MAGIC: &[u8] = b"QFI\xfb";
+
 /// The display a Mac's window is drawn with.
 pub fn window_display(macos: bool) -> &'static str {
     if macos {
@@ -125,7 +128,7 @@ fn push(args: &mut Vec<String>, items: &[&str]) {
 /// The whole command line, the program first.
 pub fn command(s: &Start) -> Vec<String> {
     let mut args = vec![s.binary.to_string()];
-    let monitor = format!("unix:{},server=on,wait=off", value(s.monitor_socket));
+    let monitor = format!("unix:path={},server=on,wait=off", value(s.monitor_socket));
     push(&mut args, &["-monitor", &monitor, "-display", &display(s)]);
     match s.config.arch {
         Arch::M68k => m68k(&mut args, s),
