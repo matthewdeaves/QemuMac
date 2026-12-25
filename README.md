@@ -153,9 +153,13 @@ Standard (Drive Setup, or Disk Utility on Mac OS X). Then, with the VM shut down
 ./qemumac shared list             # what is on it
 ```
 
-Both work the same on macOS and Ubuntu (where `put` and `list` ask for `sudo`), release the disk when
+Both work the same on macOS and Linux, release the disk when
 done, and do not replace a different file of the same name unless you pass `--replace` with
 `put`. `get` never replaces. Names are at most 31 characters.
+
+On Linux a Mac OS Standard disk is reached with `hfsutils`, without `sudo`. An HFS+ disk, or any
+disk where `hfsutils` is not installed (Debian 13 has no package), is mounted with `sudo` instead,
+which carries no resource forks.
 
 To work on several files, mount it: `./qemumac shared mount` mounts it at `/tmp/qemu-shared`
 on Ubuntu. macOS cannot mount HFS for writing, so there it opens the disk with
@@ -171,9 +175,9 @@ Classic Mac files have a data fork and a resource fork, and an application is mo
   both forks, and says so.
 - `shared put` copies plain data. A file from macOS that has a resource fork is refused: pack
   it first. A Mac application is best carried to the disk as a `.sit` or MacBinary (`.bin`) file.
-- A mounted disk on Ubuntu shows only data forks. `get` uses `hfsutils` instead, on a Mac OS
-  Standard disk that you have not mounted yourself; where it cannot, it says that only the data
-  fork was copied, and refuses a file that has no data at all.
+- A mounted disk on Linux shows only data forks. Where `get` has to copy from a mount (see
+  above, or a disk you mounted yourself), it says that only the data fork was copied, and refuses
+  a file that has no data at all.
 
 To unpack inside the guest you need StuffIt Expander. With the VM shut down, run
 `./qemumac download stuffit_expander_55_img`: it lands on the shared disk as

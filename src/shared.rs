@@ -1,12 +1,13 @@
 //! The shared disk from the host: mounting it, and copying one file to or from
 //! it. It is opened only when it is known to be free, and released however the
-//! command ends. On macOS through hfsutils, on Linux through the kernel; the
-//! bytes are copied as they are on both.
+//! command ends. Through hfsutils on macOS, and on Linux for a Mac OS Standard
+//! disk where hfsutils is installed; else through a Linux loop mount. The bytes
+//! are copied as they are on every road.
 
 use crate::config::DEFAULT_SHARED_DISK;
 use crate::fail::{Context, Fail, Result};
 use crate::files::{self, Temp};
-use crate::hfs::{self, Entry};
+use crate::hfs::{self, Entry, Standard};
 use crate::host::Host;
 use crate::inuse::{disk_use, hfs_volumes, Use};
 use crate::lock::{DiskLock, Refused};
@@ -25,6 +26,15 @@ pub const HFS_TOOLS: [&str; 7] = [
 const READ_ONLY_HELP: &str = "Linux does this to a volume that was not cleanly unmounted, for \
      example after a VM was stopped without shutting down. To repair it, start a VM, let Mac OS \
      check the disk, and shut down from its menu.";
+
+/// How the disk is opened for a command.
+enum Road {
+    /// The user has mounted it: that mount is used, and left.
+    Mounted,
+    /// No sudo, and resource forks are kept.
+    Hfsutils,
+    Mount,
+}
 
 /// The shared disk this command works on, and how to name it to the user.
 pub struct Shared<'a> {
@@ -147,17 +157,47 @@ impl<'a> Shared<'a> {
 
     // ---- macOS: hfsutils ------------------------------------------------
 
+    /// The one place that chooses the road, with the Mac OS Standard volume on
+    /// the disk if it has one.
+    fn road(&self) -> (Road, Option<Standard>) {
+        let volume =
+            hfs::standard_volume(|at| files::part(self.path(), at, 1536).unwrap_or_default());
+        let tools = || HFS_TOOLS.iter().all(|t| proc::which(t).is_some());
+        let road = if !self.host.macos && self.mounted() {
+            Road::Mounted
+        } else if self.host.macos || (volume.is_some() && tools()) {
+            Road::Hfsutils
+        } else {
+            Road::Mount
+        };
+        (road, volume)
+    }
+
     /// Open with hfsutils. Refuses when hfsutils already has a volume open:
     /// releasing ours would leave the user's no longer current. True when the
     /// disk can only be read.
-    fn hfs_mount(&self) -> Result<bool> {
+    fn hfs_mount(&self, volume: Option<&Standard>) -> Result<bool> {
         proc::require(&HFS_TOOLS)?;
         self.require_free()?;
         if capture("hpwd", [""; 0]).is_some_and(|o| o.ok()) {
             ui::error("hfsutils already has a volume of yours open, which is left alone.");
             return Err(Fail::new("Release it, then retry: humount"));
         }
-        match capture("hmount", [&self.disk]) {
+        let mut args = vec![self.disk.clone()];
+        if let Some(Standard {
+            partition: Some(n),
+            partitions,
+            ..
+        }) = volume
+        {
+            if *partitions > 1 {
+                ui::info(&format!(
+                    "The disk has {partitions} partitions: using partition {n}."
+                ));
+            }
+            args.push(n.to_string());
+        }
+        match capture("hmount", &args) {
             Some(o) if o.ok() => Ok(o.all().contains("\" (locked)")),
             o => Err(self.mount_failure(
                 &o.map_or("hmount did not run".into(), |o| o.all()),
@@ -232,23 +272,12 @@ impl<'a> Shared<'a> {
         }
     }
 
-    /// Whether file names go to the disk as Mac OS Roman bytes: hfsutils takes
-    /// them so, and so does Linux for Mac OS Standard unless it was mounted to
-    /// translate. HFS+ takes text as it is.
-    fn mac_roman_names(&self) -> bool {
-        self.host.macos
-            || self.mount_entry().is_some_and(|(_, kind, options)| {
-                kind == "hfs" && !options.split(',').any(|o| o.starts_with("iocharset="))
-            })
-    }
-
-    /// `name` as the disk is given it.
-    fn disk_name(&self, name: &str) -> Result<OsString> {
-        if self.mac_roman_names() {
-            Ok(OsString::from_vec(macroman::encode(name)?))
-        } else {
-            Ok(name.into())
-        }
+    /// Whether what is mounted takes names as Mac OS Roman bytes: Linux does so
+    /// for Mac OS Standard unless it was mounted to translate.
+    fn mount_is_roman(&self) -> bool {
+        self.mount_entry().is_some_and(|(_, kind, options)| {
+            kind == "hfs" && !options.split(',').any(|o| o.starts_with("iocharset="))
+        })
     }
 
     fn require_own_mount(&self) -> Result<()> {
@@ -349,7 +378,7 @@ impl<'a> Shared<'a> {
         if self.host.macos {
             let _lock = self.lock()?;
             ui::info(&format!("Opening shared disk with hfsutils: {}", self.disk));
-            let locked = self.hfs_mount()?;
+            let locked = self.hfs_mount(self.road().1.as_ref())?;
             ui::success("Shared disk mounted via hfsutils");
             if locked {
                 ui::error("It can only be read (is the file write-protected?).");
@@ -380,7 +409,7 @@ impl<'a> Shared<'a> {
             self.host.mount_point.display()
         ));
         ui::info(&format!(
-            "Linux shows only the data fork of a file there; copy applications off with: {}",
+            "Linux shows only the data fork of a file there. To copy an application off, release the disk, then run: {}",
             self.command("get NAME")
         ));
         ui::info(&format!(
@@ -439,60 +468,22 @@ impl<'a> Shared<'a> {
     }
 
     pub fn list(&self) -> Result<()> {
-        if self.host.macos {
-            proc::require(&["hls"])?;
-            let current = hfs_volumes().is_ok_and(|v| {
+        // A volume of ours that the user holds open is read as it is.
+        let current = proc::which("hls").is_some()
+            && hfs_volumes().is_ok_and(|v| {
                 v.iter()
                     .any(|v| v.current && files::same_file(Path::new(&v.path), self.path()))
             });
-            if current {
-                return self.print_listing();
-            }
+        if current {
+            return list_volume();
         }
-        let session = self.open(false)?;
-        self.print_listing()?;
+        let session = self.open()?;
+        session.list()?;
         session.close()
     }
 
-    /// What is on the open disk, its names as text.
-    fn print_listing(&self) -> Result<()> {
-        let failed = || "Could not list the shared disk".to_string();
-        let mut command = Command::new(if self.host.macos { "hls" } else { "ls" });
-        command.arg("-la");
-        if !self.host.macos {
-            // Dates in English, so that only names need decoding.
-            command.arg(&self.host.mount_point).env("LC_ALL", "C");
-        }
-        if !self.mac_roman_names() {
-            if !proc::run(&mut command)?.success() {
-                return Err(Fail::new(failed()));
-            }
-            return Ok(());
-        }
-        let out = command.output().context(failed)?;
-        let _ = std::io::stderr().write_all(&out.stderr);
-        if !out.status.success() {
-            return Err(Fail::new(failed()));
-        }
-        let text = macroman::decode(&out.stdout);
-        std::io::stdout().write_all(text.as_bytes()).context(failed)
-    }
-
-    /// On Linux, open a Mac OS Standard disk with hfsutils, which sees the
-    /// resource forks a mount does not. Nothing is said if it cannot.
-    fn open_standard(&self) -> Result<bool> {
-        let standard = files::head(self.path(), 1536).is_ok_and(|h| hfs::is_standard(&h));
-        if !standard || HFS_TOOLS.iter().any(|t| proc::which(t).is_none()) {
-            return Ok(false);
-        }
-        self.require_free()?;
-        Ok(!capture("hpwd", [""; 0]).is_some_and(|o| o.ok())
-            && capture("hmount", [&self.disk]).is_some_and(|o| o.ok()))
-    }
-
-    /// Lock the disk and open it, for one command. `reading`: nothing will be
-    /// written to it.
-    fn open(&self, reading: bool) -> Result<Session<'_>> {
+    /// Lock the disk and open it, for one command.
+    fn open(&self) -> Result<Session<'_>> {
         // Before the lock, which would make a folder for a mistyped --disk.
         self.require_disk()?;
         let guard = proc::interruptible();
@@ -500,27 +491,36 @@ impl<'a> Shared<'a> {
         let mut session = Session {
             shared: self,
             release: false,
-            hfs: self.host.macos,
+            via: Via::Mount { roman: false },
             read_only: false,
             lock,
             _guard: guard,
         };
-        if self.host.macos {
-            session.read_only = self.hfs_mount()?;
-            session.release = true;
-        } else if self.mounted() {
-            // A disk the user has mounted is used, and left mounted.
-            self.require_own_mount()?;
-            ui::info(&format!(
-                "The shared disk is already mounted at {}",
-                self.host.mount_point.display()
-            ));
-        } else if reading && self.open_standard()? {
-            session.hfs = true;
-            session.release = true;
-        } else {
-            self.linux_mount(&session.lock, true)?;
-            session.release = true;
+        match self.road() {
+            (Road::Hfsutils, volume) => {
+                session.read_only = self.hfs_mount(volume.as_ref())?;
+                session.via = Via::Hfsutils;
+                session.release = true;
+            }
+            (Road::Mounted, _) => {
+                self.require_own_mount()?;
+                ui::info(&format!(
+                    "The shared disk is already mounted at {}",
+                    self.host.mount_point.display()
+                ));
+            }
+            (Road::Mount, volume) => {
+                if volume.is_some() {
+                    ui::info("Without hfsutils the disk is mounted with sudo, which carries no resource forks.");
+                }
+                self.linux_mount(&session.lock, true)?;
+                session.release = true;
+            }
+        }
+        if session.via != Via::Hfsutils {
+            session.via = Via::Mount {
+                roman: self.mount_is_roman(),
+            };
         }
         Ok(session)
     }
@@ -528,7 +528,7 @@ impl<'a> Shared<'a> {
     /// Whether the disk can hold a file of this name.
     fn check_name(&self, name: &str) -> Result<()> {
         hfs::check_name(name)?;
-        if self.host.macos {
+        if matches!(self.road().0, Road::Hfsutils) {
             macroman::encode(name)?;
         }
         Ok(())
@@ -539,15 +539,18 @@ impl<'a> Shared<'a> {
         self.check_name(name)?;
         self.require_disk()?;
         self.require_volume()?;
-        if !self.host.macos && self.mounted() {
-            return self.require_own_mount();
-        }
-        if self.host.macos {
-            proc::require(&HFS_TOOLS)?;
+        let (road, volume) = self.road();
+        match road {
+            Road::Mounted => return self.require_own_mount(),
+            Road::Hfsutils => proc::require(&HFS_TOOLS)?,
+            Road::Mount => {}
         }
         self.require_free()?;
-        if let (Some(size), Some(free)) = (size, hfs::free_bytes(&files::head(self.path(), 1536)?))
-        {
+        let start = match volume {
+            Some(volume) => volume.start,
+            None => files::head(self.path(), 1536)?,
+        };
+        if let (Some(size), Some(free)) = (size, hfs::free_bytes(&start)) {
             if size > free {
                 crate::fail!(
                     "The download is {} MB and the shared disk has {} MB free. Make room inside a VM, then run this again.",
@@ -582,8 +585,8 @@ impl<'a> Shared<'a> {
             );
         }
         // A copy says one or two lines.
-        let session = self.open(false)?;
-        let same = if self.host.macos {
+        let session = self.open()?;
+        let same = if session.via == Via::Hfsutils {
             session.put_hfs(file, name, replace, yes)?
         } else {
             session.put_mounted(file, name, replace, yes)?
@@ -601,7 +604,7 @@ impl<'a> Shared<'a> {
     /// replaced.
     pub fn get(&self, name: &str, folder: &Path) -> Result<()> {
         hfs::check_name(name)?;
-        let session = self.open(true)?;
+        let session = self.open()?;
         let temp = Temp::folder(folder)?;
         let copy = temp.path.join("file");
         ui::info(&format!("Copying '{name}' from the shared disk..."));
@@ -750,12 +753,21 @@ fn folder_in_the_way(name: &str) -> Fail {
     ))
 }
 
+/// How an open disk is reached.
+#[derive(Clone, Copy, PartialEq)]
+enum Via {
+    Hfsutils,
+    Mount {
+        /// File names are Mac OS Roman bytes there, not text.
+        roman: bool,
+    },
+}
+
 /// The disk, open for one command. Dropping releases what was opened here.
 struct Session<'a> {
     shared: &'a Shared<'a>,
     release: bool,
-    /// Open with hfsutils, not as a mount.
-    hfs: bool,
+    via: Via,
     read_only: bool,
     lock: DiskLock,
     _guard: proc::Interruptible,
@@ -766,7 +778,7 @@ impl Session<'_> {
         if !std::mem::take(&mut self.release) {
             return true;
         }
-        if self.hfs {
+        if self.via == Via::Hfsutils {
             self.shared.hfs_release()
         } else {
             self.shared.linux_umount()
@@ -785,11 +797,30 @@ impl Session<'_> {
     }
 
     fn mounted_path(&self, name: &str) -> Result<PathBuf> {
-        Ok(self
-            .shared
-            .host
-            .mount_point
-            .join(self.shared.disk_name(name)?))
+        Ok(self.shared.host.mount_point.join(self.disk_name(name)?))
+    }
+
+    /// `name` as the disk is given it.
+    fn disk_name(&self, name: &str) -> Result<OsString> {
+        if let Via::Hfsutils | Via::Mount { roman: true } = self.via {
+            Ok(OsString::from_vec(macroman::encode(name)?))
+        } else {
+            Ok(name.into())
+        }
+    }
+
+    /// Print what is on the disk.
+    fn list(&self) -> Result<()> {
+        let Via::Mount { roman } = self.via else {
+            return list_volume();
+        };
+        let mut command = Command::new("ls");
+        // Dates in English, so that only names need decoding.
+        command
+            .arg("-la")
+            .arg(&self.shared.host.mount_point)
+            .env("LC_ALL", "C");
+        print_listing(command, roman)
     }
 
     fn put_mounted(&self, file: &Path, name: &str, replace: bool, yes: bool) -> Result<bool> {
@@ -839,7 +870,7 @@ impl Session<'_> {
         if self.read_only {
             crate::fail!("The shared disk can only be read (is the file write-protected?), so nothing was copied.");
         }
-        let disk_name = self.shared.disk_name(name)?;
+        let disk_name = self.disk_name(name)?;
         let escaped = OsString::from_vec(hfs::path_of(disk_name.as_bytes()));
         let there = Self::entry(&escaped)?;
         if there == Entry::Folder {
@@ -888,8 +919,8 @@ impl Session<'_> {
                 self.shared.command("list")
             ))
         };
-        if self.hfs {
-            let disk_name = self.shared.disk_name(name)?;
+        if self.via == Via::Hfsutils {
+            let disk_name = self.disk_name(name)?;
             let escaped = OsString::from_vec(hfs::path_of(disk_name.as_bytes()));
             match Self::entry(&escaped)? {
                 Entry::None => return Err(missing()),
@@ -933,6 +964,31 @@ impl Drop for Session<'_> {
             ));
         }
     }
+}
+
+/// The volume hfsutils has current.
+fn list_volume() -> Result<()> {
+    let mut command = Command::new("hls");
+    command.arg("-la");
+    print_listing(command, true)
+}
+
+/// Run a listing, its names as text.
+fn print_listing(mut command: Command, roman: bool) -> Result<()> {
+    let failed = || "Could not list the shared disk".to_string();
+    if !roman {
+        if !proc::run(&mut command)?.success() {
+            return Err(Fail::new(failed()));
+        }
+        return Ok(());
+    }
+    let out = command.output().context(failed)?;
+    let _ = std::io::stderr().write_all(&out.stderr);
+    if !out.status.success() {
+        return Err(Fail::new(failed()));
+    }
+    let text = macroman::decode(&out.stdout);
+    std::io::stdout().write_all(text.as_bytes()).context(failed)
 }
 
 /// `mode`: -r for the data fork alone, -m for MacBinary.

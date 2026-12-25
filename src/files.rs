@@ -4,7 +4,7 @@
 use crate::fail::{Context, Fail, Result};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -151,9 +151,17 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The first `n` bytes, fewer if the file is shorter.
 pub fn head(path: &Path, n: u64) -> Result<Vec<u8>> {
+    part(path, 0, n)
+}
+
+/// `n` bytes from `start` on, fewer if the file ends before.
+pub fn part(path: &Path, start: u64, n: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|f| f.take(n).read_to_end(&mut bytes))
+        .and_then(|mut f| {
+            f.seek(SeekFrom::Start(start))?;
+            f.take(n).read_to_end(&mut bytes)
+        })
         .context(|| format!("Could not read {}", path.display()))?;
     Ok(bytes)
 }

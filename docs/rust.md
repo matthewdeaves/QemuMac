@@ -54,11 +54,20 @@ counts as free.
 Versions are exact and `Cargo.lock` is in git. No async runtime and no argument
 parsing crate. Downloads use the system `curl`: macOS ships it, the database has
 `ftp://` addresses that the small Rust HTTP crates cannot fetch, and it keeps TLS
-and certificates the job of the operating system. HFS disks stay with
-`hfsutils` (macOS) and the kernel's mount (Linux); no small, trusted crate
+and certificates the job of the operating system. No small, trusted crate
 writes HFS. A user needs: QEMU 8.2 or later, `curl`, `lsof` or `fuser`
-(Linux), and `hfsutils` (macOS, for the shared disk). `qemumac install` adds
-them.
+(Linux), and for the shared disk `hfsutils` (macOS; Linux can do without).
+`qemumac install` adds them.
+
+## The road to the shared disk
+
+`Shared::road` alone chooses it, and the open disk knows how its names are encoded.
+
+1. macOS: `hfsutils`.
+2. Linux, a Mac OS Standard disk (whole or partitioned) with `hfsutils` installed: `hfsutils` for `put`, `list` and `get`. No sudo, both forks read, Mac OS Roman names.
+3. Linux otherwise (HFS+, or no `hfsutils`, as on Debian 13): a loop mount with sudo, which carries data forks only.
+4. A disk you have mounted yourself is used as it is, and left mounted.
+5. On every road: opened only when nothing else has it, released when the command ends.
 
 ## Which module replaces what
 

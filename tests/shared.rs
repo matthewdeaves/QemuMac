@@ -37,6 +37,36 @@ fn hfs_box() -> Option<Sandbox> {
     }
 }
 
+/// The same with a partition map and one HFS partition, as Drive Setup makes a
+/// disk.
+fn partitioned_box() -> Option<Sandbox> {
+    let s = hfs_box()?;
+    let blocks: u32 = 8192;
+    let mut disk = vec![0u8; blocks as usize * 512];
+    disk[..2].copy_from_slice(b"ER");
+    disk[2..4].copy_from_slice(&512u16.to_be_bytes());
+    let entries = [
+        (1u32, 63, "Apple_partition_map"),
+        (64, blocks - 64, "Apple_HFS"),
+    ];
+    for (i, (start, size, kind)) in entries.into_iter().enumerate() {
+        let entry = &mut disk[(i + 1) * 512..(i + 2) * 512];
+        entry[..2].copy_from_slice(b"PM");
+        for (at, value) in [(4, 2), (8, start), (12, size), (84, size), (88, 0x33)] {
+            entry[at..at + 4].copy_from_slice(&u32::to_be_bytes(value));
+        }
+        entry[48..48 + kind.len()].copy_from_slice(kind.as_bytes());
+    }
+    s.file(DISK, disk);
+    let done = Command::new("hformat")
+        .arg(s.path(DISK))
+        .arg("1")
+        .env("HOME", s.path("tmp"))
+        .output();
+    assert!(done.unwrap().status.success(), "hformat of a partition");
+    Some(s)
+}
+
 /// hfsutils has nothing open: ~/.hcwd is absent or names no volume.
 fn released(s: &Sandbox) -> bool {
     match fs::read_to_string(s.path("user/.hcwd")) {
@@ -291,7 +321,9 @@ fn a_copy_onto_the_disk_says_one_or_two_lines() {
     for _ in 0..2 {
         let ran = s.run(&["shared", "put", "f"]).ok();
         let said = format!("{}{}", ran.out, ran.err);
-        assert_eq!(lines(ran), 1, "{said}");
+        // The copy, and what a mount without hfsutils loses.
+        assert!(said.contains("carries no resource forks"), "{said}");
+        assert_eq!(lines(ran), 2, "{said}");
     }
     s.run(&["shared", "mount"]).ok();
     assert_eq!(lines(s.run(&["shared", "put", "f"]).ok()), 2);
@@ -334,6 +366,12 @@ fn no_shared_disk_yet() {
 /// mount folder itself.
 fn linux_box() -> Sandbox {
     let s = Sandbox::new();
+    // This is the road for a computer without hfsutils.
+    for tool in [
+        "hmount", "hpwd", "humount", "hls", "hcopy", "hdel", "hrename",
+    ] {
+        let _ = fs::remove_file(s.path("tools").join(tool));
+    }
     s.file(DISK, mac_disk());
     let root = s.root.display().to_string();
     s.stub(
@@ -936,13 +974,13 @@ fn hfs_replacing_an_application_says_what_would_be_lost() {
 #[test]
 fn linux_an_application_comes_off_a_standard_disk_whole() {
     let Some(hfs_made) = hfs_box() else { return };
-    let s = linux_box();
-    s.file(DISK, hfs_made.read(DISK));
+    // No sudo is there to be called, so nothing can be mounted.
+    let mut s = hfs_made;
+    s.os = "linux";
     put_app(&s);
     s.run(&["shared", "get", "App"]).ok().says("App.bin");
     resource_fork_came_back(&s);
     assert!(released(&s));
-    assert_eq!(sudo_log(&s), "", "nothing was mounted");
 }
 
 #[test]
@@ -964,6 +1002,26 @@ fn macos_a_file_with_a_resource_fork_is_not_put_without_it() {
     s.file("f", "data");
     fs::write(s.path("f").join("..namedfork/rsrc"), "resources").unwrap();
     s.run(&["shared", "put", "f"]).failed("has a resource fork");
+}
+
+/// No sudo is there to be called: nothing can be mounted.
+#[test]
+fn a_standard_disk_needs_no_mount_on_linux_partitioned_or_not() {
+    for disk in [hfs_box(), partitioned_box()] {
+        let Some(mut s) = disk else { return };
+        s.os = "linux";
+        s.file("Café", "crème");
+        s.run(&["shared", "put", "Café"])
+            .ok()
+            .says("Copied")
+            .never("partitions");
+        s.run(&["shared", "list"]).ok().says("Café");
+        fs::remove_file(s.path("Café")).unwrap();
+        s.run(&["shared", "get", "Café"]).ok();
+        assert_eq!(s.read("Café"), "crème".as_bytes());
+        assert!(released(&s));
+        s.run(&["shared", "put", "Café-€-中"]).failed("cannot hold");
+    }
 }
 
 #[test]

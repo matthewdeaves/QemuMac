@@ -104,3 +104,50 @@ fn only_a_plain_standard_volume_is_for_hfsutils() {
     assert!(!is_standard(&start), "HFS wrapped round HFS+");
     assert!(!is_standard(&start[..1025]));
 }
+
+/// A disk with a partition map: each entry's type, and what its volume starts
+/// with.
+fn partitioned(entries: &[(&str, &[u8; 2])]) -> Vec<u8> {
+    let mut disk = vec![0u8; (16 + 8 * entries.len()) * 512];
+    disk[..2].copy_from_slice(b"ER");
+    for (i, (kind, signature)) in entries.iter().enumerate() {
+        let start = 16 + 8 * i;
+        let entry = &mut disk[(i + 1) * 512..];
+        entry[..2].copy_from_slice(b"PM");
+        let count = u32::try_from(entries.len()).unwrap();
+        entry[4..8].copy_from_slice(&count.to_be_bytes());
+        entry[8..12].copy_from_slice(&u32::try_from(start).unwrap().to_be_bytes());
+        entry[48..48 + kind.len()].copy_from_slice(kind.as_bytes());
+        disk[start * 512 + 1024..][..2].copy_from_slice(*signature);
+    }
+    disk
+}
+
+fn found(disk: &[u8]) -> Option<(Option<u32>, u32)> {
+    let read = |at: u64| {
+        let from = usize::try_from(at).unwrap().min(disk.len());
+        disk[from..disk.len().min(from + 1536)].to_vec()
+    };
+    standard_volume(read).map(|v| (v.partition, v.partitions))
+}
+
+#[test]
+fn the_standard_volume_of_a_disk() {
+    let mut whole = vec![0u8; 1536];
+    assert_eq!(found(&whole), None);
+    whole[1024..1026].copy_from_slice(b"BD");
+    assert_eq!(found(&whole), Some((None, 1)));
+    let map = ("Apple_partition_map", b"\0\0");
+    let hfs = ("Apple_HFS", b"BD");
+    let plus = ("Apple_HFS", b"H+");
+    assert_eq!(found(&partitioned(&[map, hfs])), Some((Some(1), 1)));
+    // Numbered as hmount counts them: among the HFS partitions alone.
+    let free = ("Apple_Free", b"BD");
+    assert_eq!(
+        found(&partitioned(&[map, free, plus, hfs])),
+        Some((Some(2), 2))
+    );
+    assert_eq!(found(&partitioned(&[map, hfs, hfs])), Some((Some(1), 2)));
+    assert_eq!(found(&partitioned(&[map, plus])), None);
+    assert_eq!(found(b"ER"), None);
+}
