@@ -150,6 +150,31 @@ fn a_local_source_build_records_what_was_built() {
     assert!(s.exists("home/qemu-source"), "kept");
 }
 
+/// A feature is asked for when pkg-config has its library, and BUILD_INFO
+/// says which file was built and when.
+#[test]
+fn a_build_asks_for_what_is_there_and_records_what_it_made() {
+    let s = box_with_tools("linux", STABLE);
+    s.stub(
+        "pkg-config",
+        "#!/bin/sh\ncase $2 in gnutls|libpulse) exit 0 ;; esac\nexit 1\n",
+    );
+    s.stub("sha256sum", "#!/bin/sh\necho \"cafe01  $1\"\n");
+    s.stub("date", "#!/bin/sh\necho 2026-01-31T12:00:00Z\n");
+    s.run(&["install", "--method", "stable", "--location", "local", "-y"])
+        .ok();
+    let log = log(&s);
+    assert!(
+        log.contains("--enable-gnutls") && !log.contains("--enable-png"),
+        "{log}"
+    );
+    assert!(log.contains("--audio-drv-list=alsa,pa\n"), "{log}");
+    assert_eq!(
+        String::from_utf8(s.read("no-qemu/BUILD_INFO")).unwrap(),
+        format!("commit={STABLE}\nsha256=cafe01\nbuilt=2026-01-31T12:00:00Z\n")
+    );
+}
+
 #[test]
 fn a_global_build_installs_with_sudo() {
     let s = box_with_tools("linux", STABLE);
