@@ -277,14 +277,26 @@ fn a_disk_that_holds_something_else_is_not_to_be_initialised() {
     }
 }
 
+/// Whether permissions refused it. They do not stop root, and then nothing was
+/// tested, which a run that must test everything does not let pass.
+fn refused(opened: &std::io::Result<File>) -> bool {
+    if opened.is_ok() {
+        assert!(
+            std::env::var_os("QEMUMAC_TEST_NEEDS_HFS").is_none(),
+            "permissions stop nobody here: run the tests as an ordinary user"
+        );
+        eprintln!("skipped: permissions stop nobody here (root)");
+    }
+    opened.is_err()
+}
+
 #[test]
 fn a_disk_that_cannot_be_read_is_never_called_unformatted() {
     let s = hmount_refuses();
     s.file(DISK, mac_disk());
     let mode = |m| fs::set_permissions(s.path(DISK), fs::Permissions::from_mode(m)).unwrap();
     mode(0o000);
-    // Permissions do not stop root.
-    if File::open(s.path(DISK)).is_err() {
+    if refused(&File::open(s.path(DISK))) {
         for args in USES {
             s.run(args)
                 .failed("Could not read the shared disk")
@@ -297,7 +309,7 @@ fn a_disk_that_cannot_be_read_is_never_called_unformatted() {
     s.file("shut/disk", mac_disk());
     let shut = |m| fs::set_permissions(s.path("shut"), fs::Permissions::from_mode(m)).unwrap();
     shut(0o000);
-    if File::open(s.path("shut/disk")).is_err() {
+    if refused(&File::open(s.path("shut/disk"))) {
         s.run(&["shared", "mount", "--disk", "shut/disk"])
             .failed("Could not read the shared disk")
             .never("not found");
@@ -311,11 +323,7 @@ fn hfs_a_write_protected_disk_is_not_written_to() {
     let mode = |m| fs::set_permissions(s.path(DISK), fs::Permissions::from_mode(m)).unwrap();
     mode(0o400);
     s.file("f", "x");
-    if fs::OpenOptions::new()
-        .write(true)
-        .open(s.path(DISK))
-        .is_err()
-    {
+    if refused(&fs::OpenOptions::new().write(true).open(s.path(DISK))) {
         s.run(&["shared", "put", "f"])
             .failed("can only be read")
             .says("nothing was copied");
