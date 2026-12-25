@@ -41,6 +41,29 @@ impl Arch {
     }
 }
 
+/// The display card of a VM.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Card {
+    Std,
+    Radeon,
+}
+
+impl Card {
+    pub fn parse(s: &str) -> Option<Card> {
+        match s {
+            "std" => Some(Card::Std),
+            "radeon9700" => Some(Card::Radeon),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Card::Std => "std",
+            Card::Radeon => "radeon9700",
+        }
+    }
+}
+
 type Check = fn(&str) -> bool;
 
 /// Name, m68k default, ppc default ("" is none), the check on a value and how a
@@ -97,7 +120,7 @@ const SETTINGS: &[(&str, &str, &str, Check, &str)] = &[
         "DISPLAY_GPU",
         "std",
         "std",
-        |v| v == "std" || v == "radeon9700",
+        |v| Card::parse(v).is_some(),
         "std or radeon9700",
     ),
     ("KEYBOARD_SWAP_OPT_CMD", "false", "false", boolean, BOOLEANS),
@@ -402,7 +425,7 @@ pub struct Config {
     pub display_zoom: bool,
     pub display_smooth: bool,
     pub display_fullscreen: bool,
-    pub radeon: bool,
+    pub card: Card,
     pub swap_opt_cmd: bool,
     pub audio_backend: String,
     pub ssh_port: String,
@@ -491,7 +514,8 @@ pub fn load(conf: &str, text: &str, home: &str) -> Result<Config> {
         display_zoom: on("DISPLAY_ZOOM"),
         display_smooth: on("DISPLAY_SMOOTH"),
         display_fullscreen: on("DISPLAY_FULLSCREEN"),
-        radeon: get("DISPLAY_GPU") == "radeon9700",
+        // The table's check has let only a card's name through.
+        card: Card::parse(&get("DISPLAY_GPU")).unwrap_or(Card::Std),
         swap_opt_cmd: on("KEYBOARD_SWAP_OPT_CMD"),
         audio_backend: get("AUDIO_BACKEND"),
         ssh_port: get("SSH_PORT"),
@@ -559,9 +583,10 @@ fn check_agreement(conf: &str, c: &Config) -> Result<()> {
     {
         crate::fail!("Config '{conf}': HD_SCSI_ID, CD_SCSI_ID and SHARED_SCSI_ID must differ");
     }
-    if c.radeon && c.arch != Arch::Ppc {
+    if c.card == Card::Radeon && c.arch != Arch::Ppc {
         crate::fail!(
-            "Config '{conf}' sets DISPLAY_GPU=\"radeon9700\", a PowerMac G4 card, on ARCH=\"{}\"",
+            "Config '{conf}' sets DISPLAY_GPU=\"{}\", a PowerMac G4 card, on ARCH=\"{}\"",
+            c.card.name(),
             c.arch.name()
         );
     }
@@ -581,7 +606,7 @@ pub fn line(name: &str, value: &str) -> String {
 pub struct NewVm<'a> {
     pub name: &'a str,
     pub arch: Arch,
-    pub radeon: bool,
+    pub card: Card,
     pub installer: Option<&'a str>,
     pub description: &'a str,
     /// Three random bytes for the MAC address.
@@ -621,8 +646,12 @@ pub fn write(vm: &NewVm) -> String {
     out += "# Resizable window that scales the guest display (macOS only).\n";
     out += &default("DISPLAY_ZOOM");
     if arch == Arch::Ppc {
-        out += "# Display card: \"std\" or \"radeon9700\" (needs the Radeon build, on macOS).\n";
-        out += &line("DISPLAY_GPU", if vm.radeon { "radeon9700" } else { "std" });
+        out += &format!(
+            "# Display card: \"{}\" or \"{}\" (needs the Radeon build, on macOS).\n",
+            Card::Std.name(),
+            Card::Radeon.name()
+        );
+        out += &line("DISPLAY_GPU", vm.card.name());
     }
     if let Some(key) = vm.installer {
         out += &line("DEFAULT_INSTALLER", key);

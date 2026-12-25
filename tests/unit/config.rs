@@ -103,7 +103,8 @@ fn defaults_fill_what_is_not_said() {
     assert_eq!(c.display_res, "1024x768x32");
     assert_eq!(c.mac_address, "");
     assert_eq!((c.hd_scsi_id, c.cd_scsi_id, c.shared_scsi_id), (6, 3, 4));
-    assert!(c.display_zoom && !c.display_smooth && !c.display_fullscreen && !c.radeon);
+    assert!(c.display_zoom && !c.display_smooth && !c.display_fullscreen);
+    assert_eq!(c.card, Card::Std);
 
     let c = load("c.conf", "ARCH=m68k\nHD_IMAGE=disk", HOME).unwrap();
     assert_eq!(c.machine_type, "q800");
@@ -224,15 +225,15 @@ fn what_qemu_would_refuse_later_is_refused_first() {
 
 #[test]
 fn a_written_config_reads_back() {
-    for (arch, radeon, installer) in [
-        (Arch::M68k, false, None),
-        (Arch::Ppc, true, Some("macos_x_tiger")),
+    for (arch, card, installer) in [
+        (Arch::M68k, Card::Std, None),
+        (Arch::Ppc, Card::Radeon, Some("macos_x_tiger")),
     ] {
         let description = "it's a \"test\" $HOME `x` \\ done";
         let text = write(&NewVm {
             name: "My Mac",
             arch,
-            radeon,
+            card,
             installer,
             description,
             mac_tail: [1, 2, 255],
@@ -240,7 +241,7 @@ fn a_written_config_reads_back() {
         let c = load("c.conf", &text, HOME).expect(&text);
         assert_eq!(crate::config::description(&text), description);
         assert_eq!(c.hd_image, "vms/My Mac/hdd.qcow2");
-        assert_eq!(c.radeon, radeon);
+        assert_eq!(c.card, card);
         assert_eq!(c.default_installer, installer.unwrap_or(""));
         assert!(c.mac_address.ends_with(":01:02:ff"), "{}", c.mac_address);
     }

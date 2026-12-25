@@ -1,6 +1,6 @@
 //! Creating a VM: its folder and config. No disk is made until it first runs.
 
-use crate::config::{self, Arch, NewVm};
+use crate::config::{self, Arch, Card, NewVm};
 use crate::db::Database;
 use crate::fail::{Context, Result};
 use crate::files::{self, Temp};
@@ -31,7 +31,7 @@ fn check_name(name: &str) -> Result<()> {
 struct Answers {
     arch: Arch,
     installer: Option<String>,
-    radeon: bool,
+    card: Card,
 }
 
 /// Everything from the options; with --arch nothing is asked.
@@ -39,11 +39,15 @@ fn from_options(db: &Database, o: &Options, arch: &str) -> Result<Answers> {
     let Some(arch) = Arch::parse(arch) else {
         crate::fail!("--arch must be m68k or ppc");
     };
-    let radeon = match o.gpu.as_deref() {
-        Some("std" | "radeon9700") if arch != Arch::Ppc => crate::fail!("--gpu needs --arch ppc"),
-        None | Some("std") => false,
-        Some("radeon9700") => true,
-        Some(_) => crate::fail!("--gpu must be std or radeon9700"),
+    let card = match o.gpu.as_deref().map(Card::parse) {
+        None => Card::Std,
+        Some(Some(_)) if arch != Arch::Ppc => crate::fail!("--gpu needs --arch ppc"),
+        Some(Some(card)) => card,
+        Some(None) => crate::fail!(
+            "--gpu must be {} or {}",
+            Card::Std.name(),
+            Card::Radeon.name()
+        ),
     };
     let installer = match o.installer.as_deref() {
         None | Some("none") => None,
@@ -57,7 +61,7 @@ fn from_options(db: &Database, o: &Options, arch: &str) -> Result<Answers> {
     Ok(Answers {
         arch,
         installer,
-        radeon,
+        card,
     })
 }
 
@@ -88,7 +92,7 @@ fn from_menus(db: &Database, name: &str, macos: bool) -> Result<Answers> {
                 return Ok(Answers {
                     arch,
                     installer,
-                    radeon: false,
+                    card: Card::Std,
                 });
             }
             let cards = [
@@ -99,7 +103,7 @@ fn from_menus(db: &Database, name: &str, macos: bool) -> Result<Answers> {
                 return Ok(Answers {
                     arch,
                     installer,
-                    radeon: g == 1,
+                    card: if g == 1 { Card::Radeon } else { Card::Std },
                 });
             }
         }
@@ -163,7 +167,7 @@ pub fn new(host: &Host, options: Options) -> Result<()> {
     let text = config::write(&NewVm {
         name,
         arch: answers.arch,
-        radeon: answers.radeon,
+        card: answers.card,
         installer: answers.installer.as_deref(),
         description: &description,
         mac_tail: files::random_bytes()?,

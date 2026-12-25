@@ -2,7 +2,7 @@
 //! anything is written, the hard disk is made last, and the VM's disk stays
 //! locked from the first look until QEMU ends.
 
-use crate::config::{self, Arch, Config};
+use crate::config::{self, Arch, Card, Config};
 use crate::db::{Database, Item, Kind};
 use crate::fail::{Context, Fail, Result};
 use crate::files::{self, Temp};
@@ -173,7 +173,7 @@ fn require_radeon_firmware() -> Result<()> {
 
 /// Why this QEMU cannot offer the card the config asks for, if it cannot.
 fn radeon_missing(host: &Host, conf: &str, c: &Config, bin: &str) -> Option<String> {
-    if !c.radeon || qemu::has_radeon(&probe(bin, &["-device", "help"])) {
+    if c.card != Card::Radeon || qemu::has_radeon(&probe(bin, &["-device", "help"])) {
         return None;
     }
     let how = if host.macos {
@@ -765,8 +765,11 @@ impl Vm<'_> {
         if !self.host.macos {
             ui::info("Right-Ctrl + G releases the mouse.");
         }
-        if c.radeon {
-            ui::info("Display card: ATI Radeon 9700 PRO (128 MB)");
+        if c.card == Card::Radeon {
+            ui::info(&format!(
+                "Display card: ATI Radeon 9700 PRO ({} MB)",
+                qemu::RADEON_VRAM_MB
+            ));
         }
         if c.arch == Arch::Ppc && !c.ssh_port.is_empty() {
             ui::info(&format!(
@@ -781,7 +784,7 @@ impl Vm<'_> {
         if let Some(why) = preflight(self.host, &self.conf, &self.config, &self.qemu.bin)? {
             return Err(Fail::new(why));
         }
-        if self.config.radeon {
+        if self.config.card == Card::Radeon {
             require_radeon_firmware()?;
         }
 

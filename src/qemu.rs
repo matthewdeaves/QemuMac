@@ -1,7 +1,7 @@
 //! The QEMU command line, and what QEMU's answers to probes mean. Pure: the
 //! caller has already asked every question of the outside world.
 
-use crate::config::{Arch, Config};
+use crate::config::{Arch, Card, Config};
 
 pub const M68K_ROM: &str = "roms/800.ROM";
 /// The oldest QEMU with everything passed here (q800 audiodev, Cocoa
@@ -10,7 +10,7 @@ pub const MIN_VERSION: (u32, u32) = (8, 2);
 pub const RADEON_DEVICE: &str = "ati-radeon-9700";
 pub const RADEON_DIR: &str = "roms/radeon";
 pub const RADEON_FILES: [&str; 3] = ["openbios-ppc", "ppc-ndrvloader", "qemu_vga.ndrv"];
-const RADEON_VRAM_MB: u64 = 128;
+pub const RADEON_VRAM_MB: u64 = 128;
 
 /// A value for a QEMU option string, where a comma separates settings.
 pub fn value(path: &str) -> String {
@@ -231,7 +231,7 @@ fn radeon_boot_command() -> String {
 /// The display card: QEMU's standard VGA, or the Radeon of the Radeon build.
 /// It comes before every other PCI device, so none takes its slot.
 fn card(args: &mut Vec<String>, c: &Config) {
-    if !c.radeon {
+    if c.card != Card::Radeon {
         push(args, &["-vga", "std", "-g", &c.display_res]);
         return;
     }
