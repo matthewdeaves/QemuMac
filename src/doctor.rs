@@ -83,6 +83,17 @@ fn verdict(report: &Report, no_vms: bool) -> Result<()> {
     Err(Fail::quiet(1))
 }
 
+fn window(host: &Host, report: &mut Report, name: &str, install: &str) {
+    let Some(bin) = run::local_or_path(host, name) else {
+        return;
+    };
+    if let Some(why) = run::window_unbuilt(host, &bin) {
+        report.problem("broken", &why, format!("run: {install}"));
+    } else if !host.desktop {
+        Report::line("n/a", run::NO_DESKTOP);
+    }
+}
+
 fn qemu_tools(host: &Host, report: &mut Report, install: &str) {
     for name in ["qemu-system-m68k", "qemu-system-ppc", "qemu-img"] {
         let Some(path) = run::local_or_path(host, name) else {
@@ -101,6 +112,9 @@ fn qemu_tools(host: &Host, report: &mut Report, install: &str) {
             ),
             Version::TooOld(v) | Version::Fits(v) => Report::ok(&found(&v)),
             Version::Unreadable => Report::ok(&found("")),
+        }
+        if name == "qemu-system-ppc" {
+            window(host, report, name, install);
         }
     }
 }

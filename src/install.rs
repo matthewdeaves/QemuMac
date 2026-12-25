@@ -23,10 +23,11 @@ const RADEON_COMMIT: &str = "623dde310df5666b3673222b0f1710b44ed8e2ba";
 const SOURCE: &str = "qemu-source";
 
 /// What configure cannot do without: slirp for the network, and on Linux
-/// ALSA, the audio driver that is always asked for.
+/// ALSA, the audio driver that is always asked for, and SDL, for the window.
 const MAC_BUILD: &str = "libffi gettext glib pkg-config pixman ninja meson libslirp";
 const APT_BUILD: &str = "git build-essential python3 python3-venv python3-dev ninja-build meson \
-     pkg-config libglib2.0-dev libfdt-dev libpixman-1-dev zlib1g-dev libslirp-dev libasound2-dev";
+     pkg-config libglib2.0-dev libfdt-dev libpixman-1-dev zlib1g-dev libslirp-dev libasound2-dev \
+     libsdl2-dev";
 
 /// A feature a source build can have: the names pkg-config knows its library
 /// by, what configure is then told, and the brew and apt packages that bring
@@ -37,20 +38,14 @@ type Feature = (
     &'static str,
     &'static str,
 );
-const FEATURES: [Feature; 9] = [
-    (&["sdl2"], "--enable-sdl", "sdl2", "libsdl2-dev"),
+const FEATURES: [Feature; 5] = [
+    // On Linux the window is drawn with it, so it is in APT_BUILD.
+    (&["sdl2"], "--enable-sdl", "sdl2", ""),
     (
         &["SDL2_image"],
         "--enable-sdl-image",
         "sdl2_image",
         "libsdl2-image-dev",
-    ),
-    (&["gtk+-3.0"], "--enable-gtk", "", "libgtk-3-dev"),
-    (
-        &["ncursesw", "ncurses"],
-        "--enable-curses",
-        "",
-        "libncurses-dev",
     ),
     (&["gnutls"], "--enable-gnutls", "gnutls", "libgnutls28-dev"),
     (
@@ -65,13 +60,6 @@ const FEATURES: [Feature; 9] = [
         "libusb",
         "libusb-1.0-0-dev",
     ),
-    (
-        &["libusbredirparser-0.5"],
-        "--enable-usb-redir",
-        "",
-        "libusbredirhost-dev libusbredirparser-dev",
-    ),
-    (&["libssh"], "--enable-libssh", "libssh", "libssh-dev"),
 ];
 /// Linux audio drivers beside ALSA: the library, QEMU's name, the apt package.
 const AUDIO: [(&str, &str, &str); 2] = [
@@ -287,7 +275,10 @@ pub fn configure_args(prefix: &str, macos: bool, has: &dyn Fn(&[&str]) -> bool) 
     if macos {
         args.push("--enable-cocoa".into());
     }
-    let wanted = FEATURES.iter().filter(|(libs, ..)| has(libs));
+    // Linux asks for SDL whatever is found: without it there is no window.
+    let wanted = FEATURES
+        .iter()
+        .filter(|(libs, flag, ..)| (!macos && *flag == "--enable-sdl") || has(libs));
     args.extend(wanted.map(|&(_, flag, ..)| flag.to_string()));
     let mut audio = if macos { "coreaudio" } else { "alsa" }.to_string();
     for (lib, driver, _) in AUDIO {
@@ -411,7 +402,12 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
             }
         }
     }
-    complete &= verify_qemu(&bin("qemu-system-m68k"), &bin("qemu-system-ppc"), method);
+    complete &= verify_qemu(
+        host.macos,
+        &bin("qemu-system-m68k"),
+        &bin("qemu-system-ppc"),
+        method,
+    );
     if !complete {
         crate::fail!("Installation is incomplete - see the errors above");
     }
@@ -419,7 +415,7 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
 }
 
 /// Whether the QEMU that is there is one QemuMac can use.
-fn verify_qemu(m68k: &str, ppc: &str, method: Method) -> bool {
+fn verify_qemu(macos: bool, m68k: &str, ppc: &str, method: Method) -> bool {
     let probe = |b: &str, a: &[&str]| capture(b, a).map(|o| o.all()).unwrap_or_default();
     let mut complete = true;
     match run::qemu_version(ppc) {
@@ -450,6 +446,13 @@ fn verify_qemu(m68k: &str, ppc: &str, method: Method) -> bool {
     {
         complete = false;
         ui::error("This QEMU does not know the display modes QemuMac uses");
+    }
+    if qemu::lacks_window(&probe(ppc, &["-display", "help"]), macos) {
+        complete = false;
+        ui::error(&format!(
+            "This QEMU cannot open a window: it has no {} display",
+            qemu::window_display(macos)
+        ));
     }
     if method == Method::Radeon {
         if qemu::has_radeon(&probe(ppc, &["-device", "help"])) {

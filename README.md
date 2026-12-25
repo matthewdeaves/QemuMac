@@ -37,7 +37,8 @@ modern tools, put the result on the shared disk, and run it under Mac OS 7, 8, 9
 - macOS with [Homebrew](https://brew.sh) installed, or Ubuntu 24.04 / Debian 13 or later with
   `sudo`. Older releases ship a QEMU older than the 8.2 this needs.
 - `curl`, to fetch the program and what it downloads. macOS has it.
-- A desktop session: QEMU opens a window.
+- A desktop session: QEMU opens a window (SDL on Ubuntu, Cocoa on macOS). `run` and `doctor`
+  say so, before anything is made, when there is none or QEMU was built without it.
 - About 5 GB of free disk for the first VM. The download is about 600 MB.
 - About half an hour, mostly downloading and the Mac OS installer. A slow connection
   takes longer.

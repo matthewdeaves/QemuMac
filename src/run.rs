@@ -215,6 +215,23 @@ fn require_expanded(conf: &str, c: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Why this QEMU could not open a window, however it is run.
+pub fn window_unbuilt(host: &Host, bin: &str) -> Option<String> {
+    qemu::lacks_window(&probe(bin, &["-display", "help"]), host.macos).then(|| {
+        format!(
+            "This QEMU cannot open a window: '{bin} -display help' does not list {}. Install one that can: {} install",
+            qemu::window_display(host.macos),
+            ui::me()
+        )
+    })
+}
+
+pub const NO_DESKTOP: &str = "There is no desktop session to open the Mac's window in (neither DISPLAY nor WAYLAND_DISPLAY is set). Run this from the desktop, not from a plain SSH login.";
+
+fn window_missing(host: &Host, bin: &str) -> Option<String> {
+    window_unbuilt(host, bin).or_else(|| (!host.desktop).then(|| NO_DESKTOP.into()))
+}
+
 /// QEMU's monitor, beside the hard disk and named for it, so that two disks in
 /// one folder never share one.
 fn monitor_socket(c: &Config) -> String {
@@ -237,14 +254,14 @@ fn require_socket_path(host: &Host, conf: &str, c: &Config) -> Result<()> {
 
 /// Everything that would stop a start and can be seen without changing
 /// anything. `run` and `doctor` both ask here. Some: the config is sound, but
-/// asks for a card this QEMU does not have.
+/// this computer cannot show it: no window, or no such card in this QEMU.
 fn preflight(host: &Host, conf: &str, c: &Config, bin: &str) -> Result<Option<String>> {
     require_version(bin)?;
     require_audiodev(conf, c, bin)?;
     require_disk_file(c)?;
     require_expanded(conf, c)?;
     require_socket_path(host, conf, c)?;
-    Ok(radeon_missing(host, conf, c, bin))
+    Ok(window_missing(host, bin).or_else(|| radeon_missing(host, conf, c, bin)))
 }
 
 /// What `doctor` says of a VM: broken, not available on this computer, or fine.

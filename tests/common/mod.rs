@@ -30,6 +30,9 @@ for a; do
         echo 'name "VGA", bus PCI'
         [ -n "${QEMU_STUB_NO_RADEON:-}" ] || echo 'name "ati-radeon-9700", bus PCI'
         exit 0 ;;
+    "-display help")
+        printf 'Available display backend types:\nnone\n%s\n' "${QEMU_STUB_DISPLAYS-sdl
+cocoa}"; exit 0 ;;
     "-audiodev help")
         printf 'Available audio drivers:\nnone\npa\ncoreaudio\n%s\n' "${QEMU_STUB_AUDIO-}"; exit 0 ;;
     esac
@@ -287,6 +290,7 @@ impl Sandbox {
             .env("HOME", self.path("user"))
             .env("TMPDIR", self.path("tmp"))
             .env("LANG", "C.UTF-8")
+            .env("DISPLAY", ":0")
             .env("QEMUMAC_HOME", self.path("home"))
             .env("QEMUMAC_OS", self.os)
             .env("QEMUMAC_QEMU_INSTALL_DIR", self.path("no-qemu"))

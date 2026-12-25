@@ -22,17 +22,14 @@ fn the_configure_line_with_every_library_and_with_none() {
     let features = [
         "--enable-sdl",
         "--enable-sdl-image",
-        "--enable-gtk",
-        "--enable-curses",
         "--enable-gnutls",
         "--enable-png",
         "--enable-libusb",
-        "--enable-usb-redir",
-        "--enable-libssh",
     ];
+    // Linux asks for SDL whatever is found: without it there is no window.
     assert_eq!(
         configure_args("/p", false, &none),
-        expected(&["--audio-drv-list=alsa"])
+        expected(&["--enable-sdl", "--audio-drv-list=alsa"])
     );
     assert_eq!(
         configure_args("/p", true, &none),
@@ -54,16 +51,17 @@ fn the_configure_line_with_every_library_and_with_none() {
 #[test]
 fn the_packages_are_those_of_the_configure_line() {
     let has = |list: &str, package: &str| words(list).any(|w| w == package);
-    assert!(has(APT_BUILD, "libslirp-dev") && has(APT_BUILD, "libasound2-dev"));
+    for needed in ["libslirp-dev", "libasound2-dev", "libsdl2-dev"] {
+        assert!(has(APT_BUILD, needed), "{needed}");
+    }
     assert!(has(MAC_BUILD, "libslirp"));
     assert_eq!(
         optional_packages(true),
-        "sdl2 sdl2_image gnutls libpng libusb libssh"
+        "sdl2 sdl2_image gnutls libpng libusb"
     );
     assert_eq!(
         optional_packages(false),
-        "libsdl2-dev libsdl2-image-dev libgtk-3-dev libncurses-dev libgnutls28-dev libpng-dev \
-         libusb-1.0-0-dev libusbredirhost-dev libusbredirparser-dev libssh-dev libpulse-dev \
+        "libsdl2-image-dev libgnutls28-dev libpng-dev libusb-1.0-0-dev libpulse-dev \
          libpipewire-0.3-dev"
     );
 }

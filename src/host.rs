@@ -27,6 +27,8 @@ pub struct Host {
     /// Where the system's own tools are (Apple's compiler tools on macOS).
     pub system_bin: PathBuf,
     /// SHARED_DISK, made absolute.
+    /// There is a desktop to open a window on.
+    pub desktop: bool,
     pub shared_override: Option<String>,
 }
 
@@ -85,6 +87,10 @@ impl Host {
                 .map_or_else(|| "qemu-install".into(), &absolute),
             system_bin: var("QEMUMAC_SYSTEM_BIN").map_or_else(|| "/usr/bin".into(), &absolute),
             // As a config's SHARED_DISK, a relative one is in the QemuMac folder.
+            desktop: macos
+                || ["DISPLAY", "WAYLAND_DISPLAY", "SDL_VIDEODRIVER"]
+                    .into_iter()
+                    .any(|name| var(name).is_some()),
             shared_override: var("SHARED_DISK")
                 .map(|v| home.join(v).to_string_lossy().into_owned()),
             caller_dir,

@@ -883,3 +883,28 @@ fn the_release_command_names_the_disk_from_any_folder() {
     ));
     drop(open);
 }
+
+/// Nothing is made for a window that could never open.
+#[test]
+fn a_qemu_or_a_computer_that_cannot_show_a_window_is_said_first() {
+    let s = Sandbox::new();
+    s.vm("v", &[PPC]);
+    for (env, told) in [
+        (("QEMU_STUB_DISPLAYS", "gtk"), "does not list sdl"),
+        (("DISPLAY", ""), "no desktop session"),
+    ] {
+        s.run_env(&[env], &["run", "v"]).failed(told);
+        s.run_env(&[env], &["doctor"]).says(told);
+        assert!(!s.exists("home/vms/v/hdd.qcow2"), "{told}");
+        assert!(!s.exists("home/shared/shared-disk.img"), "{told}");
+    }
+    for name in ["WAYLAND_DISPLAY", "SDL_VIDEODRIVER"] {
+        s.run_env(&[("DISPLAY", ""), (name, "x")], &["run", "v"])
+            .ok();
+    }
+    let mac = Sandbox::macos();
+    mac.vm("v", &[PPC]);
+    mac.run_env(&[("DISPLAY", "")], &["run", "v"]).ok();
+    mac.run_env(&[("QEMU_STUB_DISPLAYS", "sdl")], &["run", "v"])
+        .failed("does not list cocoa");
+}

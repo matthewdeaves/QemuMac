@@ -72,6 +72,22 @@ pub fn has_audiodev(help: &str, name: &str) -> bool {
     audio_backends(help).is_none_or(|list| list.iter().any(|b| b == name))
 }
 
+/// The display a Mac's window is drawn with.
+pub fn window_display(macos: bool) -> &'static str {
+    if macos {
+        "cocoa"
+    } else {
+        "sdl"
+    }
+}
+
+/// `-display help` lists what QEMU was built with. An answer that is no such
+/// list says nothing.
+pub fn lacks_window(help: &str, macos: bool) -> bool {
+    help.contains("display backend types")
+        && !help.lines().any(|l| l.trim() == window_display(macos))
+}
+
 pub fn has_radeon(device_help: &str) -> bool {
     device_help.contains(&format!("\"{RADEON_DEVICE}\""))
 }
