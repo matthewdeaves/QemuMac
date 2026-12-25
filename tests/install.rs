@@ -142,8 +142,8 @@ fn packages_on_ubuntu_say_so_before_sudo() {
     s.run(&["install", "--method", "packages", "-y"])
         .ok()
         .says("need your password")
-        .says("They install, with apt: curl lsof hfsutils qemu-system-misc qemu-system-ppc qemu-utils")
-        .says("+ sudo apt-get install -y qemu-system-misc qemu-system-ppc qemu-utils");
+        .says("They install, with apt: curl lsof hfsutils qemu-system-gui qemu-system-misc qemu-system-ppc qemu-utils seabios")
+        .says("+ sudo apt-get install -y qemu-system-gui qemu-system-misc qemu-system-ppc qemu-utils seabios");
     assert!(log(&s).starts_with("sudo apt-get update\n"));
 }
 

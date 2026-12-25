@@ -38,7 +38,9 @@ type Feature = (
     &'static str,
     &'static str,
 );
-const QEMU_APT: &str = "qemu-system-misc qemu-system-ppc qemu-utils";
+// The window (gui) and the VGA firmware (seabios): apt only recommends them, and
+// some systems skip what is recommended.
+const QEMU_APT: &str = "qemu-system-gui qemu-system-misc qemu-system-ppc qemu-utils seabios";
 const FEATURES: [Feature; 5] = [
     // On Linux the window is drawn with it, so it is in APT_BUILD.
     (&["sdl2"], "--enable-sdl", "sdl2", ""),
