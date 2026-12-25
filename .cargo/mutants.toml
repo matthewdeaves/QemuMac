@@ -1,9 +1,8 @@
 # `cargo mutants` (the whole run, before a release) changes the program in one
 # place at a time and runs the tests. It covers the logic: parsing, disk safety,
 # locks, downloads, the shared disk, what QEMU is started with, which folder is
-# QemuMac's, and the questions asked. Not covered:
-# the report of doctor.rs, building QEMU (install.rs),
-# process plumbing (proc.rs, main.rs, fail.rs).
+# QemuMac's, the questions asked, installing QEMU and doctor's report. Not
+# covered: process plumbing (proc.rs, main.rs, fail.rs).
 # Run it in a container without network on a copy of the repo: a changed disk
 # program may remove what it can reach.
 examine_globs = [
@@ -11,12 +10,14 @@ examine_globs = [
     "src/cli.rs",
     "src/config.rs",
     "src/db.rs",
+    "src/doctor.rs",
     "src/download.rs",
     "src/fetch.rs",
     "src/files.rs",
     "src/hfs.rs",
     "src/host.rs",
     "src/inuse.rs",
+    "src/install.rs",
     "src/lock.rs",
     "src/macroman.rs",
     "src/new.rs",
