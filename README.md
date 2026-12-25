@@ -307,6 +307,10 @@ again, choose the installer and boot from it.
 **"needs a QEMU with the ati-radeon-9700 device".** Run `./qemumac install` and choose the
 Radeon build (Local), or set `DISPLAY_GPU="std"`.
 
+**`assertion failed: (!qemu_mutex_iothread_locked())` and QEMU stops.** Seen with QEMU 8.2.2
+when `roms/800.ROM` was not a Mac ROM. Move that file aside and run the VM again: a ROM that
+is downloaded is checked against its checksum.
+
 **Checksum mismatch.** The download is damaged or the file at the source has changed. Try
 again. If it persists, do not use the file until you have checked where it comes from.
 
