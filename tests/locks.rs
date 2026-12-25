@@ -184,7 +184,10 @@ fn a_disk_that_a_process_has_open_is_not_touched() {
     drop(open);
     s.file(SHARED, "BD");
     let open = hold_open(&s.path(SHARED));
-    s.run(&["run", "p"]).ok().says("is NOT attached");
+    s.run(&["run", "p"])
+        .ok()
+        .says("is NOT attached")
+        .says(&format!("using it (sleep (pid {})).", open.pid()));
     drop(open);
 }
 
@@ -266,6 +269,8 @@ fn every_start_asks_who_has_the_hard_disk() {
             // The real lsof sees the file another process has open.
             let open = hold_open(&s.path(&format!("home/vms/{name}/hdd.qcow2")));
             refused(RUNNING);
+            // and says who it is: a person can close only what they can find.
+            refused(&format!("sleep (pid {}) has ", open.pid()));
             drop(open);
             for (stub, why) in [
                 ("exit 0", RUNNING),

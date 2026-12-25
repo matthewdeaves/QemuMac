@@ -16,3 +16,12 @@ fn only_a_disk_that_is_not_there_is_free_unasked() {
         );
     }
 }
+
+#[test]
+fn every_holder_lsof_lists_is_named() {
+    assert_eq!(
+        holders("p12\ncqemu-system-ppc\nf3\np34\nchfsd\nf7\n"),
+        "qemu-system-ppc (pid 12) and hfsd (pid 34)"
+    );
+    assert_eq!(holders(""), "");
+}

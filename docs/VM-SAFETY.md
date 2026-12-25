@@ -8,7 +8,7 @@ The program never deletes or overwrites a disk it did not make in that run. Make
 Settings come only from the VM's config (`src/config.rs`), which is parsed and never run.
 
 ## Shared disk and VM identity
-The shared disk permits one writer. `inuse::disk_use` answers in use, free or unknown. Unknown is not free: the host writes only on `Use::Free`. "In use" includes a host mount: a Linux loop device, `hdiutil` or `hmount`.
+The shared disk permits one writer. `inuse::disk_use` answers in use, free or unknown. Unknown is not free: the host writes only on `Use::Free`. "In use" includes a host mount: a Linux loop device, `hdiutil` or `hmount`. The refusal names the process where `lsof` lists it.
 A VM whose `HD_IMAGE` is in use or cannot be checked is refused, before PRAM is touched. QemuMac's own starts are kept apart by `flock` on `<disk>.qemumac.lock`, which QEMU inherits (`src/lock.rs`); the lock file is never removed. A PRAM file and the shared disk are locked the same way, and QEMU's monitor socket is `<disk>.sock`, so it is the property of whoever holds the disk.
 Assign a unique `MAC_ADDRESS` to each VM. Multi-threaded TCG is unstable and stays off. Never delete `qemu-install/` or `vms/`.
 

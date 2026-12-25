@@ -124,7 +124,7 @@ impl<'a> Shared<'a> {
             .filter(|(_, conf)| {
                 run::load_config(&conf.to_string_lossy()).is_ok_and(|c| {
                     files::same_file(Path::new(&c.shared_disk), self.path())
-                        && disk_use(self.host, Path::new(&c.hd_image)) == Use::Busy
+                        && matches!(disk_use(self.host, Path::new(&c.hd_image)), Use::Busy(_))
                 })
             })
             .map(|(name, _)| format!("'{name}'"))
@@ -154,16 +154,18 @@ impl<'a> Shared<'a> {
 
     /// The host may write only when the disk is known to be free.
     fn require_free(&self) -> Result<()> {
+        let mut held = String::new();
         match disk_use(self.host, self.path()) {
             Use::Free => return Ok(()),
-            Use::Busy => {}
+            Use::Busy(who) if who.is_empty() => {}
+            Use::Busy(who) => held = format!("{who} has it open. "),
             Use::Unknown(why) => ui::error(&format!(
                 "Cannot tell whether {} is in use. {why}",
                 self.disk
             )),
         }
         Err(Fail::new(format!(
-            "The shared disk is not free. {}",
+            "The shared disk is not free. {held}{}",
             self.holder_advice()
         )))
     }

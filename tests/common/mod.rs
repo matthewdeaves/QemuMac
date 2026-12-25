@@ -460,6 +460,12 @@ pub fn hold_open(file: &std::path::Path) -> Holder {
     Holder(child)
 }
 
+impl Holder {
+    pub fn pid(&self) -> u32 {
+        self.0.id()
+    }
+}
+
 impl Drop for Holder {
     fn drop(&mut self) {
         let _ = self.0.kill();

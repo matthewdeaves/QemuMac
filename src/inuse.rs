@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Use {
-    Busy,
+    /// Who has it, where lsof could say; else empty.
+    Busy(String),
     Free,
     /// Why, and what to do about it.
     Unknown(String),
@@ -28,7 +29,8 @@ fn lsof_hint() -> String {
 /// Without root they only see your own processes.
 fn open_by_process(disk: &Path) -> Use {
     let (out, fuser) = if let Some(lsof) = which_admin("lsof") {
-        let args = ["-w".as_ref(), "--".as_ref(), disk.as_os_str()];
+        let args = ["-w", "-F", "pc", "--"].map(AsRef::as_ref);
+        let args = args.into_iter().chain([disk.as_os_str()]);
         (capture(lsof, args), false)
     } else if let Some(fuser) = which_admin("fuser") {
         (capture(fuser, [disk.as_os_str()]), true)
@@ -36,7 +38,7 @@ fn open_by_process(disk: &Path) -> Use {
         return Use::Unknown(lsof_hint());
     };
     match out {
-        Some(o) if o.status == Some(0) => Use::Busy,
+        Some(o) if o.status == Some(0) => Use::Busy(holders(&o.stdout)),
         // fuser prints the file's name on stderr even when it finds users.
         Some(o) if o.status == Some(1) && o.stderr.trim().is_empty() => Use::Free,
         Some(o) => {
@@ -45,6 +47,21 @@ fn open_by_process(disk: &Path) -> Use {
         }
         None => Use::Unknown(lsof_hint()),
     }
+}
+
+/// The processes in `lsof -F pc`: a line `p` with the number, then `c` with
+/// the name. A person can close only what they can find.
+fn holders(listed: &str) -> String {
+    let mut pid = "";
+    let mut found = Vec::new();
+    for line in listed.lines() {
+        if let Some(number) = line.strip_prefix('p') {
+            pid = number;
+        } else if let Some(name) = line.strip_prefix('c') {
+            found.push(format!("{name} (pid {pid})"));
+        }
+    }
+    found.join(" and ")
 }
 
 /// A Linux loop device over the disk. A mount does not show up in lsof.
@@ -66,7 +83,7 @@ fn loop_attached(host: &Host, disk: &Path) -> Use {
                     return unknown();
                 }
                 if same_file(Path::new(backing), disk) {
-                    return Use::Busy;
+                    return Use::Busy(String::new());
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -101,7 +118,7 @@ pub fn hfs_volumes() -> Result<Vec<hfs::Open>, String> {
 /// on macOS and Linux.
 fn open_in_hfsutils(disk: &Path) -> Use {
     match hfs_volumes() {
-        Ok(v) if v.iter().any(|v| same_file(Path::new(&v.path), disk)) => Use::Busy,
+        Ok(v) if v.iter().any(|v| same_file(Path::new(&v.path), disk)) => Use::Busy(String::new()),
         Ok(_) => Use::Free,
         Err(why) => Use::Unknown(why),
     }
@@ -121,7 +138,7 @@ fn attached_macos(disk: &Path) -> Use {
                 .is_some_and(|(_, p)| same_file(Path::new(p), disk))
         });
     if attached {
-        Use::Busy
+        Use::Busy(String::new())
     } else {
         Use::Free
     }
@@ -140,11 +157,11 @@ pub fn disk_use(host: &Host, disk: &Path) -> Use {
         loop_attached(host, disk)
     };
     let all = [open_by_process(disk), open_in_hfsutils(disk), attached];
-    if all.contains(&Use::Busy) {
-        return Use::Busy;
-    }
-    let unknown = all.into_iter().find(|u| *u != Use::Free);
-    unknown.unwrap_or(Use::Free)
+    // Busy before unknown; lsof's answer, which names the holder, comes first.
+    let busy = all.iter().position(|u| matches!(u, Use::Busy(_)));
+    let first = busy.or_else(|| all.iter().position(|u| *u != Use::Free));
+    let answer = first.and_then(|i| all.into_iter().nth(i));
+    answer.unwrap_or(Use::Free)
 }
 
 #[cfg(test)]

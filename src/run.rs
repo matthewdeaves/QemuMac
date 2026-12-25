@@ -495,8 +495,9 @@ fn lock_vm(c: &Config) -> Result<DiskLock> {
 fn refuse_if_running(host: &Host, c: &Config) -> Result<()> {
     match disk_use(host, Path::new(&c.hd_image)) {
         Use::Free => Ok(()),
-        Use::Busy => Err(Fail::new(format!(
-            "This VM is already running (something has {} open). Shut it down first.",
+        Use::Busy(who) => Err(Fail::new(format!(
+            "This VM is already running ({} has {} open). Shut it down first.",
+            if who.is_empty() { "something" } else { &who },
             c.hd_image
         ))),
         Use::Unknown(why) => Err(Fail::new(format!(
@@ -733,14 +734,21 @@ impl Vm<'_> {
         };
         match disk_use(self.host, Path::new(disk)) {
             Use::Free => {}
-            Use::Busy => {
+            Use::Busy(who) => {
+                let by = if who.is_empty() {
+                    who
+                } else {
+                    format!(" ({who})")
+                };
                 return Ok(Err(format!(
-                    "{not} another VM or the host is using it. Close that (or run {}) and restart this VM.",
+                    "{not} another VM or the host is using it{by}. Close that (or run {}) and restart this VM.",
                     command_for(self.host, disk, "release")
-                )))
+                )));
             }
             Use::Unknown(why) => {
-                return Ok(Err(format!("{not} cannot tell whether it is in use. {why}")))
+                return Ok(Err(format!(
+                    "{not} cannot tell whether it is in use. {why}"
+                )))
             }
         }
         if !Path::new(disk).is_file() {

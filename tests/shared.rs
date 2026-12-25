@@ -3,7 +3,7 @@
 
 mod common;
 mod disks;
-use common::{mac_disk, no_file_over, Sandbox};
+use common::{hold_open, mac_disk, no_file_over, Sandbox};
 use disks::{another_disk_mounted, hfs, hfs_box, linux_box, DISK};
 use std::fs::{self, File};
 use std::io::Read;
@@ -205,6 +205,10 @@ fn hfs_volumes_of_yours_are_left_alone() {
     s.run(&["shared", "mount"])
         .failed("already has a volume of yours open");
     assert_eq!(s.read("user/.hcwd"), before);
+    let open = hold_open(&s.path(DISK));
+    let by = format!("is not free. sleep (pid {}) has it open.", open.pid());
+    s.run(&["shared", "put", "f"]).failed(&by);
+    drop(open);
     // The shared disk in your own hands is not free.
     hfs(&s, "hmount", &[s.path(DISK).as_os_str()]);
     s.run(&["shared", "put", "f"]).failed("not free");
