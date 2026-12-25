@@ -357,6 +357,7 @@ impl<'a> Shared<'a> {
         self.require_free()?;
         self.require_volume()?;
         proc::require_sudo()?;
+        say_why_sudo();
         if !sudo(&["-v"])?.success() {
             crate::fail!("Mounting needs sudo");
         }
@@ -440,6 +441,7 @@ impl<'a> Shared<'a> {
     }
 
     fn linux_umount(&self) -> bool {
+        say_why_sudo();
         let done = sudo(&["umount".as_ref(), self.host.mount_point.as_os_str()])
             .is_ok_and(|s| s.success());
         if done {
@@ -807,6 +809,16 @@ fn sudo<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<std::process::ExitStatu
         .context(|| "Could not run sudo".into())
 }
 
+/// sudo's own prompt says neither who wants the password nor what for. Said
+/// only when it will ask.
+fn say_why_sudo() {
+    if !capture("sudo", ["-n", "-v"]).is_some_and(|o| o.ok()) {
+        ui::info(
+            "The shared disk is mounted and released with sudo, which asks for your password.",
+        );
+    }
+}
+
 /// Whether the disk's file `escaped` already holds what `file` holds.
 fn same_as_on_disk(hfs: &Hfsutils, escaped: &OsStr, file: &Path, name: &str) -> Result<bool> {
     say_of_large(file, |mb| {
@@ -934,6 +946,11 @@ impl Session<'_> {
         let Via::Mount { roman } = self.via else {
             return list_volume(&self.hfs);
         };
+        // ls always has lines of its own to show.
+        if fs::read_dir(&self.shared.host.mount_point).is_ok_and(|mut d| d.next().is_none()) {
+            say_empty();
+            return Ok(());
+        }
         let mut command = Command::new("ls");
         // Dates in English, so that only names need decoding.
         command
@@ -1107,6 +1124,10 @@ impl Drop for Session<'_> {
     }
 }
 
+fn say_empty() {
+    ui::info("The shared disk is empty");
+}
+
 /// The volume hfsutils has current.
 fn list_volume(hfs: &Hfsutils) -> Result<()> {
     let mut command = hfs.command("hls");
@@ -1130,6 +1151,9 @@ fn print_listing(mut command: Command, roman: bool) -> Result<()> {
     } else {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
+    if text.is_empty() {
+        say_empty();
+    }
     let shown = text.replace(|c: char| c.is_control() && c != '\n' && c != '\t', "?");
     std::io::stdout()
         .write_all(shown.as_bytes())

@@ -61,6 +61,8 @@ pub fn linux_box() -> Sandbox {
         "sudo",
         &format!(
             r#"#!/bin/sh
+# Asked first whether it would want a password, which changes nothing.
+[ "$1" = -n ] && exit 0
 echo "$*" >> '{root}/sudo.log'
 case "$1" in
 mount)

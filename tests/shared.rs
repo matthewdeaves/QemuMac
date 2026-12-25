@@ -849,6 +849,7 @@ fn linux_list_of_a_volume_with_its_own_names() {
     s.run(&["shared", "list"]).ok();
     assert!(!s.exists("mounted"));
     // ls is asked for English dates, so that only names need decoding.
+    s.file("mnt/f", "x");
     s.stub("ls", "#!/bin/sh\necho \"dates in $LC_ALL.\"\n");
     s.run(&["shared", "list"]).ok().says("dates in C.");
     s.stub("ls", "#!/bin/sh\nexit 1\n");
@@ -1408,4 +1409,30 @@ fn hfs_a_comparison_is_said_and_ends_at_the_first_difference() {
     s.run(&["shared", "put", "f", "--replace"])
         .failed("so it was left alone");
     assert!(released(&s));
+}
+
+#[test]
+fn an_empty_shared_disk_is_said_to_be_empty() {
+    const EMPTY: &str = "The shared disk is empty";
+    let s = linux_box();
+    s.run(&["shared", "list"]).ok().says(EMPTY);
+    s.file("mnt/f", "x");
+    s.run(&["shared", "list"]).ok().says(" f\n").never(EMPTY);
+    let Some(s) = hfs_box() else { return };
+    s.run(&["shared", "list"]).ok().says(EMPTY);
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"]).ok();
+    s.run(&["shared", "list"]).ok().says(" f\n").never(EMPTY);
+}
+
+/// sudo asks for a password with no word of who wants it, or why.
+#[test]
+fn linux_why_sudo_is_wanted_is_said_before_it_asks() {
+    const WHY: &str = "sudo, which asks for your password";
+    let s = linux_box();
+    s.run(&["shared", "list"]).ok().never(WHY);
+    let sudo = String::from_utf8(s.read("bin/sudo")).unwrap();
+    let asks = sudo.replacen("&& exit 0", "&& exit 1", 1);
+    s.stub("sudo", &asks);
+    s.run(&["shared", "list"]).ok().says(WHY);
 }
