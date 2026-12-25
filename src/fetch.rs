@@ -141,6 +141,18 @@ fn extract(archive: &Path, name: &str, to: &Path, what: &str) -> Result<()> {
         crate::fail!("Cannot install {what} - fix 'filename' in the software database");
     }
     let mut entry = zip.by_name(name).context(broken)?;
+    // The download's size said nothing about what comes out of it.
+    let size = entry.size();
+    let dir = files::parent(to);
+    if let Some(free) = free_bytes(dir).filter(|free| size > *free) {
+        crate::fail!(
+            "Not enough free space in {}: '{name}' unpacks to {} MB and {} MB are free.",
+            std::path::absolute(dir).unwrap_or_default().display(),
+            size.div_ceil(1 << 20),
+            free >> 20
+        );
+    }
+    let mut written = 0;
     let mut out = File::create(to).context(broken)?;
     let mut buf = vec![0; 1 << 16];
     loop {
@@ -149,12 +161,30 @@ fn extract(archive: &Path, name: &str, to: &Path, what: &str) -> Result<()> {
         if n == 0 {
             return out.sync_all().context(broken);
         }
+        written += n as u64;
+        if written > size {
+            crate::fail!("Failed to extract zip file: '{name}' holds more than it says");
+        }
         out.write_all(&buf[..n]).context(broken)?;
     }
 }
 
 fn is_zip(url: &str) -> bool {
-    Path::new(url).extension().is_some_and(|e| e == "zip")
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+}
+
+/// The file that was asked for: taken out of the download if that is a zip.
+pub fn unpacked(item: &Item, download: Temp, what: &str) -> Result<Temp> {
+    if !is_zip(&item.url) {
+        return Ok(download);
+    }
+    ui::info("Extracting zip archive...");
+    let extracted = Temp::file(files::parent(&download.path))?;
+    extract(&download.path, &item.filename, &extracted.path, what)?;
+    Ok(extracted)
 }
 
 /// A file that is already there is checked when the database's checksum is of
@@ -201,14 +231,8 @@ pub fn item_to(item: Checked, dest: &Path) -> Result<()> {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    if is_zip(&item.url) {
-        ui::info("Extracting zip archive...");
-        let extracted = Temp::file(dir)?;
-        extract(&download.path, &item.filename, &extracted.path, &name)?;
-        files::place_new(&extracted.path, dest)?;
-    } else {
-        files::place_new(&download.path, dest)?;
-    }
+    let file = unpacked(&item, download, &name)?;
+    files::place_new(&file.path, dest)?;
     ui::success(&format!("File ready: {}", dest.display()));
     Ok(())
 }
@@ -249,13 +273,30 @@ pub fn size_of(url: &str) -> Option<u64> {
 }
 
 fn probe_size(url: &str) -> Option<u64> {
-    let args = ["-sIL", "--globoff", "--max-time", "20", "--url", url];
-    let out = proc::capture("curl", args)?;
-    out.stdout
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .filter_map(|(_, v)| v.trim().parse().ok())
-        .next_back()
-        .filter(|n| *n > 0)
+    let args = [
+        "-sIL",
+        "--fail",
+        "--globoff",
+        "--max-time",
+        "20",
+        "--url",
+        url,
+    ];
+    let out = proc::capture("curl", args).filter(proc::Output::ok)?;
+    let mut size = None;
+    for line in out.stdout.lines() {
+        if line.starts_with("HTTP/") {
+            // What an earlier answer said, such as a redirect, is not the file's.
+            size = None;
+        } else if let Some((key, value)) = line.split_once(':') {
+            if key.eq_ignore_ascii_case("content-length") {
+                size = value.trim().parse().ok();
+            }
+        }
+    }
+    size.filter(|n| *n > 0)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/fetch.rs"]
+mod tests;

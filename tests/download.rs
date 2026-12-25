@@ -495,6 +495,14 @@ fn only_a_large_download_to_the_shared_disk_needs_a_yes_without_a_terminal() {
         assert_eq!(ran.err.contains("Nothing downloaded"), asks, "{}", ran.err);
         assert_eq!(ran.err.contains("fetched"), !asks, "{}", ran.err);
     }
+    // A size the server will not say may be anything.
+    s.stub(
+        "curl",
+        "#!/bin/sh\ncase $1 in -sIL) exit 22 ;; esac\necho fetched >&2; exit 96\n",
+    );
+    s.run(&["download", "t"])
+        .failed("Nothing downloaded")
+        .never("fetched");
 }
 
 /// A connection that breaks goes on from where it was, not from the start.
@@ -561,4 +569,73 @@ exit 18
             .count(),
         1
     );
+}
+
+/// A zip of "t.iso", holding "payload" uncompressed, that says it is `claimed`
+/// bytes long (zip64, so that it can say anything).
+fn zip_claiming(claimed: u64) -> Vec<u8> {
+    const NAME: &[u8] = b"t.iso";
+    const DATA: &[u8] = b"payload";
+    let length = u32::try_from(DATA.len()).unwrap().to_le_bytes();
+    let name = u16::try_from(NAME.len()).unwrap().to_le_bytes();
+    // Version, flags, method (stored), time, date, CRC-32 of DATA, its size.
+    let fields: [&[u8]; 7] = [
+        &[45, 0],
+        &[0; 2],
+        &[0; 2],
+        &[0; 4],
+        &0x422c_6a15_u32.to_le_bytes(),
+        &length,
+        &[0xff; 4],
+    ];
+    let mut zip = [b"PK\x03\x04".as_slice(), &fields.concat(), &name, &[0; 2]].concat();
+    zip.extend([NAME, DATA].concat());
+    let central = zip.len();
+    let extra = [[1, 0, 8, 0].as_slice(), &claimed.to_le_bytes()].concat();
+    let extra_length = u16::try_from(extra.len()).unwrap().to_le_bytes();
+    zip.extend([b"PK\x01\x02\x2d\x03".as_slice(), &fields.concat(), &name].concat());
+    // Extra length, then comment, disk, attributes and the header's offset.
+    zip.extend([&extra_length[..], &[0; 14], NAME, &extra].concat());
+    let size = u32::try_from(zip.len() - central).unwrap().to_le_bytes();
+    let at = u32::try_from(central).unwrap().to_le_bytes();
+    zip.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+    zip.extend([&size[..], &at, &[0; 2]].concat());
+    zip
+}
+
+#[test]
+fn a_zip_is_not_unpacked_past_the_size_it_says_nor_past_the_room() {
+    let s = Sandbox::new();
+    item(&s, "a.zip", "t.iso", "");
+    for (claimed, refusal) in [
+        (3, "holds more than it says"),
+        (1 << 60, "Not enough free space"),
+    ] {
+        s.file("a.zip", zip_claiming(claimed));
+        s.run(&["download", "t", "-y"]).failed(refusal);
+        assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+    }
+    s.file("a.zip", zip_claiming(7));
+    s.run(&["download", "t", "-y"]).ok();
+    assert_eq!(s.read("home/iso/t.iso"), b"payload");
+}
+
+/// What a server says on the way to the file, or instead of it, is not the
+/// size of the file.
+#[test]
+fn only_the_size_of_the_file_itself_is_believed() {
+    for answer in [
+        "echo 'HTTP/1.1 503 Busy'; echo 'Content-Length: 1000000000000000'; exit 22",
+        "printf 'HTTP/1.1 302 Found\\r\\nContent-Length: 1000000000000000\\r\\n\\r\\nHTTP/1.1 200 OK\\r\\n\\r\\n'; exit 0",
+    ] {
+        let s = Sandbox::new();
+        item(&s, "src", "t.iso", GOOD);
+        s.stub(
+            "curl",
+            &format!("#!/bin/sh\ncase $1 in -sIL) {answer} ;; esac\necho fetched >&2; exit 96\n"),
+        );
+        s.run(&["download", "t", "-y"])
+            .failed("fetched")
+            .never("Not enough free space");
+    }
 }

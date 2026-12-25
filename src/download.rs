@@ -43,14 +43,15 @@ fn to_shared_disk(host: &Host, o: &Options, item: Checked) -> Result<()> {
     // Before the download: a disk that cannot take the file is known now.
     let size = fetch::size_of(&item.url);
     shared.check_ready(&item.filename, size)?;
-    if size.is_some_and(|n| n >= 100 << 20) {
+    if size.is_none_or(|n| n >= 100 << 20) {
         fetch::no_terminal_no_download(o.yes, "Nothing downloaded.")?;
     }
     let _guard = proc::interruptible();
     fetch::require_room(&std::env::temp_dir(), size)?;
     let temp = Temp::file(&std::env::temp_dir())?;
     fetch::to_file(&item.url, &item.md5, &temp.path)?;
-    shared.put(&temp.path, &item.filename, o.replace)?;
+    let file = fetch::unpacked(&item, temp, &item.filename)?;
+    shared.put(&file.path, &item.filename, o.replace)?;
     ui::info("Next: start a VM and open it on the shared disk.");
     Ok(())
 }

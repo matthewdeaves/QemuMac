@@ -1303,3 +1303,24 @@ fn hfs_the_name_of_a_copy_in_the_making_is_nobodys_file() {
     assert!(listed.contains(".partial-"), "{listed}");
     hfs(&s, "humount", &[]);
 }
+
+#[test]
+fn linux_a_zipped_download_is_unpacked_onto_the_disk() {
+    let s = linux_box();
+    s.file("src/App", "payload");
+    let zipped = Command::new("zip")
+        .args(["-q", "../a.zip", "App"])
+        .current_dir(s.path("src"))
+        .status()
+        .unwrap();
+    assert!(zipped.success());
+    s.file(
+        "home/iso/custom-software.json",
+        format!(
+            r#"{{"cds":{{"t":{{"filename":"App","url":"file://{}","delivery":"shared"}}}}}}"#,
+            s.text("a.zip")
+        ),
+    );
+    s.run(&["download", "t", "-y"]).ok();
+    assert_eq!(s.read("mnt/App"), b"payload");
+}
