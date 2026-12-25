@@ -84,7 +84,7 @@ After that, choose the installer in the ISO list and boot from it.
 | `68k_quadra_800_os753` | Mac OS 7.5.3, from your own CD | the ROM only | 2 GB |
 | `power_mac_g4_os9` | Mac OS 9.2.2 | 500 MB | 10 GB |
 | `power_mac_g4_tiger` | Mac OS X 10.4 Tiger | 3.8 GB | 10 GB |
-| `power_mac_g4_leopard` | Mac OS X 10.5.6 Leopard | 8 GB | 10 GB |
+| `power_mac_g4_leopard` | Mac OS X 10.5 Leopard | 8 GB | 10 GB |
 | `power_mac_g4_tiger_3d` | Tiger with 3D graphics and sound (macOS, [Radeon build](#3d-acceleration-mac-os-x)) | 3.8 GB | 20 GB |
 
 The last column is the size the hard disk can grow to. It starts small.

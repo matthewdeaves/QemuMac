@@ -82,8 +82,8 @@
       "md5": "4764d50fecb9f9370b626fc146f09954"
     },
     "macos_x_leopard": {
-      "name": "Mac OS X Leopard 10.5.6",
-      "description": "Mac OS X 10.5.6 Leopard installation disc - the last version of Mac OS X to support PowerPC Macs.",
+      "name": "Mac OS X Leopard 10.5",
+      "description": "Mac OS X 10.5 Leopard installation disc (build 9A581) - Leopard is the last Mac OS X for PowerPC Macs.",
       "category": "Operating Systems",
       "architectures": [
         "ppc"
