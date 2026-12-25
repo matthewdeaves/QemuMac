@@ -100,6 +100,8 @@ fn a_temporary_file_that_cannot_be_removed_is_named() {
     fs::create_dir(&temp.path).unwrap();
     let said = temp.remove().unwrap();
     assert!(said.contains(&*temp.path.to_string_lossy()), "{said}");
+    // Or dropping it would say so again, in the middle of the test output.
+    fs::remove_dir(&temp.path).unwrap();
 }
 
 /// Before either file is there, two spellings of one are still one.
