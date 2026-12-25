@@ -38,6 +38,7 @@ type Feature = (
     &'static str,
     &'static str,
 );
+const QEMU_APT: &str = "qemu-system-misc qemu-system-ppc qemu-utils";
 const FEATURES: [Feature; 5] = [
     // On Linux the window is drawn with it, so it is in APT_BUILD.
     (&["sdl2"], "--enable-sdl", "sdl2", ""),
@@ -149,12 +150,21 @@ fn install_packages(host: &Host, o: &Options, method: Method) -> Result<()> {
         let (major, minor) = qemu::MIN_VERSION;
         crate::fail!("install knows Homebrew and apt. On this system, install QEMU {major}.{minor} or later, curl, lsof and hfsutils yourself.");
     }
-    ui::info("The next commands need your password (sudo).");
+    let tools = "curl lsof hfsutils";
+    let mut named = tools.to_string();
+    if method == Method::Packages {
+        named = format!("{named} {QEMU_APT}");
+    } else {
+        named = format!("{named} {APT_BUILD} {}", optional_packages(false));
+    }
+    ui::info(&format!(
+        "The next commands need your password (sudo). They install, with apt: {named}"
+    ));
     ui::require_yes("Run them?", true, o.yes, "Nothing installed.")?;
     step(Command::new("sudo").args(["apt-get", "update"]))?;
-    apt("curl lsof hfsutils")?;
+    apt(tools)?;
     if method == Method::Packages {
-        apt("qemu-system-misc qemu-system-ppc qemu-utils")?;
+        apt(QEMU_APT)?;
     }
     Ok(())
 }

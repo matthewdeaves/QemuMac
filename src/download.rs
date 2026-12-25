@@ -44,6 +44,7 @@ fn to_shared_disk(host: &Host, o: &Options, item: Checked) -> Result<()> {
     let size = fetch::size_of(&item.url);
     shared.check_ready(&item.filename, size)?;
     let _guard = proc::interruptible();
+    fetch::require_room(&std::env::temp_dir(), size)?;
     let temp = Temp::file(&std::env::temp_dir())?;
     fetch::to_file(&item.url, &item.md5, &temp.path)?;
     shared.put(&temp.path, &item.filename, o.replace, o.yes)

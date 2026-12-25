@@ -9,6 +9,7 @@ use crate::ui;
 use md5::{Digest, Md5};
 use std::fs::File;
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -27,6 +28,36 @@ pub fn md5_of(path: &Path) -> Result<String> {
         hash.update(&buf[..n]);
     }
     Ok(files::hex(&hash.finalize()))
+}
+
+/// Bytes an ordinary user can still write in `dir`, when the system says.
+// The fields are narrower on macOS than on Linux.
+#[allow(clippy::useless_conversion)]
+fn free_bytes(dir: &Path) -> Option<u64> {
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: a NUL-terminated path, and room for one statvfs.
+    if unsafe { libc::statvfs(path.as_ptr(), st.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs returned 0, so it filled the structure.
+    let st = unsafe { st.assume_init() };
+    Some(u64::from(st.f_bavail).saturating_mul(u64::from(st.f_frsize)))
+}
+
+/// Said before a large download, not by curl half way through it.
+pub fn require_room(dir: &Path, size: Option<u64>) -> Result<()> {
+    if let (Some(size), Some(free)) = (size, free_bytes(dir)) {
+        if size > free {
+            crate::fail!(
+                "Not enough free space in {}: the download is {} MB and {} MB are free. Nothing was downloaded. Free space (df -h), then run the command again.",
+                std::path::absolute(dir).unwrap_or_default().display(),
+                size.div_ceil(1 << 20),
+                free >> 20
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Download to `file` (ours) and verify.
@@ -139,6 +170,7 @@ pub fn item_to(item: Checked, dest: &Path) -> Result<()> {
             dest.display()
         )));
     }
+    require_room(dir, size_of(&item.url))?;
     let _guard = proc::interruptible();
     let download = Temp::file(dir)?;
     to_file(&item.url, &item.md5, &download.path)?;

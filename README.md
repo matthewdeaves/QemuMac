@@ -5,13 +5,13 @@ and a PowerPC Power Mac G4, with a shared disk for moving files between your com
 the Mac. Three commands to a running Mac. The first, on **macOS**:
 
 ```bash
-mkdir ~/QemuMac && cd ~/QemuMac && curl -fL https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-macos-universal.tar.gz | tar xz
+mkdir -p ~/QemuMac && cd ~/QemuMac && curl -fL https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-macos-universal.tar.gz | tar xz
 ```
 
 on **Ubuntu** (x86_64 or aarch64; Ubuntu Desktop does not come with `curl`):
 
 ```bash
-sudo apt-get install -y curl && mkdir ~/QemuMac && cd ~/QemuMac && curl -fL https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-linux-$(uname -m).tar.gz | tar xz
+sudo apt-get install -y curl && mkdir -p ~/QemuMac && cd ~/QemuMac && curl -fL https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-linux-$(uname -m).tar.gz | tar xz
 ```
 
 then on both:
@@ -21,7 +21,8 @@ then on both:
 ./qemumac             # choose 68k_quadra_800
 ```
 
-Each release lists checksums in `SHA256SUMS`.
+Each release lists checksums in `SHA256SUMS`. To update, run the same download line again:
+it replaces `qemumac` and `LICENSE` and leaves your VMs, disks and downloads alone.
 
 Use it to run old software, or for classic Mac development: build on your own computer with
 modern tools, put the result on the shared disk, and run it under Mac OS 7, 8, 9 or X.
@@ -242,7 +243,22 @@ on a QEMU without the card.
 Versions before 2.0 were shell scripts. Your `vms/` folder, disks, shared disk, downloads and
 `qemu-install/` are used as they are. Put `qemumac` in the folder you cloned (or build it
 there), or set `QEMUMAC_HOME` to that folder. Shut down VMs the scripts started first.
-[What each script became](docs/rust.md#old-to-new).
+What each script became:
+
+| Old | New |
+|---|---|
+| `./run-mac.sh` | `./qemumac` (or `./qemumac run`) |
+| `./run-mac.sh -c NAME [--iso F] [--boot-from-cd] [-y]` | `./qemumac run NAME [--iso F] [--boot-from-cd] [-y]` |
+| `./run-mac.sh --create-config NAME [--arch ...]` | `./qemumac new NAME [--arch ...]` |
+| `./iso-downloader.sh` | `./qemumac download` |
+| `./iso-downloader.sh --list` | `./qemumac list software` |
+| `./iso-downloader.sh --get KEY` | `./qemumac download KEY` |
+| `./mount-shared.sh` | `./qemumac shared mount` |
+| `./mount-shared.sh -u` | `./qemumac shared release` |
+| `./mount-shared.sh --list / --put F / --get N` | `./qemumac shared list / put F / get N` |
+| `SHARED_DISK=x ./mount-shared.sh` | `./qemumac shared mount --disk x` (the variable still works; a relative one is now from the folder you are in, not the QemuMac folder) |
+| `./install-deps.sh` | `./qemumac install` |
+| (none) | `./qemumac list`, `./qemumac doctor` |
 
 A config is now read, never run. It may use quotes, comments, `export`, `$HOME` and a
 leading `~/`; anything else a shell would act on is refused with the file and line.

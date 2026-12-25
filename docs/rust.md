@@ -2,27 +2,6 @@
 
 One binary, `qemumac`, replaces the four shell scripts and their libraries.
 
-## Old to new
-
-| Old | New |
-|---|---|
-| `./run-mac.sh` | `./qemumac` (or `./qemumac run`) |
-| `./run-mac.sh -c NAME [--iso F] [--boot-from-cd] [-y]` | `./qemumac run NAME [--iso F] [--boot-from-cd] [-y]` |
-| `./run-mac.sh --create-config NAME [--arch ...]` | `./qemumac new NAME [--arch ...]` |
-| `./iso-downloader.sh` | `./qemumac download` |
-| `./iso-downloader.sh --list` | `./qemumac list software` |
-| `./iso-downloader.sh --get KEY` | `./qemumac download KEY` |
-| `./mount-shared.sh` | `./qemumac shared mount` |
-| `./mount-shared.sh -u` | `./qemumac shared release` |
-| `./mount-shared.sh --list / --put F / --get N` | `./qemumac shared list / put F / get N` |
-| `SHARED_DISK=x ./mount-shared.sh` | `./qemumac shared mount --disk x` (the variable still works) |
-| `./install-deps.sh` | `./qemumac install` |
-| (none) | `./qemumac list`, `./qemumac doctor` |
-
-No shims named like the old scripts are kept. A shim could only work after the
-binary has been fetched, so it would save one line of typing and keep the shell
-the rewrite removes. The README links here.
-
 ## The QemuMac folder
 
 Configs, disks, downloads and `qemu-install/` are found as before, relative to
@@ -92,7 +71,7 @@ them.
 | `lib/vm-config.sh` | `config` |
 | `lib/disk-lock.sh` | `lock`, `inuse` |
 | `lib/common.sh` | `ui`, `fail`, `files`, `fetch`, `proc`, `host`, `inuse`, `catalog` |
-| (new) | `doctor`; `main` and `lib` only join the others |
+| (new) | `doctor`; `main` only joins the others |
 
 ## Where the old tests went
 

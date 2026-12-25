@@ -84,7 +84,7 @@ fn a_download_that_fails_or_is_interrupted_leaves_nothing() {
     // curl writes half the file, then Ctrl-C reaches QemuMac.
     s.stub(
         "curl",
-        "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo half > \"$2\"; shift; done\nkill -INT $PPID\nsleep 5\n",
+        "#!/bin/sh\ncase $1 in -sIL) exit 0 ;; esac\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo half > \"$2\"; shift; done\nkill -INT $PPID\nsleep 5\n",
     );
     let ran = s.run(&["download", "t", "-y"]);
     assert_eq!(ran.code, 130, "{}", ran.err);
@@ -402,4 +402,32 @@ fn a_full_disk_is_named_as_such() {
         .failed("the disk is full")
         .says(&s.text("home/iso"))
         .never("Check the connection");
+}
+
+/// Told before the download, not by curl after half of it.
+#[test]
+fn a_download_larger_than_the_free_space_is_not_started() {
+    let s = Sandbox::new();
+    s.stub(
+        "curl",
+        "#!/bin/sh\ncase $1 in -sIL) echo 'Content-Length: 9000000000000000000'; exit 0 ;; esac\necho fetched >&2; exit 96\n",
+    );
+    // Onto the shared disk, which by its own account has room enough: the
+    // folder the download passes through does not.
+    let mut hfs = vec![0u8; 8192];
+    hfs[1024..1026].copy_from_slice(b"BD");
+    hfs[1044..1048].copy_from_slice(&u32::MAX.to_be_bytes());
+    hfs[1058..1060].copy_from_slice(&u16::MAX.to_be_bytes());
+    s.file("home/shared/shared-disk.img", hfs);
+    s.stub(
+        "curl",
+        "#!/bin/sh\ncase $1 in -sIL) echo 'Content-Length: 200000000000000'; exit 0 ;; esac\necho fetched >&2; exit 96\n",
+    );
+    for key in ["myst", "simcity2000"] {
+        let ran = s.run(&["download", key, "-y"]);
+        let ran = ran
+            .failed("Not enough free space")
+            .says("Nothing was downloaded");
+        assert!(!ran.err.contains("fetched"), "{}", ran.err);
+    }
 }
