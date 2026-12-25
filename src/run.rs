@@ -687,19 +687,11 @@ impl Vm<'_> {
                 self.conf
             )
         };
-        let out = Command::new(&self.qemu.img)
-            .args(["create", "-f", format])
-            .arg(&disk)
-            .arg(size)
-            .output()
-            .context(failed)?;
-        proc::check_interrupt()?;
-        if !out.status.success() {
-            crate::fail!(
-                "{}: {}",
-                failed(),
-                String::from_utf8_lossy(&out.stderr).trim_end()
-            );
+        let mut create = Command::new(&self.qemu.img);
+        create.args(["create", "-f", format]).arg(&disk).arg(size);
+        let (status, said) = proc::run_keeping_errors(&mut create)?;
+        if !status.success() {
+            crate::fail!("{}: {}", failed(), said.trim_end());
         }
         Ok(NewImage {
             disk,

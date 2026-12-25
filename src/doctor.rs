@@ -171,7 +171,7 @@ fn host_tools(host: &Host, report: &mut Report, install: &str) {
         }
     }
     let line = "lsof or fuser (to tell whether a disk is in use)";
-    if which("lsof").is_some() || which("fuser").is_some() {
+    if crate::proc::which_admin("lsof").is_some() || crate::proc::which_admin("fuser").is_some() {
         Report::ok(line);
     } else {
         let needs = crate::inuse::NEEDS_LSOF;

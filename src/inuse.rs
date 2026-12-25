@@ -4,7 +4,7 @@
 use crate::files::same_file;
 use crate::hfs;
 use crate::host::Host;
-use crate::proc::{capture, which};
+use crate::proc::{capture, which, which_admin};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,11 +27,11 @@ fn lsof_hint() -> String {
 /// "nobody has it" and for errors, so an error message means "cannot tell".
 /// Without root they only see your own processes.
 fn open_by_process(disk: &Path) -> Use {
-    let (out, fuser) = if which("lsof").is_some() {
+    let (out, fuser) = if let Some(lsof) = which_admin("lsof") {
         let args = ["-w".as_ref(), "--".as_ref(), disk.as_os_str()];
-        (capture("lsof", args), false)
-    } else if which("fuser").is_some() {
-        (capture("fuser", [disk.as_os_str()]), true)
+        (capture(lsof, args), false)
+    } else if let Some(fuser) = which_admin("fuser") {
+        (capture(fuser, [disk.as_os_str()]), true)
     } else {
         return Use::Unknown(lsof_hint());
     };

@@ -2,9 +2,10 @@
 
 use crate::fail::{Context, Fail, Result};
 use std::ffi::OsStr;
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
@@ -75,6 +76,15 @@ pub fn which(name: &str) -> Option<PathBuf> {
     })
 }
 
+/// `which`, and then the system folders: lsof and fuser are in one, which not
+/// every PATH has.
+pub fn which_admin(name: &str) -> Option<PathBuf> {
+    which(name).or_else(|| {
+        let folders = std::env::var_os("QEMUMAC_SBIN").unwrap_or_else(|| "/usr/sbin:/sbin".into());
+        std::env::split_paths(&folders).find_map(|d| which(&d.join(name).to_string_lossy()))
+    })
+}
+
 pub fn require(tools: &[&str]) -> Result<()> {
     let missing: Vec<&str> = tools
         .iter()
@@ -98,6 +108,34 @@ pub fn run(command: &mut Command) -> Result<ExitStatus> {
     let mut child = command
         .spawn()
         .context(|| format!("Could not run {name}"))?;
+    wait(&mut child, &name)
+}
+
+/// `run`, keeping what the program says on stderr.
+pub fn run_keeping_errors(command: &mut Command) -> Result<(ExitStatus, String)> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context(|| format!("Could not run {name}"))?;
+    let pipe = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut said);
+        }
+        String::from_utf8_lossy(&said).into_owned()
+    });
+    let status = wait(&mut child, &name)?;
+    Ok((status, reader.join().unwrap_or_default()))
+}
+
+/// Wait, soon at first and then less often; a signal noted meanwhile ends the
+/// program waited for.
+fn wait(child: &mut Child, name: &str) -> Result<ExitStatus> {
+    let mut pause = Duration::from_millis(1);
     loop {
         if let Some(status) = child
             .try_wait()
@@ -111,7 +149,8 @@ pub fn run(command: &mut Command) -> Result<ExitStatus> {
             let _ = child.wait();
             check_interrupt()?;
         }
-        std::thread::sleep(Duration::from_millis(30));
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(30));
     }
 }
 

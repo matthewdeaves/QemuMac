@@ -339,6 +339,7 @@ impl Sandbox {
             .env_clear()
             .env("PATH", self.search_path())
             .env("QEMUMAC_SYSTEM_BIN", self.path("system-bin"))
+            .env("QEMUMAC_SBIN", self.path("system-bin"))
             .env("HOME", self.path("user"))
             .env("TMPDIR", self.path("tmp"))
             .env("LANG", "C.UTF-8")

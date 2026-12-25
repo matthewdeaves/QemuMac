@@ -1060,3 +1060,19 @@ fn without_qemu_img_nothing_is_downloaded_for_the_start() {
     s.run(&["run", "t", "-y"]).failed("Not installed: qemu-img");
     assert!(!s.exists("user/asked"));
 }
+
+/// A terminal sends Ctrl-C to qemu-img too; `kill` sends SIGTERM to QemuMac
+/// alone, which must not sit until qemu-img is done.
+#[test]
+fn a_kill_while_the_disk_is_made_is_obeyed_at_once() {
+    let s = Sandbox::new();
+    s.vm("p", &["ARCH=\"ppc\""]);
+    s.stub(
+        "qemu-img",
+        "#!/bin/sh\n[ \"$1\" = create ] && { echo half > \"$4\"; kill -TERM $PPID; exec sleep 20; }\n",
+    );
+    let began = std::time::Instant::now();
+    let ran = s.run_cd("p");
+    assert_eq!(ran.code, 143, "{}", ran.err);
+    assert!(began.elapsed().as_secs() < 15, "{:?}", began.elapsed());
+}
