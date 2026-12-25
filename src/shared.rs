@@ -1130,3 +1130,7 @@ fn copy_into(from: &Path, to: &Path) -> std::io::Result<()> {
     std::io::copy(&mut source, &mut target)?;
     target.sync_all()
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/shared.rs"]
+mod tests;

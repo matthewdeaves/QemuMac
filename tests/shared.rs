@@ -1340,3 +1340,38 @@ fn linux_a_name_cannot_steer_the_terminal() {
     let ran = s.run(&["shared", "list"]).ok();
     assert!(ran.out.contains("a?31m?b"), "{}", ran.out);
 }
+
+/// A download onto a disk that is mounted goes by what that mount allows.
+#[test]
+fn a_download_onto_a_mounted_disk_needs_it_writable() {
+    for (mode, refused) in [("ro", true), ("rw", false)] {
+        let s = linux_box();
+        s.file("mode", mode);
+        s.run(&["shared", "mount"]).ok();
+        s.file(
+            "home/iso/custom-software.json",
+            r#"{"cds":{"t":{"filename":"App","url":"http://127.0.0.1:9/app","delivery":"shared"}}}"#,
+        );
+        // Nothing gets further than the download itself.
+        s.stub(
+            "curl",
+            "#!/bin/sh\ncase $1 in -sIL) echo 'Content-Length: 5'; exit 0 ;; esac\necho fetched >&2; exit 96\n",
+        );
+        let ran = s.run(&["download", "t", "-y"]).failed("");
+        assert_eq!(ran.err.contains("can only read"), refused, "{}", ran.err);
+        assert_eq!(ran.err.contains("fetched"), !refused, "{}", ran.err);
+    }
+}
+
+/// Only a file that has a resource fork is said to lose one.
+#[test]
+fn hfs_a_file_without_a_resource_fork_is_not_said_to_have_one() {
+    let Some(s) = hfs_box() else { return };
+    s.file("f", "old");
+    s.run(&["shared", "put", "f"]).ok();
+    s.file("f", "newer");
+    s.run(&["shared", "put", "f"])
+        .failed("as it was")
+        .never("resource fork of")
+        .never("has a resource fork");
+}

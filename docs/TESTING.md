@@ -12,13 +12,15 @@ The one program has no library beside it: a module made `pub` for a test would h
 Every survivor in `install.rs` and `doctor.rs` got a test. The other whole runs (969 changes, then `host.rs` and `ui.rs`, 81 changes), and the runs over lines changed since, left these uncaught, each because no test on Linux can tell the difference:
 - `host.rs` `Host::detect`: without the `linux` arm, `QEMUMAC_OS=linux` still means Linux on a Linux machine; only a Mac tells them apart.
 - `files.rs` `place_new`, `catalog.rs` `new_folder`: another program makes the file or folder between two calls.
+- `files.rs` `without_hard_links`: without the guard, a name that is taken is tried once more by claiming it, which gives the same answer.
+- `proc.rs` `wait`: `/` for `*` only makes the wait busy; what it returns is the same.
 - `lock.rs` `DiskLock::take`: the flags share no bit, so `^` is `|`. `keep_across_exec`: `fcntl` on the program's own open file does not fail.
 - `fetch.rs` `size_of`: a size of 0 and no size both ask the disk for no room.
-- `fetch.rs` `require_room`: `>=` for `>` differs only when the download is exactly the free space, which no test can hold still.
+- `fetch.rs` `require_room` and `extract`: `>=` for `>` differs only when the file is exactly the free space, which no test can hold still.
 - `config.rs` `read_line_of`: `<=` for `<` differs only for a `#` straight after a value, which is read as part of the value.
 - `shared.rs` `has_resource_fork`: only a Mac gives a file a second fork, so the test of it is compiled for macOS alone.
 
-`cargo mutants` reports a change that makes tests wait out their time limits as a timeout, not as caught. Read its log: a test already `FAILED` there settles it. So does a change that makes a loop endless, as in `all_zero` and `ui.rs` `read_line`, where a test never ends. Otherwise run it again on a quiet machine.
+`cargo mutants` reports a change that makes tests wait out their time limits as a timeout, not as caught. Read its log: a test already `FAILED` there settles it. So does a change that makes a loop endless, as in `all_zero`, `ui.rs` `read_line` and the retry loop of `fetch.rs` `curl`, where a test never ends, or reads 16 GiB of empty disk through. Otherwise run it again on a quiet machine.
 
 ## CI
 `.github/workflows/ci.yml`: `cargo fmt --check`, `tests/ci/health.sh` (`cargo health`, which is clippy with the limits of `Cargo.toml` and `clippy.toml`: complexity, function length, anything unused; then `jscpd` for copied code), ShellCheck of the CI scripts (`tests/ci/shellcheck.sh`), and `cargo test` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 aarch64, and macOS on Apple silicon and Intel. The scripts in `tests/ci/` use real QEMU and skip on the wrong OS: `linux-integration.sh`, `linux-shared-disk.sh` and `macos-integration.sh`. Offline R300 tests in the QEMU fork are described in `docs/build-test-bench.md`. `git config core.hooksPath .githooks` runs the offline checks before each push.

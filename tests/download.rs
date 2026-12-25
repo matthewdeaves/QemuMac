@@ -495,14 +495,16 @@ fn only_a_large_download_to_the_shared_disk_needs_a_yes_without_a_terminal() {
         assert_eq!(ran.err.contains("Nothing downloaded"), asks, "{}", ran.err);
         assert_eq!(ran.err.contains("fetched"), !asks, "{}", ran.err);
     }
-    // A size the server will not say may be anything.
-    s.stub(
-        "curl",
-        "#!/bin/sh\ncase $1 in -sIL) exit 22 ;; esac\necho fetched >&2; exit 96\n",
-    );
-    s.run(&["download", "t"])
-        .failed("Nothing downloaded")
-        .never("fetched");
+    // A size the server will not say may be anything, and 0 says nothing.
+    for answer in ["exit 22", "echo 'Content-Length: 0'; exit 0"] {
+        s.stub(
+            "curl",
+            &format!("#!/bin/sh\ncase $1 in -sIL) {answer} ;; esac\necho fetched >&2; exit 96\n"),
+        );
+        s.run(&["download", "t"])
+            .failed("Nothing downloaded")
+            .never("fetched");
+    }
 }
 
 /// A connection that breaks goes on from where it was, not from the start.

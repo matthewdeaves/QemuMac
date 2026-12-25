@@ -120,6 +120,16 @@ fn two_spellings_of_a_file_not_yet_there_are_the_same() {
     assert!(!same_file(Path::new("new/disk"), Path::new("disk")));
 }
 
+/// A second name for the same file is not told by any path.
+#[test]
+fn a_hard_link_is_the_same_file() {
+    let dir = Temp::folder(&std::env::temp_dir()).unwrap();
+    let (one, two) = (dir.path.join("one"), dir.path.join("two"));
+    fs::write(&one, "disk").unwrap();
+    fs::hard_link(&one, &two).unwrap();
+    assert!(same_file(&one, &two));
+}
+
 /// Without hard links the name is taken in one step, so that no empty file is
 /// left to be found if the program is killed half way.
 #[cfg(target_os = "linux")]
@@ -139,14 +149,34 @@ fn a_file_put_in_place_is_never_there_empty() {
         assert!(libc::inotify_add_watch(fd.as_raw_fd(), folder.as_ptr(), libc::IN_CREATE) >= 0);
         File::from(fd)
     };
-    without_hard_links(&from, &to).unwrap();
+    without_hard_links(&from, &to, move_unless_there).unwrap();
     assert_eq!(fs::read(&to).unwrap(), b"ours");
     let created = events.read(&mut [0; 512]);
     assert!(created.is_err(), "a file was created before the move");
     fs::write(&from, "newer").unwrap();
-    let error = without_hard_links(&from, &to).unwrap_err();
+    let error = without_hard_links(&from, &to, move_unless_there).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(&to).unwrap(), b"ours");
+}
+
+/// Some filesystems cannot rename without replacing either.
+#[test]
+fn a_file_is_put_in_place_where_no_move_refuses_to_replace() {
+    let cannot: fn(&Path, &Path) -> std::io::Result<()> =
+        |_, _| Err(std::io::ErrorKind::Unsupported.into());
+    let dir = Temp::folder(&std::env::temp_dir()).unwrap();
+    let (from, to) = (dir.path.join("from"), dir.path.join("to"));
+    fs::write(&from, "ours").unwrap();
+    without_hard_links(&from, &to, cannot).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"ours");
+    fs::write(&from, "newer").unwrap();
+    let error = without_hard_links(&from, &to, cannot).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"ours");
+    // A move that fails leaves no claim behind to pass for the file.
+    let claimed = dir.path.join("claimed");
+    without_hard_links(&dir.path.join("gone"), &claimed, cannot).unwrap_err();
+    assert!(!occupied(&claimed));
 }
 
 /// A new shared disk is one large hole, and is known to be empty without
@@ -159,4 +189,12 @@ fn a_disk_that_holds_nothing_at_all_is_not_read_through() {
     let began = std::time::Instant::now();
     assert!(all_zero(&disk).unwrap());
     assert!(began.elapsed().as_secs() < 3, "{:?}", began.elapsed());
+}
+
+/// A file that cannot be asked where its data starts, and reports no blocks,
+/// is read: it is not zeros for all that.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_cannot_say_is_read_through() {
+    assert!(!all_zero(Path::new("/proc/version")).unwrap());
 }

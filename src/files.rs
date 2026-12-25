@@ -139,7 +139,7 @@ pub fn place_new(from: &Path, to: &Path) -> Result<()> {
             let _ = fs::remove_file(from);
             Ok(())
         }
-        Err(_) => without_hard_links(from, to).map_err(|e| match e.kind() {
+        Err(_) => without_hard_links(from, to, move_unless_there).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => taken(),
             _ => Fail::new(format!("Could not write {}: {e}", to.display())),
         }),
@@ -147,8 +147,12 @@ pub fn place_new(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Move without replacing, in one step where the filesystem can.
-fn without_hard_links(from: &Path, to: &Path) -> std::io::Result<()> {
-    match move_unless_there(from, to) {
+fn without_hard_links(
+    from: &Path,
+    to: &Path,
+    in_one_step: fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match in_one_step(from, to) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => claim_and_move(from, to),
         done => done,
     }
