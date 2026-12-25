@@ -67,7 +67,12 @@ impl Host {
                     .context(|| {
                         "Cannot find this program; set QEMUMAC_HOME to your QemuMac folder".into()
                     })?;
-                home_of(&exe, &PathBuf::from(var("HOME").unwrap_or_default()))
+                let home = home_of(&exe, &PathBuf::from(var("HOME").unwrap_or_default()));
+                // Only an empty HOME makes it so: never a folder made wherever you are.
+                if home.is_relative() {
+                    crate::fail!("HOME is not set; set QEMUMAC_HOME to your QemuMac folder");
+                }
+                home
             }
         };
         let macos = match var("QEMUMAC_OS").as_deref().and_then(|v| v.to_str()) {

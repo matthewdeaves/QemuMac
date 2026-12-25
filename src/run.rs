@@ -30,6 +30,8 @@ pub struct Options {
     pub yes: bool,
 }
 
+/// The shipped VM the README says to begin with.
+const FIRST_VM: &str = "68k_quadra_800";
 const NO_ISO: &str = "None (Boot from hard disk)";
 
 /// A bare name means that VM in vms/; anything else is a path from where the
@@ -212,6 +214,14 @@ fn radeon_missing(host: &Host, conf: &str, c: &Config, bin: &str) -> Option<Stri
 /// The hard disk is attached as qcow2, so anything else there is refused before
 /// a pram file or a shared disk is made for it.
 fn require_disk_file(host: &Host, conf: &str, c: &Config) -> Result<()> {
+    // Making the disk there would write to wherever the link points.
+    let shared = Path::new(&c.shared_disk);
+    if shared.is_symlink() && !shared.exists() {
+        crate::fail!(
+            "Config '{conf}': SHARED_DISK=\"{}\" is a link to something that is not there. Plug in its drive, or remove the link.",
+            c.shared_disk
+        );
+    }
     let hd = Path::new(&c.hd_image);
     if !files::occupied(hd) {
         return Ok(());
@@ -979,7 +989,11 @@ fn choose_iso(vm: &Vm) -> Result<Option<Media>> {
         options.insert(0, NO_ISO.to_string());
     }
     loop {
-        ui::header("Select an ISO file to attach (optional)");
+        ui::header(if empty {
+            "Select an ISO file to start from"
+        } else {
+            "Select an ISO file to attach (optional)"
+        });
         ui::info(&format!(
             "Your own CD images appear here once they are in the iso/ folder (.{}).",
             CD_EXTENSIONS.join(", .")
@@ -1029,9 +1043,14 @@ fn interactive(host: &Host, yes: bool) -> Result<()> {
             .iter()
             .map(|(name, path)| {
                 let text = fs::read_to_string(path).unwrap_or_default();
-                match config::description(&text).as_str() {
+                let entry = match config::description(&text).as_str() {
                     "" => name.clone(),
                     d => format!("{name} - {d}"),
+                };
+                if name == FIRST_VM {
+                    format!("{entry} (start here)")
+                } else {
+                    entry
                 }
             })
             .collect();

@@ -961,3 +961,62 @@ fn an_empty_disk_is_offered_only_cds() {
     assert!(ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"));
     assert!(!ran.err.contains("Boot from hard disk"), "{}", ran.err);
 }
+
+/// Making the disk would write wherever a link to nothing points, as to a drive
+/// that is unplugged.
+#[test]
+fn a_shared_disk_linked_to_nothing_stops_the_start() {
+    let s = Sandbox::new();
+    s.vm("p", &[PPC, "SHARED_DISK=\"usb.img\""]);
+    std::os::unix::fs::symlink(s.path("unplugged/disk.img"), s.path("home/usb.img")).unwrap();
+    s.run(&["run", "p"])
+        .failed("SHARED_DISK=\"usb.img\" is a link to something that is not there");
+    assert_eq!(s.names("home/vms/p"), ["p.conf"]);
+    assert!(!s.exists("unplugged"));
+}
+
+#[test]
+fn nothing_is_made_of_a_home_that_is_not_set() {
+    let s = Sandbox::new();
+    for disk in ["$HOME/disk", "~/disk"] {
+        s.file("mine", format!("ARCH=\"ppc\"\nHD_IMAGE={disk}\n"));
+        let mut command = s.command(&["run", "mine"]);
+        let out = command.env_remove("HOME").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("HOME is not set"), "{disk}: {said}");
+    }
+    // An installed program's folder is ~/QemuMac: with no HOME there is none.
+    let bin = s.path("opt/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_qemumac"), bin.join("qemumac")).unwrap();
+    let out = std::process::Command::new(bin.join("qemumac"))
+        .arg("list")
+        .env_clear()
+        .current_dir(&bin)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("set QEMUMAC_HOME"), "{said}");
+    assert_eq!(s.names("opt/bin"), ["qemumac"]);
+}
+
+#[test]
+fn the_menus_say_where_to_start_and_what_may_be_left_out() {
+    let s = Sandbox::new();
+    s.vm("68k_quadra_800", &["ARCH=\"m68k\""]);
+    s.vm("other", &[PPC]);
+    let first = s.typed("", &["run"]);
+    assert!(
+        first.err.contains("68k_quadra_800 (start here)"),
+        "{}",
+        first.err
+    );
+    assert!(!first.err.contains("other (start here)"), "{}", first.err);
+    s.file("home/iso/a.iso", "cd");
+    s.typed("2\n", &["run"])
+        .says("Select an ISO file to start from")
+        .never("(optional)");
+    s.disk("home/vms/other/hdd.qcow2", "system");
+    s.typed("2\n", &["run"])
+        .says("Select an ISO file to attach (optional)");
+}

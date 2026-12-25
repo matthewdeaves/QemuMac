@@ -263,6 +263,8 @@ fn m68k_modes() -> String {
 
 const EXPANDS: &str = "uses $ or `, which a shell would expand (only $HOME is); \
                        put the value in single quotes to use it as written";
+// An empty one would make "$HOME/disk" a path from the root.
+const NO_HOME: &str = "uses $HOME, and HOME is not set or is not UTF-8";
 const MALFORMED: &str = "is not NAME=\"value\"";
 
 type Word<'a> = std::result::Result<&'a str, &'static str>;
@@ -279,6 +281,9 @@ fn home_at(s: &str) -> Option<usize> {
 /// The $HOME that `rest` starts with. Anything else after a $ is refused.
 fn expand<'a>(rest: &'a str, home: &str, value: &mut String) -> Word<'a> {
     let n = home_at(rest).ok_or(EXPANDS)?;
+    if home.is_empty() {
+        return Err(NO_HOME);
+    }
     value.push_str(home);
     Ok(&rest[n..])
 }
@@ -320,6 +325,9 @@ fn value_of<'a>(text: &'a str, home: &str) -> std::result::Result<(String, &'a s
     let mut value = String::new();
     let mut rest = text;
     if let Some(after) = rest.strip_prefix("~/") {
+        if home.is_empty() {
+            return Err(NO_HOME);
+        }
         value.push_str(home);
         value.push('/');
         rest = after;
