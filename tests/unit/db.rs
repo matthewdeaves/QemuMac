@@ -51,6 +51,7 @@ fn every_shipped_field_is_one_the_program_reads() {
         "nice_filename",
         "url",
         "md5",
+        "sha256",
         "delivery",
         "serial",
         "description",
@@ -183,4 +184,41 @@ fn a_category_holds_its_own_in_order_of_name() {
     assert!(!games.is_empty());
     assert!(games.iter().all(|i| i.category == "Games"));
     assert!(games.windows(2).all(|w| w[0].name <= w[1].name));
+}
+
+/// MD5 alone does not hold against somebody on the way, and over http or ftp
+/// nothing else does.
+#[test]
+fn what_is_fetched_in_the_clear_is_held_to_a_sha256() {
+    let mut clear = 0;
+    for item in shipped().items() {
+        if item.url.starts_with("https:") {
+            continue;
+        }
+        clear += 1;
+        assert!(
+            item.sha256.len() == 64 && item.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{} has no sha256",
+            item.key
+        );
+    }
+    assert!(clear > 0);
+}
+
+/// A list written before there was a sha256 says `url` and `md5` for a file of
+/// its own, which the shipped sha256 knows nothing about.
+#[test]
+fn another_address_or_md5_takes_the_shipped_sha256_with_it() {
+    for mine in [r#""url":"file:///x""#, r#""md5":null"#, r#""md5":"0""#] {
+        let custom = format!(r#"{{"cds":{{"myst":{{{mine}}}}}}}"#);
+        let db = Database::load(BUILT_IN, Some(&custom)).unwrap();
+        let items = db.items();
+        let myst = items.iter().find(|i| i.key == "myst").unwrap();
+        assert_eq!(myst.sha256, "", "{mine}");
+    }
+    let db = Database::load(BUILT_IN, Some(r#"{"cds":{"myst":{"name":"Mine"}}}"#)).unwrap();
+    assert!(db
+        .items()
+        .iter()
+        .any(|i| i.name == "Mine" && !i.sha256.is_empty()));
 }

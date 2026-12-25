@@ -48,6 +48,7 @@ counts as free.
 |---|---|
 | `serde_json` | the software database (was `jq`) |
 | `md-5` | download checksums (was `md5sum`/`md5`) |
+| `sha2` | SHA-256 for what is fetched over plain http or ftp |
 | `zip` (deflate only) | two zipped downloads (was `unzip`) |
 | `libc` | `flock`, `isatty`, signals |
 

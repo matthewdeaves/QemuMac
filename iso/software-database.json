@@ -10,6 +10,7 @@
       "url": "http://old.mac.gdn/apps/Apple_Legacy_Recovery.iso_.zip",
       "filename": "Apple Legacy Recovery.iso",
       "md5": "817db4bd447e77706a64959070ded9c8",
+      "sha256": "21e1e43eb8e559280996c7cb4ba1510042c627a9e54e78502c73d6a5e6a93ffe",
       "first_boot": [
         "Initialise the hard disk with Drive Setup",
         "Install Mac OS 7.6.1 from the CD onto it",
@@ -28,7 +29,8 @@
       ],
       "url": "ftp://mirror:mirror@ftp.macintosh.garden/games/marathontrilogy.zip",
       "filename": "Marathon Trilogy.iso",
-      "md5": "ec4b56162044b9a34e0c60cc859f073f"
+      "md5": "ec4b56162044b9a34e0c60cc859f073f",
+      "sha256": "a03c864ce0ab81ab4d465878eba4a64dc767772378773074968362a227bc90f6"
     },
     "game_pack_2": {
       "name": "Game Pack 2",
@@ -51,7 +53,8 @@
       ],
       "url": "ftp://mirror:mirror@ftp.macintosh.garden/games/Myst.iso",
       "filename": "Myst.iso",
-      "md5": "df4c079f227412ee6f09a6ec341f9ba8"
+      "md5": "df4c079f227412ee6f09a6ec341f9ba8",
+      "sha256": "d9d22b6900692e900208aea85124817c38403a82c9c286b3d3d5a0badece8b32"
     },
     "simcity4delux": {
       "name": "SimCity 4 Deluxe",
@@ -136,6 +139,7 @@
       "url": "http://old.mac.gdn/games/WarcraftII.sit",
       "filename": "WarcraftII.sit",
       "md5": "86203db1dee53a0f99c4960992809fa9",
+      "sha256": "0503e52c8f20ef1c28f478c0491e04a471e9bae68d5e0799ad7a20c3c268d74c",
       "delivery": "shared"
     },
     "stuffit_expander_55_img": {
@@ -150,6 +154,7 @@
       "url": "http://old.mac.gdn/apps/stuffit_expander_5.5.img",
       "filename": "stuffit_expander_5.5.img",
       "md5": "6675833ccbf24d9f8958806b52b91fbb",
+      "sha256": "3344e209b6b759fe8e29436de108aa1b8f40c8e133e5cf8f905ca434a60a4129",
       "delivery": "shared"
     },
     "stuffit_expander_55_dsk": {
@@ -164,6 +169,7 @@
       "url": "http://old.mac.gdn/apps/StuffItExpander55.dsk",
       "filename": "StuffItExpander55.dsk",
       "md5": "85ea8bcd0d0fbce7de0bf84efc6d1376",
+      "sha256": "a1e62e1547d9ca0b2ea6034bcbb608b8949fb8ab0b53e0038a59d737890ccf4b",
       "delivery": "shared"
     },
     "simtower": {
@@ -191,6 +197,7 @@
       "url": "http://old.mac.gdn/games/simcity2000.sit",
       "filename": "simcity2000.sit",
       "md5": "8b4ac368b906c38174110eaa4fcc6286",
+      "sha256": "5fe3e18aad0bf17d380fd9eed749c94e46ff4b727413b31c14b0ee5820c4ee39",
       "delivery": "shared"
     },
     "stuffit_deluxe_501": {
@@ -205,6 +212,7 @@
       "url": "http://old.mac.gdn/apps/STUFFIT_DLX_SS_501.iso_.zip",
       "filename": "STUFFIT_DLX_SS_501.ISO",
       "md5": "817f3b95dec74012be29895e5a4beb36",
+      "sha256": "ff775a4b33239f5f06427ad272aa84928e6ad7c870ab8d58a94dc987f398268c",
       "nice_filename": "STUFFIT_DLX_SS_501.iso"
     }
   },

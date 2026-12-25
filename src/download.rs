@@ -49,7 +49,7 @@ fn to_shared_disk(host: &Host, o: &Options, item: Checked) -> Result<()> {
     let _guard = proc::interruptible();
     fetch::require_room(&std::env::temp_dir(), size)?;
     let temp = Temp::file(&std::env::temp_dir())?;
-    fetch::to_file(&item.url, &item.md5, &temp.path)?;
+    fetch::to_file(&item, &temp.path)?;
     let file = fetch::unpacked(&item, temp, &item.filename)?;
     shared.put(&file.path, &item.filename, o.replace)?;
     ui::info("Next: start a VM and open it on the shared disk.");

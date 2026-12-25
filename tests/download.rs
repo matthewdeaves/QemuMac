@@ -639,3 +639,29 @@ fn only_the_size_of_the_file_itself_is_believed() {
             .never("Not enough free space");
     }
 }
+
+#[test]
+fn a_sha256_is_checked_and_counts_for_more_than_the_md5() {
+    const SHA: &str = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5"; // of "payload"
+    let list = |s: &Sandbox, md5: &str, sha: &str| {
+        let json = format!(
+            r#"{{"cds":{{"t":{{"name":"Test","filename":"t.iso","url":"file://{}","md5":"{md5}","sha256":"{sha}"}}}}}}"#,
+            s.text("src")
+        );
+        s.file("home/iso/custom-software.json", json);
+    };
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    list(&s, GOOD, &"0".repeat(64));
+    s.run(&["download", "t", "-y"]).failed("Checksum mismatch");
+    assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+    list(&s, "", SHA);
+    s.run(&["download", "t", "-y"])
+        .ok()
+        .says("Checksum verified");
+    s.run(&["download", "t"])
+        .ok()
+        .says("already there and its checksum matches");
+    s.file("home/iso/t.iso", "damaged");
+    s.run(&["download", "t"]).failed("does not match");
+}

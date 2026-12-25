@@ -7,6 +7,7 @@ use crate::files::{self, Temp};
 use crate::proc;
 use crate::ui;
 use md5::{Digest, Md5};
+use sha2::Sha256;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -14,10 +15,10 @@ use std::path::Path;
 use std::process::{Command, ExitStatus};
 use std::sync::{Mutex, PoisonError};
 
-pub fn md5_of(path: &Path) -> Result<String> {
+fn digest_of<D: Digest + Write>(path: &Path) -> Result<String> {
     let cannot = || format!("Could not read {}", path.display());
     let mut file = File::open(path).context(cannot)?;
-    let mut hash = Md5::new();
+    let mut hash = D::new();
     let mut buf = vec![0; 1 << 16];
     loop {
         // A gigabyte takes a while: Ctrl-C must not be answered by going on.
@@ -26,9 +27,23 @@ pub fn md5_of(path: &Path) -> Result<String> {
         if n == 0 {
             break;
         }
-        hash.update(&buf[..n]);
+        hash.write_all(&buf[..n]).context(cannot)?;
     }
     Ok(files::hex(&hash.finalize()))
+}
+
+type DigestOf = fn(&Path) -> Result<String>;
+
+/// What a file of this item is held to: the SHA-256 where the list has one,
+/// else the MD5.
+fn checksum(item: &Item) -> Option<(&str, DigestOf)> {
+    if !item.sha256.is_empty() {
+        Some((&item.sha256, digest_of::<Sha256>))
+    } else if !item.md5.is_empty() {
+        Some((&item.md5, digest_of::<Md5>))
+    } else {
+        None
+    }
 }
 
 /// Bytes an ordinary user can still write in `dir`, when the system says.
@@ -100,7 +115,8 @@ fn curl(url: &str, file: &Path) -> Result<ExitStatus> {
 }
 
 /// Download to `file` (ours) and verify.
-pub fn to_file(url: &str, md5: &str, file: &Path) -> Result<()> {
+pub fn to_file(item: &Item, file: &Path) -> Result<()> {
+    let url = &item.url;
     proc::require(&["curl"])?;
     ui::info(&format!("Downloading from: {url}"));
     let status = curl(url, file)?;
@@ -114,16 +130,16 @@ pub fn to_file(url: &str, md5: &str, file: &Path) -> Result<()> {
     if !status.success() {
         crate::fail!("Download failed: {url}\nCheck the connection and run the command again. If it keeps failing, the address in the software database may be gone.");
     }
-    if md5.is_empty() {
+    let Some((expected, digest)) = checksum(item) else {
         // Said, not skipped quietly; the digest lets the user contribute one.
         ui::error("No checksum in the database for this item - integrity NOT verified");
-        ui::info(&format!("Computed md5: {}", md5_of(file)?));
+        ui::info(&format!("Computed md5: {}", digest_of::<Md5>(file)?));
         return Ok(());
-    }
+    };
     ui::info("Verifying checksum...");
-    let actual = md5_of(file)?;
-    if !actual.eq_ignore_ascii_case(md5) {
-        crate::fail!("Checksum mismatch! Expected {md5}, got {actual}. Nothing was kept; run the command again.");
+    let actual = digest(file)?;
+    if !actual.eq_ignore_ascii_case(expected) {
+        crate::fail!("Checksum mismatch! Expected {expected}, got {actual}. Nothing was kept; run the command again.");
     }
     ui::success("Checksum verified.");
     Ok(())
@@ -191,14 +207,14 @@ pub fn unpacked(item: &Item, download: Temp, what: &str) -> Result<Temp> {
 /// the file itself (not of a zip around it). It is never deleted.
 fn check_existing(item: &Item, path: &Path) -> Result<()> {
     let shown = path.display();
-    if item.md5.is_empty() || is_zip(&item.url) {
+    let Some((expected, digest)) = checksum(item).filter(|_| !is_zip(&item.url)) else {
         ui::info(&format!(
             "{shown} is already there (not verified: the database has no checksum of this file)"
         ));
         return Ok(());
-    }
+    };
     ui::info(&format!("Checking the existing {shown}..."));
-    if !md5_of(path)?.eq_ignore_ascii_case(&item.md5) {
+    if !digest(path)?.eq_ignore_ascii_case(expected) {
         crate::fail!(
             "{shown} does not match the database checksum. Delete it to download it again."
         );
@@ -225,7 +241,7 @@ pub fn item_to(item: Checked, dest: &Path) -> Result<()> {
     require_room(dir, size_of(&item.url))?;
     let _guard = proc::interruptible();
     let download = Temp::file(dir)?;
-    to_file(&item.url, &item.md5, &download.path)?;
+    to_file(&item, &download.path)?;
     let name = dest
         .file_name()
         .unwrap_or_default()

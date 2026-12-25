@@ -25,6 +25,8 @@ pub struct Item {
     pub nice_filename: String,
     pub url: String,
     pub md5: String,
+    /// Checked instead of the MD5 where there is one.
+    pub sha256: String,
     pub shared: bool,
     pub serial: String,
     pub description: String,
@@ -114,6 +116,23 @@ fn merge(base: &mut Value, over: Value) {
     }
 }
 
+/// A shipped sha256 is of the shipped file: an item given another address or
+/// md5 is another file.
+fn forget_replaced_sums(shipped: &mut Value, custom: &Value) {
+    for table in ["cds", "roms"] {
+        let Some(Value::Object(items)) = custom.get(table) else {
+            continue;
+        };
+        for (key, mine) in items {
+            let replaces = mine.get("url").is_some() || mine.get("md5").is_some();
+            let theirs = shipped.get_mut(table).and_then(|t| t.get_mut(key));
+            if let Some(Value::Object(theirs)) = theirs.filter(|_| replaces) {
+                theirs.remove("sha256");
+            }
+        }
+    }
+}
+
 fn is_software_list(v: &Value) -> bool {
     let table = |t: Option<&Value>| match t {
         None | Some(Value::Null) => true,
@@ -132,7 +151,10 @@ impl Database {
         })?;
         if let Some(text) = custom {
             match serde_json::from_str::<Value>(text) {
-                Ok(v) if is_software_list(&v) => merge(&mut db, v),
+                Ok(v) if is_software_list(&v) => {
+                    forget_replaced_sums(&mut db, &v);
+                    merge(&mut db, v);
+                }
                 other => {
                     let why = other.err().map(|e| format!(" ({e})")).unwrap_or_default();
                     crate::fail!("{CUSTOM} is not a usable software list{why}: it must be JSON of the form {{\"cds\": {{\"my_key\": {{...}}}}, \"roms\": {{}}}}. Correct it, or move it away with 'mv {CUSTOM} {CUSTOM}.bad'.");
@@ -203,6 +225,10 @@ fn item(kind: Kind, key: &str, v: &Value) -> Item {
             value
         }
     };
+    let sum = |name: &str| match text(name) {
+        none if none == "null" => String::new(),
+        sum => sum,
+    };
     let filename = text("filename");
     Item {
         kind,
@@ -212,10 +238,8 @@ fn item(kind: Kind, key: &str, v: &Value) -> Item {
         nice_filename: or(text("nice_filename"), &filename),
         filename,
         url: text("url"),
-        md5: match text("md5").as_str() {
-            "null" => String::new(),
-            m => m.into(),
-        },
+        md5: sum("md5"),
+        sha256: sum("sha256"),
         shared: text("delivery") == "shared",
         first_boot: v
             .get("first_boot")
