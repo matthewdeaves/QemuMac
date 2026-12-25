@@ -2,9 +2,11 @@
 //! make.
 
 use crate::fail::{Context, Fail, Result};
+use std::ffi::CString;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -13,12 +15,12 @@ pub fn occupied(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
+/// One file, however each path spells it, whether or not it is there yet.
 pub fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || match (fs::metadata(a), fs::metadata(b)) {
-            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-            _ => false,
-        }
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => a == b || link_target(a) == link_target(b),
+    }
 }
 
 /// Where a path leads once links are followed, whether or not the file is
@@ -31,14 +33,12 @@ pub fn link_target(path: &Path) -> PathBuf {
             Err(_) => break,
         }
     }
-    let parent = match at.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    match (parent.canonicalize(), at.file_name()) {
-        (Ok(dir), Some(name)) => dir.join(name),
-        _ => at,
-    }
+    // The nearest folder that is there settles the rest.
+    let at = std::path::absolute(&at).unwrap_or(at);
+    at.ancestors()
+        .skip(1)
+        .find_map(|dir| Some(dir.canonicalize().ok()?.join(at.strip_prefix(dir).ok()?)))
+        .unwrap_or(at)
 }
 
 pub fn parent(path: &Path) -> &Path {
@@ -138,15 +138,48 @@ pub fn place_new(from: &Path, to: &Path) -> Result<()> {
             let _ = fs::remove_file(from);
             Ok(())
         }
-        Err(_) => claim_and_move(from, to).map_err(|e| match e.kind() {
+        Err(_) => without_hard_links(from, to).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => taken(),
             _ => Fail::new(format!("Could not write {}: {e}", to.display())),
         }),
     }
 }
 
-/// Without hard links: claim the name first, so that the rename then replaces
-/// only that claim and never a file another program made.
+/// Move without replacing, in one step where the filesystem can.
+fn without_hard_links(from: &Path, to: &Path) -> std::io::Result<()> {
+    match move_unless_there(from, to) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => claim_and_move(from, to),
+        done => done,
+    }
+}
+
+fn move_unless_there(from: &Path, to: &Path) -> std::io::Result<()> {
+    let name = |p: &Path| CString::new(p.as_os_str().as_bytes());
+    let (from, to) = (name(from)?, name(to)?);
+    // SAFETY: two paths that end in NUL, only read.
+    #[cfg(target_os = "linux")]
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    // SAFETY: two paths that end in NUL, only read.
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Where that cannot be done either: claim the name first, so that the rename
+/// then replaces only that claim and never a file another program made.
 fn claim_and_move(from: &Path, to: &Path) -> std::io::Result<()> {
     OpenOptions::new().write(true).create_new(true).open(to)?;
     // An empty claim left behind would pass for the file.

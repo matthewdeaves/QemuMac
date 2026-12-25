@@ -101,3 +101,50 @@ fn a_temporary_file_that_cannot_be_removed_is_named() {
     let said = temp.remove().unwrap();
     assert!(said.contains(&*temp.path.to_string_lossy()), "{said}");
 }
+
+/// Before either file is there, two spellings of one are still one.
+#[test]
+fn two_spellings_of_a_file_not_yet_there_are_the_same() {
+    let dir = Temp::folder(&std::env::temp_dir()).unwrap();
+    let real = dir.path.canonicalize().unwrap().join("real");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink("real", dir.path.join("alias")).unwrap();
+    let same = |a: &Path, b: &Path| assert!(same_file(a, b), "{a:?} {b:?}");
+    same(Path::new("new/disk"), Path::new("./new/disk"));
+    same(
+        Path::new("./new/disk"),
+        &std::env::current_dir().unwrap().join("new/disk"),
+    );
+    same(&dir.path.join("alias/new/disk"), &real.join("new/disk"));
+    assert!(!same_file(Path::new("new/disk"), Path::new("new/other")));
+    assert!(!same_file(Path::new("new/disk"), Path::new("disk")));
+}
+
+/// Without hard links the name is taken in one step, so that no empty file is
+/// left to be found if the program is killed half way.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_put_in_place_is_never_there_empty() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let dir = Temp::folder(&std::env::temp_dir()).unwrap();
+    let (from, to) = (dir.path.join("from"), dir.path.join("to"));
+    fs::write(&from, "ours").unwrap();
+    let folder = std::ffi::CString::new(dir.path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a new descriptor, owned from here, and a path that ends in NUL.
+    let mut events = unsafe {
+        let fd = libc::inotify_init1(libc::IN_NONBLOCK);
+        assert!(fd >= 0);
+        let fd = OwnedFd::from_raw_fd(fd);
+        assert!(libc::inotify_add_watch(fd.as_raw_fd(), folder.as_ptr(), libc::IN_CREATE) >= 0);
+        File::from(fd)
+    };
+    without_hard_links(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"ours");
+    let created = events.read(&mut [0; 512]);
+    assert!(created.is_err(), "a file was created before the move");
+    fs::write(&from, "newer").unwrap();
+    let error = without_hard_links(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"ours");
+}
