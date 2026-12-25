@@ -109,7 +109,7 @@ WRAP
 chmod +x "$rec/bin/qemu-system-ppc"
 printf 'ARCH="ppc"\nHD_SIZE="512M"\nHD_IMAGE="vms/ci_attached/hdd.qcow2"\nSHARED_DISK="%s"\n' \
     "$img" > vms/ci_attached/ci_attached.conf
-out=$(QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run ci_attached --yes </dev/null 2>&1) \
+out=$(QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run ci_attached --iso "$CI_CD" --yes </dev/null 2>&1) \
     || { printf '%s\n' "$out"; fail "qemumac run did not start the VM"; }
 grep -q "is NOT attached" <<<"$out" \
     || { printf '%s\n' "$out"; fail "qemumac run took an attached image"; }

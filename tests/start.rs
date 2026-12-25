@@ -106,7 +106,7 @@ fn a_disk_qemu_img_cannot_make_leaves_nothing() {
         "qemu-img",
         "#!/bin/sh\n[ \"$1\" = create ] && { echo half > \"$4\"; echo no space >&2; exit 1; }\n",
     );
-    s.run(&["run", "p"])
+    s.run_cd("p")
         .failed("Failed to create disk image")
         .says("no space");
     assert_eq!(s.names("home/vms/p"), ["hdd.qcow2.qemumac.lock", "p.conf"]);
@@ -262,13 +262,36 @@ fn first_boot_help_for_each_installer() {
     }
 }
 
+/// As the menu does: nothing is started, and nothing is made.
 #[test]
-fn without_an_installer_the_command_to_use_is_printed() {
+fn an_empty_disk_without_a_cd_is_not_started() {
     let s = Sandbox::new();
     s.vm("my mac", &[PPC]);
-    s.run(&["run", "my mac"])
-        .ok()
-        .says("run 'my mac' --iso CD.iso --boot-from-cd");
+    s.file("home/iso/x.iso", "cd"); // only a CD that is named counts
+    for flags in [&[][..], &["--boot-from-cd"]] {
+        let args = [&["run", "my mac"][..], flags].concat();
+        let ran = s
+            .run(&args)
+            .failed("no CD to start from")
+            .says(" download")
+            .says("run 'my mac' --iso CD.iso --boot-from-cd");
+        assert!(!ran.started());
+    }
+    assert!(!s.exists("home/vms/my mac/hdd.qcow2"));
+    assert!(!s.exists("home/shared/shared-disk.img"));
+}
+
+/// Unknown is not empty.
+#[test]
+fn a_disk_that_cannot_be_looked_into_is_started_without_a_cd() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    s.stub(
+        "qemu-img",
+        "#!/bin/sh\n[ \"$1\" = map ] && exit 1\n[ \"$1\" = create ] && echo made > \"$4\"\nexit 0\n",
+    );
+    let ran = s.run(&["run", "p"]).ok().never("First boot");
+    assert!(ran.started());
 }
 
 #[test]
@@ -385,7 +408,7 @@ fn a_taken_ssh_port_is_named_with_the_setting_before_any_disk() {
         .says("Change SSH_PORT in vms/p/p.conf");
     assert!(!s.exists("home/vms/p/hdd.qcow2"));
     drop(taken);
-    s.run(&["run", "p"]).ok();
+    s.run_cd("p").ok();
 }
 
 #[test]
@@ -479,7 +502,7 @@ fn ctrl_c_while_a_disk_is_made_leaves_none() {
         "#!/bin/sh\n[ \"$1\" = create ] && { echo half > \"$4\"; kill -INT $PPID; sleep 1; exit 0; }\n",
     );
     s.file("home/shared/shared-disk.img", "BD");
-    let ran = s.run(&["run", "p"]);
+    let ran = s.run_cd("p");
     assert_eq!(ran.code, 130, "{}", ran.err);
     assert_eq!(s.names("home/vms/p"), ["hdd.qcow2.qemumac.lock", "p.conf"]);
 }
@@ -525,7 +548,7 @@ fn a_socket_left_by_an_earlier_run_is_removed_and_nothing_else() {
 fn a_printed_command_works_as_printed() {
     let s = Sandbox::new();
     s.vm("my mac's", &[PPC]);
-    let ran = s.run(&["run", "my mac's"]).ok();
+    let ran = s.run(&["run", "my mac's"]).failed("no CD to start from");
     let line = ran
         .err
         .lines()
@@ -561,7 +584,7 @@ fn a_disk_size_that_cannot_be_made_is_named_and_leaves_nothing() {
         "qemu-img",
         "#!/bin/sh\n[ \"$1\" = create ] && { echo too large >&2; exit 1; }\nexit 0\n",
     );
-    s.run(&["run", "big"]).failed("HD_SIZE").says("too large");
+    s.run_cd("big").failed("HD_SIZE").says("too large");
     assert!(!s.exists("home/shared/shared-disk.img"));
     assert!(!s.exists("home/vms/big/hdd.qcow2"));
 }
@@ -577,9 +600,7 @@ fn a_shared_disk_that_cannot_be_made_leaves_no_hard_disk() {
         "#!/bin/sh\ncase \"$1 $3\" in \"create raw\") echo disk full >&2; exit 1 ;; create*) echo made > \"$4\" ;; esac\n",
     );
     s.file("home/shared/.keep", "");
-    s.run(&["run", "t"])
-        .failed("SHARED_DISK_SIZE")
-        .says("disk full");
+    s.run_cd("t").failed("SHARED_DISK_SIZE").says("disk full");
     assert!(!s.exists("home/shared/shared-disk.img"));
     assert_eq!(s.names("home/vms/t"), ["hdd.qcow2.qemumac.lock", "t.conf"]);
 }
@@ -622,7 +643,7 @@ fn a_disk_name_that_reads_as_an_option_or_a_protocol_is_a_file() {
     for (given, taken) in [("-x.qcow2", "./-x.qcow2"), ("nbd:x", "./nbd:x")] {
         let s = Sandbox::new();
         s.vm("p", &["ARCH=\"ppc\"", &format!("HD_IMAGE=\"{given}\"")]);
-        let ran = s.run(&["run", "p"]).ok();
+        let ran = s.run_cd("p").ok();
         assert!(ran.out.contains(&format!("file={taken},")), "{}", ran.out);
         assert!(s.exists(&format!("home/{given}")));
     }
@@ -853,7 +874,7 @@ fn each_disk_is_made_in_its_own_format() {
     let real = fs::read_to_string(s.path("bin/qemu-img")).unwrap();
     let note = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", s.text("img.log"));
     s.stub("qemu-img", &real.replacen("#!/bin/sh\n", &note, 1));
-    s.run(&["run", "p"]).ok();
+    s.run_cd("p").ok();
     let log = String::from_utf8(s.read("img.log")).unwrap();
     let made: Vec<(&str, &str)> = log
         .lines()
@@ -929,12 +950,13 @@ fn a_qemu_or_a_computer_that_cannot_show_a_window_is_said_first() {
         assert!(!s.exists("home/vms/v/hdd.qcow2"), "{told}");
         assert!(!s.exists("home/shared/shared-disk.img"), "{told}");
     }
+    s.disk("home/vms/v/hdd.qcow2", "system");
     for name in ["WAYLAND_DISPLAY", "SDL_VIDEODRIVER"] {
         s.run_env(&[("DISPLAY", ""), (name, "x")], &["run", "v"])
             .ok();
     }
     let mac = Sandbox::macos();
-    mac.vm("v", &[PPC]);
+    mac.installed("v", &[PPC]);
     mac.run_env(&[("DISPLAY", "")], &["run", "v"]).ok();
     mac.run_env(&[("QEMU_STUB_DISPLAYS", "sdl")], &["run", "v"])
         .failed("does not list cocoa");
@@ -947,7 +969,7 @@ fn a_disk_path_with_equals_comma_and_space_reaches_qemu_whole() {
     let s = Sandbox::new();
     let disk = "HD_IMAGE=\"vms/v/a=b,c d.qcow2\"";
     s.vm("v", &[PPC, disk, "SHARED_DISK=\"sh=1,2 x/s.img\""]);
-    let ran = s.run(&["run", "v"]).ok();
+    let ran = s.run_cd("v").ok();
     for arg in [
         "unix:path=vms/v/a=b,,c d.qcow2.sock,server=on,wait=off",
         "file=vms/v/a=b,,c d.qcow2,format=qcow2,detect-zeroes=on,if=none,id=hd0",

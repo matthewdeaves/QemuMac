@@ -626,8 +626,11 @@ impl Vm<'_> {
                 ),
             }
         }
-        // An empty disk has nothing to boot, as the menu knows too.
-        if new_vm && media.cd.is_some() {
+        // An empty disk has nothing to boot but a CD.
+        if new_vm {
+            if media.cd.is_none() {
+                return Err(self.nothing_to_boot());
+            }
             media.boot_cd = true;
         }
         if media.boot_cd && media.cd.is_none() {
@@ -771,19 +774,17 @@ impl Vm<'_> {
         )
     }
 
-    fn first_boot_help(&self, media: &Media, shared: bool) {
+    /// The one refusal of the menu and of `run NAME`: an empty disk and no CD.
+    fn nothing_to_boot(&self) -> Fail {
+        Fail::new(format!(
+            "The hard disk is empty and there is no CD to start from. Get an installer with: {} download\nThen, or with a CD image of your own in place of CD.iso, run: {} --iso CD.iso --boot-from-cd",
+            ui::me(),
+            self.run_command()
+        ))
+    }
+
+    fn first_boot_help(&self, cd: &str, shared: bool) {
         ui::header("First boot");
-        let Some(cd) = &media.cd else {
-            ui::info(
-                "The hard disk is empty and no installer is attached. Shut down, then run this,",
-            );
-            ui::info("with the path of your CD image in place of CD.iso:");
-            ui::plain(&format!(
-                "  {} --iso CD.iso --boot-from-cd",
-                self.run_command()
-            ));
-            return;
-        };
         ui::info("The hard disk is empty.");
         if shared {
             self.which_disk_is_which();
@@ -970,8 +971,8 @@ impl Vm<'_> {
             boot_cd: media.boot_cd,
         });
         // Last, so that nothing scrolls it away.
-        if new_vm {
-            self.first_boot_help(media, shared.is_ok());
+        if let (true, Some(cd)) = (new_vm, &media.cd) {
+            self.first_boot_help(cd, shared.is_ok());
         }
         match shared {
             Ok(lock) => locks.push(lock),
@@ -1049,10 +1050,7 @@ fn choose_iso(vm: &Vm) -> Result<Option<Media>> {
     // An empty disk has nothing to boot, so only a CD is offered.
     let empty = needs_install(&vm.qemu.img, &vm.config.hd_image);
     if empty && files.is_empty() {
-        crate::fail!(
-            "The hard disk is empty and there is no CD to start from. Get an installer with: {} download\nOr put your own CD image in iso/.",
-            ui::me()
-        );
+        return Err(vm.nothing_to_boot());
     }
     let mut options = files.clone();
     if !empty {

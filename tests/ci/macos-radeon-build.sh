@@ -71,7 +71,7 @@ chmod +x "$REC_DIR/bin/qemu-system-ppc"
 ln -s "$PWD/qemu-install/bin/qemu-img" "$REC_DIR/bin/qemu-img"
 
 argv_file="$REC_DIR/argv"
-QEMUMAC_QEMU_INSTALL_DIR="$REC_DIR" "$QEMUMAC" run vms/ci_radeon/ci_radeon.conf --yes \
+QEMUMAC_QEMU_INSTALL_DIR="$REC_DIR" "$QEMUMAC" run vms/ci_radeon/ci_radeon.conf --iso "$CI_CD" --yes \
     > "$argv_file" 2>/dev/null || fail "qemumac did not build a command line"
 grep -q "ati-radeon-9700" "$argv_file" || { cat "$argv_file"; fail "no Radeon on the command line"; }
 

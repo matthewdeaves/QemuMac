@@ -284,6 +284,12 @@ impl Sandbox {
         self.disk(&format!("home/vms/{name}/hdd.qcow2"), "system");
     }
 
+    /// `run NAME` with a CD, which is what an empty disk needs.
+    pub fn run_cd(&self, name: &str) -> Ran {
+        self.file("cd.iso", "cd");
+        self.run(&["run", name, "--iso", "cd.iso"])
+    }
+
     /// The stubs, then the real tools that are allowed.
     pub fn search_path(&self) -> String {
         format!("{}:{}", self.text("bin"), self.text("tools"))

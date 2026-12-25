@@ -64,7 +64,7 @@ CONF
 boot_vm() {
     local conf="$1" arch="$2"
     stop_vm
-    start_vm "$RUN_LOG" xvfb-run -a "$QEMUMAC" run "$conf" --yes
+    start_vm "$RUN_LOG" xvfb-run -a "$QEMUMAC" run "$conf" --iso "$CI_CD" --yes
     wait_vm "$arch"
 }
 
@@ -140,7 +140,7 @@ case "$cmdline" in *"bootindex="*) ;;   *) fail "PPC boot order was not set" ;; 
 case "$cmdline" in *"800.ROM"*) fail "PPC must not require a ROM" ;; *) ;; esac
 
 step "A running VM cannot be started again, and its lock ends with QEMU"
-if xvfb-run -a "$QEMUMAC" run "$conf" --yes </dev/null >"$RUN_LOG.again" 2>&1; then
+if xvfb-run -a "$QEMUMAC" run "$conf" --iso "$CI_CD" --yes </dev/null >"$RUN_LOG.again" 2>&1; then
     fail "a second start of a running VM was not refused"
 fi
 grep -q "running already" "$RUN_LOG.again" || { cat "$RUN_LOG.again"; fail "refused for another reason"; }

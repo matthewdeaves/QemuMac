@@ -49,9 +49,10 @@ fn wait_for(mut done: impl FnMut() -> bool) {
 fn twenty_at_once(s: &Sandbox, round: usize) {
     let hold = s.path(&format!("hold{round}"));
     fs::create_dir_all(&hold).unwrap();
+    s.file("cd.iso", "cd");
     let mut all: Vec<Child> = (0..20)
         .map(|_| {
-            s.command(&["run", "p"])
+            s.command(&["run", "p", "--iso", "cd.iso"])
                 .env("QEMU_HOLD", &hold)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

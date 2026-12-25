@@ -96,7 +96,8 @@ The last column is the size the hard disk can grow to. It starts small.
 
 ### First boot of the other VMs
 
-`qemumac` prints these steps too, when it starts a VM with an empty hard disk.
+`qemumac` prints these steps too, when it starts a VM with an empty hard disk. Such a VM
+starts only with a CD: its default installer, or one named with `--iso`.
 
 - **Mac OS 7.5.3.** The database has no 7.5.3 CD, so this VM downloads no installer. With
   your own CD image: `./qemumac run 68k_quadra_800_os753 --iso <your CD> --boot-from-cd`.

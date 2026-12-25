@@ -28,6 +28,10 @@ QEMUMAC="${QEMUMAC:-$CI_SOURCE_ROOT/target/release/qemumac}"
 [[ -x "$QEMUMAC" ]] || { echo "::error::no qemumac binary at $QEMUMAC"; exit 1; }
 export QEMUMAC_HOME="$CI_REPO_ROOT"
 
+# An empty hard disk starts only with a CD. A blank one will do.
+CI_CD="$CI_REPO_ROOT/ci-blank.iso"
+dd if=/dev/zero of="$CI_CD" bs=1024 count=1024 2>/dev/null || exit 1
+
 # Call from each script's EXIT trap.
 remove_sandbox() {
     cd / && rm -rf "$CI_REPO_ROOT"
@@ -229,14 +233,14 @@ WRAP
         "$arch" "$name" > "vms/$name/$name.conf"
 
     log="$rec/log"
-    QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run "$name" --yes </dev/null >"$log" 2>&1 &
+    QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run "$name" --iso "$CI_CD" --yes </dev/null >"$log" 2>&1 &
     pid=$!
     sleep 25
     kill -0 "$pid" 2>/dev/null \
         || { cat "$log"; fail "qemumac run $arch: no QEMU is running"; }
     [[ "$(ps -p "$pid" -o command=)" == *"qemu-system-$arch"* ]] \
         || { cat "$log"; kill "$pid"; fail "qemumac run $arch did not become QEMU"; }
-    if QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run "$name" --yes </dev/null >"$log.again" 2>&1; then
+    if QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run "$name" --iso "$CI_CD" --yes </dev/null >"$log.again" 2>&1; then
         kill "$pid"
         fail "a second start of a running VM was not refused"
     fi
