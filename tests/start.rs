@@ -290,7 +290,10 @@ fn radeon_firmware_is_written_and_left_alone() {
     let s = Sandbox::new();
     s.installed("g", &[PPC, "DISPLAY_GPU=\"radeon9700\""]);
     s.file("home/roms/radeon/README.md", "mine");
-    let ran = s.run(&["run", "g"]).ok();
+    let ran = s
+        .run(&["run", "g"])
+        .ok()
+        .says("ATI Radeon 9700 PRO (128 MB)");
     assert!(
         ran.arg("ati-radeon-9700,addr=0e.0,vgamem_mb=128,romfile="),
         "{}",
@@ -786,7 +789,7 @@ fn what_to_know_is_said_before_the_window_opens() {
     s.installed("q", &[M68K, &set]);
     s.run(&["run", "q"]).ok().never("SSH: ssh");
     s.installed("n", &[PPC]);
-    s.run(&["run", "n"]).ok().never("SSH: ssh");
+    s.run(&["run", "n"]).ok().never("SSH: ssh").never("Radeon");
     let s = Sandbox::macos();
     s.installed("p", &[PPC]);
     s.run(&["run", "p"]).ok().never("Right-Ctrl");
