@@ -1053,3 +1053,11 @@ fn the_menus_say_where_to_start_and_what_may_be_left_out() {
     s.typed("2\n", &["run"])
         .says("Select an ISO file to attach (optional)");
 }
+
+#[test]
+fn without_qemu_img_nothing_is_downloaded_for_the_start() {
+    let s = meanwhile("echo asked > \"$HOME/asked\"");
+    fs::remove_file(s.path("bin/qemu-img")).unwrap();
+    s.run(&["run", "t", "-y"]).failed("Not installed: qemu-img");
+    assert!(!s.exists("user/asked"));
+}

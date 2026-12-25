@@ -889,6 +889,11 @@ impl Vm<'_> {
         if let Some(why) = preflight(self.host, &self.conf, &self.config, &self.qemu.bin)? {
             return Err(Fail::new(why));
         }
+        // Before anything is downloaded for a disk that could not be made. A
+        // local build brings its own.
+        if self.qemu.img == "qemu-img" {
+            proc::require(&["qemu-img"])?;
+        }
         if self.config.card == Card::Radeon {
             require_radeon_firmware()?;
         }
