@@ -315,6 +315,14 @@ fn where_to_install_offers_no_way_back_to_a_menu_never_shown() {
 }
 
 #[test]
+fn the_first_place_in_the_menu_is_the_local_one() {
+    let s = box_with_tools("linux", STABLE);
+    s.typed("1\n", &["install", "--method", "stable", "-y"])
+        .ok();
+    assert!(log(&s).contains(&format!("--prefix={}", s.text("no-qemu"))));
+}
+
+#[test]
 fn menus_and_an_old_qemu() {
     let s = box_with_tools("linux", STABLE);
     s.typed("1\n", &["install"]).says("Installation Complete");
