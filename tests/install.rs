@@ -120,6 +120,21 @@ fn packages_on_ubuntu_say_so_before_sudo() {
     assert!(log(&s).starts_with("sudo apt-get update\n"));
 }
 
+/// Debian 13 has no hfsutils: the rest goes in, and what is lost is said.
+#[test]
+fn a_distribution_without_hfsutils_installs_all_else() {
+    let s = box_with_tools("linux", STABLE);
+    s.stub(
+        "sudo",
+        "#!/bin/sh\ncase \"$*\" in *hfsutils*) exit 100 ;; esac\n",
+    );
+    s.run(&["install", "--method", "packages", "-y"])
+        .ok()
+        .says("hfsutils was not installed")
+        .says("carries no resource forks")
+        .says("Installation Complete");
+}
+
 #[test]
 fn a_package_that_fails_ends_the_installation() {
     let s = box_with_tools("linux", STABLE);
@@ -352,7 +367,7 @@ fn ubuntu_gets_lsof_and_an_unreadable_version_is_said_to_be_unreadable() {
     let ran = ran.says("Could not read the QEMU version").says("lsof");
     ran.never("too old");
     assert!(
-        log(&s).contains("apt-get install -y curl lsof hfsutils"),
+        log(&s).contains("apt-get install -y curl lsof\n"),
         "{}",
         log(&s)
     );

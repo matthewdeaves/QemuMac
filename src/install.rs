@@ -148,10 +148,10 @@ fn install_packages(host: &Host, o: &Options, method: Method) -> Result<()> {
     }
     if which("apt-get").is_none() {
         let (major, minor) = qemu::MIN_VERSION;
-        crate::fail!("install knows Homebrew and apt. On this system, install QEMU {major}.{minor} or later, curl, lsof and hfsutils yourself.");
+        crate::fail!("install knows Homebrew and apt. On this system, install QEMU {major}.{minor} or later, curl and lsof yourself (hfsutils too, where there is a package).");
     }
-    let tools = "curl lsof hfsutils";
-    let mut named = tools.to_string();
+    let tools = "curl lsof";
+    let mut named = format!("{tools} hfsutils");
     if method == Method::Packages {
         named = format!("{named} {QEMU_APT}");
     } else {
@@ -165,6 +165,13 @@ fn install_packages(host: &Host, o: &Options, method: Method) -> Result<()> {
     apt(tools)?;
     if method == Method::Packages {
         apt(QEMU_APT)?;
+    }
+    // Apart and last: Debian 13 has no such package, and all else works.
+    if apt("hfsutils").is_err() {
+        proc::check_interrupt()?;
+        ui::info(
+            "hfsutils was not installed, so the shared disk is mounted with sudo, which carries no resource forks.",
+        );
     }
     Ok(())
 }
@@ -414,8 +421,11 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
     }
     complete &= verify_qemu(
         host.macos,
-        &bin("qemu-system-m68k"),
-        &bin("qemu-system-ppc"),
+        [
+            &bin("qemu-system-m68k"),
+            &bin("qemu-system-ppc"),
+            &bin("qemu-img"),
+        ],
         method,
     );
     if !complete {
@@ -425,10 +435,19 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
 }
 
 /// Whether the QEMU that is there is one QemuMac can use.
-fn verify_qemu(macos: bool, m68k: &str, ppc: &str, method: Method) -> bool {
-    let probe = |b: &str, a: &[&str]| capture(b, a).map(|o| o.all()).unwrap_or_default();
+fn verify_qemu(macos: bool, [m68k, ppc, img]: [&str; 3], method: Method) -> bool {
     let mut complete = true;
+    for bin in [m68k, img] {
+        if let Version::Broken(why) = run::qemu_version(bin) {
+            complete = false;
+            ui::error(&format!("'{bin}' does not run: {why}"));
+        }
+    }
     match run::qemu_version(ppc) {
+        Version::Broken(why) => {
+            complete = false;
+            ui::error(&format!("'{ppc}' does not run: {why}"));
+        }
         Version::Unreadable => ui::info(&format!("Could not read the QEMU version from '{ppc}'")),
         Version::TooOld(v) => {
             complete = false;
@@ -439,7 +458,7 @@ fn verify_qemu(macos: bool, m68k: &str, ppc: &str, method: Method) -> bool {
         }
         Version::Fits(_) => {}
     }
-    if probe(
+    if run::probe(
         m68k,
         &[
             "-M",
@@ -457,7 +476,7 @@ fn verify_qemu(macos: bool, m68k: &str, ppc: &str, method: Method) -> bool {
         complete = false;
         ui::error("This QEMU does not know the display modes QemuMac uses");
     }
-    if qemu::lacks_window(&probe(ppc, &["-display", "help"]), macos) {
+    if qemu::lacks_window(&run::probe(ppc, &["-display", "help"]), macos) {
         complete = false;
         ui::error(&format!(
             "This QEMU cannot open a window: it has no {} display",
@@ -465,7 +484,7 @@ fn verify_qemu(macos: bool, m68k: &str, ppc: &str, method: Method) -> bool {
         ));
     }
     if method == Method::Radeon {
-        if qemu::has_radeon(&probe(ppc, &["-device", "help"])) {
+        if qemu::has_radeon(&run::probe(ppc, &["-device", "help"])) {
             ui::success(&format!("Found the {} device", qemu::RADEON_DEVICE));
         } else {
             complete = false;

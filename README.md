@@ -45,8 +45,9 @@ modern tools, put the result on the shared disk, and run it under Mac OS 7, 8, 9
   takes longer.
 
 **Get it.** The three commands above put everything in `~/QemuMac`: the one program, and
-beside it, as you use it, your VMs, disks and downloads. To build it yourself instead, clone
-this repository and run `cargo build --release`; the program is then
+beside it, as you use it, your VMs, disks and downloads. To build it yourself instead you need Rust
+1.88 or later from [rustup](https://rustup.rs) (the `cargo` that `apt` installs on Ubuntu 24.04
+and Debian 13 is older). Clone this repository and run `cargo build --release`; the program is then
 `target/release/qemumac` and uses the folder you cloned.
 
 **Install the tools.** `./qemumac install` shows each command before it runs and asks before
@@ -137,7 +138,9 @@ The last column is the size the hard disk can grow to. It starts small.
 ## What gets installed
 
 `./qemumac install` adds QEMU 8.2 or later, `curl`, `hfsutils` (to reach the shared disk) and
-on Ubuntu `lsof` (to tell whether a disk is in use).
+on Ubuntu and Debian `lsof` (to tell whether a disk is in use). Debian 13 has no `hfsutils`
+package: the install goes on without it, and [the shared disk](#the-shared-disk) is mounted with
+`sudo` instead.
 It offers your package manager, a source build of a fixed QEMU release, and on macOS a build
 with the Radeon card. See [QEMU builds](docs/QEMU-BUILDS.md). `./qemumac doctor` says what is
 there and what is missing, and changes nothing.
