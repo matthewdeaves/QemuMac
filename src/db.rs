@@ -31,6 +31,11 @@ pub struct Item {
     pub architectures: Vec<String>,
     /// The Mac OS it has to be run on; empty for a system, or a ROM.
     pub needs: String,
+    /// For an installer: what to do in its window, in order. `{run}` stands
+    /// for the command that starts the VM.
+    pub first_boot: Vec<String>,
+    /// Said after those steps.
+    pub first_boot_note: String,
 }
 
 impl Item {
@@ -212,6 +217,17 @@ fn item(kind: Kind, key: &str, v: &Value) -> Item {
             m => m.into(),
         },
         shared: text("delivery") == "shared",
+        first_boot: v
+            .get("first_boot")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        first_boot_note: text("first_boot_note"),
         serial: text("serial"),
         description: text("description"),
         needs: text("needs"),

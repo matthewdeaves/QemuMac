@@ -743,10 +743,9 @@ impl Vm<'_> {
         Ok(Ok(lock))
     }
 
-    fn attached_installer(&self, cd: &str) -> Option<String> {
+    fn attached_installer(&self, cd: &str) -> Option<Item> {
         let item = self.installer(&catalog::database().ok()?)?;
-        (Path::new(cd).file_name() == Path::new(&item.destination()).file_name())
-            .then_some(item.key)
+        (Path::new(cd).file_name() == Path::new(&item.destination()).file_name()).then_some(item)
     }
 
     /// "qemumac run NAME" for this VM, as the user can type it.
@@ -792,7 +791,7 @@ impl Vm<'_> {
         ui::info("In the window that opens:");
         let installer = self.attached_installer(cd);
         let run = self.run_command();
-        for step in first_boot_steps(installer.as_deref().unwrap_or(""), &run) {
+        for step in first_boot_steps(installer.as_ref(), &run) {
             ui::info(&step);
         }
         let again = self.boot_cd_command(cd);
@@ -990,30 +989,14 @@ fn become_qemu(line: &[String], locks: &[DiskLock]) -> Result<()> {
     Err(Fail::new(format!("Could not start {}: {error}", line[0])))
 }
 
-/// What to do in the window, for the installers that are known. `run` is the
-/// command that starts this VM from its hard disk.
-fn first_boot_steps(installer: &str, run: &str) -> Vec<String> {
-    let steps: &[&str] = match installer {
-        "macos_x_leopard" => &[
-            "In the installer, open Disk Utility and initialise the hard disk (its Erase tab)",
-            "Install. It ends by saying the installation failed: that is expected",
-            "Choose the hard disk as the startup disk and let it restart from the CD",
-            "At the language screen, close the window",
-            "Start it from its hard disk with: {run}",
-        ],
-        "macos_x_tiger" => &[
-            "In the installer, open Disk Utility and initialise the hard disk (its Erase tab)",
-            "Install onto it",
-            "When it restarts into the installer again, close the window",
-            "Start it from its hard disk with: {run}",
-        ],
-        "apple_legacy_recovery" => &[
-            "Initialise the hard disk with Drive Setup",
-            "Install Mac OS 7.6.1 from the CD onto it",
-            "Shut down from the Special menu",
-            "Start it from its hard disk with: {run}",
-        ],
-        _ => &[
+/// What to do in the window: the installer's own steps from the database, else
+/// the usual ones. `run` is the command that starts this VM from its hard disk.
+fn first_boot_steps(installer: Option<&Item>, run: &str) -> Vec<String> {
+    let steps: Vec<&str> = match installer {
+        Some(item) if !item.first_boot.is_empty() => {
+            item.first_boot.iter().map(String::as_str).collect()
+        }
+        _ => vec![
             "Initialise the hard disk (Drive Setup; Disk Utility on Mac OS X)",
             "Run the installer onto it",
             "Shut down, then start it from its hard disk with: {run}",
@@ -1024,11 +1007,8 @@ fn first_boot_steps(installer: &str, run: &str) -> Vec<String> {
         .enumerate()
         .map(|(i, s)| format!("  {}. {}", i + 1, s.replace("{run}", run)))
         .collect();
-    if installer == "apple_legacy_recovery" {
-        out.push(
-            "Mac OS 7 makes only one kind of volume, the one later called Mac OS Standard.".into(),
-        );
-    }
+    let note = installer.map(|i| &i.first_boot_note);
+    out.extend(note.filter(|n| !n.is_empty()).cloned());
     out
 }
 

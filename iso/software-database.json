@@ -9,7 +9,14 @@
       ],
       "url": "http://old.mac.gdn/apps/Apple_Legacy_Recovery.iso_.zip",
       "filename": "Apple Legacy Recovery.iso",
-      "md5": "817db4bd447e77706a64959070ded9c8"
+      "md5": "817db4bd447e77706a64959070ded9c8",
+      "first_boot": [
+        "Initialise the hard disk with Drive Setup",
+        "Install Mac OS 7.6.1 from the CD onto it",
+        "Shut down from the Special menu",
+        "Start it from its hard disk with: {run}"
+      ],
+      "first_boot_note": "Mac OS 7 makes only one kind of volume, the one later called Mac OS Standard."
     },
     "marathon_trilogy": {
       "name": "Marathon Trilogy",
@@ -79,7 +86,13 @@
       ],
       "url": "https://archive.org/download/mac-osx.-4/MacOSX.4.iso",
       "filename": "MacOSX.4.iso",
-      "md5": "4764d50fecb9f9370b626fc146f09954"
+      "md5": "4764d50fecb9f9370b626fc146f09954",
+      "first_boot": [
+        "In the installer, open Disk Utility and initialise the hard disk (its Erase tab)",
+        "Install onto it",
+        "When it restarts into the installer again, close the window",
+        "Start it from its hard disk with: {run}"
+      ]
     },
     "macos_x_leopard": {
       "name": "Mac OS X Leopard 10.5",
@@ -91,6 +104,13 @@
       "url": "https://archive.org/download/Mac_OS_X_Leopard_Install_DVD_Version_10.5_2Z691-6037-A_Apple_Inc._2007/Mac%20OS%20X%20Leopard%20Install%20DVD%20Version%2010.5%20%282Z691-6037-A%29%20%28Apple%2C%20Inc.%29%282007%29.iso",
       "filename": "Mac OS X Leopard Install DVD Version 10.5 (2Z691-6037-A) (Apple, Inc.)(2007).iso",
       "md5": "39131217782d060d72c9cb7688b2b26d",
+      "first_boot": [
+        "In the installer, open Disk Utility and initialise the hard disk (its Erase tab)",
+        "Install. It ends by saying the installation failed: that is expected",
+        "Choose the hard disk as the startup disk and let it restart from the CD",
+        "At the language screen, close the window",
+        "Start it from its hard disk with: {run}"
+      ],
       "nice_filename": "MacOSXLeopard10.5.iso"
     },
     "macos922": {

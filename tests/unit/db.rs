@@ -56,6 +56,8 @@ fn every_shipped_field_is_one_the_program_reads() {
         "description",
         "architectures",
         "needs",
+        "first_boot",
+        "first_boot_note",
     ];
     for (key, item) in ["cds", "roms"]
         .iter()
