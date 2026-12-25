@@ -427,7 +427,8 @@ fn a_download_larger_than_the_free_space_is_not_started() {
         let ran = s.run(&["download", key, "-y"]);
         let ran = ran
             .failed("Not enough free space")
-            .says("Nothing was downloaded");
+            .says("Nothing was downloaded")
+            .says("Only the download is checked");
         assert!(!ran.err.contains("fetched"), "{}", ran.err);
     }
 }

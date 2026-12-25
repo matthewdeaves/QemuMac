@@ -50,7 +50,7 @@ pub fn require_room(dir: &Path, size: Option<u64>) -> Result<()> {
     if let (Some(size), Some(free)) = (size, free_bytes(dir)) {
         if size > free {
             crate::fail!(
-                "Not enough free space in {}: the download is {} MB and {} MB are free. Nothing was downloaded. Free space (df -h), then run the command again.",
+                "Not enough free space in {}: the download is {} MB and {} MB are free. Nothing was downloaded. Only the download is checked: unpacking it takes more on top. Free space (df -h), then run the command again.",
                 std::path::absolute(dir).unwrap_or_default().display(),
                 size.div_ceil(1 << 20),
                 free >> 20
