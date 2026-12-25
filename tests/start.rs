@@ -685,7 +685,13 @@ fn a_pram_that_cannot_be_used_stops_before_the_disk_is_made() {
     let s = Sandbox::new();
     s.vm("q", &[M68K, "PRAM_FILE=\"notes\""]);
     s.file("home/notes", "not a PRAM");
-    s.run(&["run", "q"]).failed("notes");
+    s.run(&["run", "q"])
+        .failed("vms/q/q.conf': PRAM_FILE")
+        .says("is not a PRAM file");
+    // Known to `doctor` too, so before anything is downloaded.
+    s.run(&["doctor"])
+        .says("VM q: Config")
+        .says("is not a PRAM file");
     assert!(!s.exists("home/vms/q/hdd.qcow2"));
     assert!(!s.exists("home/shared/shared-disk.img"));
 }
@@ -1033,6 +1039,9 @@ fn the_menus_say_where_to_start_and_what_may_be_left_out() {
         first.err
     );
     assert!(!first.err.contains("other (start here)"), "{}", first.err);
+    s.vm("three", &[PPC, "DISPLAY_GPU=\"radeon9700\""]);
+    let linux = s.typed("", &["run"]);
+    assert!(linux.err.contains("three (needs macOS)"), "{}", linux.err);
     s.file("home/iso/a.iso", "cd");
     s.typed("2\n", &["run"])
         .says("Select an ISO file to start from")

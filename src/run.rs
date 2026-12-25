@@ -250,7 +250,10 @@ fn require_disk_file(host: &Host, conf: &str, c: &Config) -> Result<()> {
         return Ok(());
     }
     if !hd.is_file() {
-        crate::fail!("HD_IMAGE is not a disk image file ({})", c.hd_image);
+        crate::fail!(
+            "Config '{conf}': HD_IMAGE=\"{}\" is not a disk image file",
+            c.hd_image
+        );
     }
     if files::head(hd, 4)? == qemu::QCOW2_MAGIC {
         return Ok(());
@@ -279,6 +282,38 @@ fn require_expanded(conf: &str, c: &Config) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Something that is not a PRAM file is never patched.
+fn require_pram_file(conf: &str, path: &Path) -> Result<()> {
+    if files::occupied(path)
+        && !fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == pram::SIZE)
+    {
+        crate::fail!(
+            "Config '{conf}': PRAM_FILE '{}' is not a PRAM file (it should be 256 bytes). Move it away and run again.",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// The PRAM file a start would read: the one named, else the disk's own, else
+/// the pram.img beside it (see `claim_pram`).
+fn require_pram(conf: &str, c: &Config) -> Result<()> {
+    if c.arch != Arch::M68k {
+        return Ok(());
+    }
+    if !c.pram_file.is_empty() {
+        return require_pram_file(conf, Path::new(&c.pram_file));
+    }
+    let own = format!("{}.pram", c.hd_image);
+    let beside = files::parent(Path::new(&c.hd_image)).join("pram.img");
+    let used = if files::occupied(Path::new(&own)) {
+        Path::new(&own)
+    } else {
+        &beside
+    };
+    require_pram_file(conf, used)
 }
 
 /// Why this QEMU could not open a window, however it is run.
@@ -327,6 +362,7 @@ fn preflight(host: &Host, conf: &str, c: &Config, bin: &str) -> Result<Option<St
     require_disk_file(host, conf, c)?;
     require_expanded(conf, c)?;
     require_socket_path(host, conf, c)?;
+    require_pram(conf, c)?;
     Ok(window_missing(host, bin).or_else(|| radeon_missing(host, conf, c, bin)))
 }
 
@@ -608,16 +644,12 @@ impl Vm<'_> {
         Ok(())
     }
 
-    /// Set the boot device, making the PRAM file if there is none. Something
-    /// that is not a PRAM file is never patched.
+    /// Set the boot device, making the PRAM file if there is none.
     fn prepare_pram(&self, boot_cd: bool) -> Result<()> {
         let path = Path::new(&self.config.pram_file);
         let shown = path.display();
-        if files::occupied(path) {
-            if !fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == pram::SIZE) {
-                crate::fail!("PRAM_FILE '{shown}' is not a PRAM file (it should be 256 bytes). Move it away and run again.");
-            }
-        } else {
+        require_pram_file(&self.conf, path)?;
+        if !files::occupied(path) {
             ui::info(&format!("PRAM file not found. Creating '{shown}'."));
             files::ensure_directory(files::parent(path))?;
             let temp = Temp::file(files::parent(path))?;
@@ -1096,11 +1128,16 @@ fn interactive(host: &Host, yes: bool) -> Result<()> {
             .iter()
             .map(|(name, path)| {
                 let text = fs::read_to_string(path).unwrap_or_default();
+                // The Radeon build is made and tested on macOS only.
+                let needs_macos = !host.macos
+                    && load_config(&path.to_string_lossy()).is_ok_and(|c| c.card == Card::Radeon);
                 let entry = match config::description(&text).as_str() {
                     "" => name.clone(),
                     d => format!("{name} - {d}"),
                 };
-                if name == FIRST_VM {
+                if needs_macos {
+                    format!("{entry} (needs macOS)")
+                } else if name == FIRST_VM {
                     format!("{entry} (start here)")
                 } else {
                     entry
