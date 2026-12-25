@@ -228,8 +228,8 @@ fn fetch_source(o: &Options, method: Method) -> Result<String> {
     let earlier = files::occupied(Path::new(SOURCE));
     if earlier {
         ui::info("qemu-source/ is from an earlier build. It will be deleted, with any changes made in it.");
-        // --yes answers questions, but never deletes.
-        if !(o.replace || (!o.yes && confirm("Delete it and download again?", false, false))) {
+        // --yes never answers this one.
+        if !(o.replace || confirm("Delete it and download again?", false, false)) {
             crate::fail!("Kept qemu-source/. Move it away, or pass --replace to replace it.");
         }
     }
@@ -326,10 +326,47 @@ fn now() -> String {
         .unwrap_or_default()
 }
 
+/// The build in `dir`, in words; None when there is none.
+fn build_there(dir: &Path) -> Option<String> {
+    let info = fs::read_to_string(dir.join("BUILD_INFO")).unwrap_or_default();
+    let field = |name: &str| info.lines().find_map(|l| l.strip_prefix(name));
+    if let (Some(commit), Some(built)) = (field("commit="), field("built=")) {
+        return Some(format!("commit {commit}, built {built}"));
+    }
+    ["bin/qemu-system-m68k", "bin/qemu-system-ppc"]
+        .iter()
+        .any(|bin| files::occupied(&dir.join(bin)))
+        .then(|| "which commit is not recorded".into())
+}
+
+/// Said, and agreed to, before a build goes over another.
+fn replace_build(host: &Host, o: &Options) -> Result<()> {
+    let Some(there) = build_there(&host.qemu_install_dir) else {
+        return Ok(());
+    };
+    let dir = std::path::absolute(&host.qemu_install_dir).unwrap_or_default();
+    ui::info(&format!(
+        "{} holds a build already ({there}). This build replaces it.",
+        dir.display()
+    ));
+    let agreed = o.replace || confirm("Replace it?", false, false);
+    proc::check_interrupt()?;
+    if agreed {
+        Ok(())
+    } else {
+        Err(Fail::new(
+            "Kept the build that is there. Pass --replace to replace it.",
+        ))
+    }
+}
+
 fn build(host: &Host, o: &Options, method: Method, local: bool) -> Result<()> {
     ui::info("A source build takes 20-40 minutes and needs a few GB of disk.");
     if !local {
         ui::info("Its last step, into /usr/local, needs your password (sudo).");
+    }
+    if local {
+        replace_build(host, o)?;
     }
     ui::require_yes("Start it?", true, o.yes, "Nothing installed.")?;
     install_packages(host, o, method)?;
@@ -386,8 +423,13 @@ fn record_build(host: &Host, commit: &str) -> Result<()> {
     }
     let sum = sha256(&host.qemu_install_dir.join("bin/qemu-system-ppc"))?;
     let info = format!("commit={commit}\nsha256={sum}\nbuilt={}\n", now());
-    fs::write(host.qemu_install_dir.join("BUILD_INFO"), info)
-        .context(|| "Could not write BUILD_INFO".into())
+    let path = host.qemu_install_dir.join("BUILD_INFO");
+    fs::write(&path, info).context(|| "Could not write BUILD_INFO".into())?;
+    ui::success(&format!(
+        "Built commit {commit}, recorded in {}",
+        path.display()
+    ));
+    Ok(())
 }
 
 /// What the finished installation has, and whether QemuMac can use it.
@@ -521,7 +563,12 @@ fn choose(host: &Host, o: &Options) -> Result<(Method, bool)> {
     loop {
         let method = match o.method {
             Some(m) => m,
-            None => match ui::menu("How should QEMU be installed?", &methods, false)? {
+            None => match ui::menu(
+                "How should QEMU be installed?",
+                &methods,
+                false,
+                "pass --method packages, stable or radeon",
+            )? {
                 Choice::Item(0) => Method::Packages,
                 Choice::Item(1) => Method::Stable,
                 Choice::Item(_) => Method::Radeon,
@@ -536,7 +583,12 @@ fn choose(host: &Host, o: &Options) -> Result<(Method, bool)> {
         }
         let local = match o.local {
             Some(local) => local,
-            None => match ui::menu("Where should it go?", &places, o.method.is_none())? {
+            None => match ui::menu(
+                "Where should it go?",
+                &places,
+                o.method.is_none(),
+                "pass --location local or --location global",
+            )? {
                 Choice::Item(i) => i == 0,
                 Choice::Back => continue,
             },

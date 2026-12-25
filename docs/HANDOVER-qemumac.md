@@ -21,7 +21,7 @@ measure cost. qemu#13/#14 stay Blocked.
 How the A/B was done (reuse it):
 - Build an install without losing `qemu-source`'s local branches: clone QemuMac to a
   scratch dir, `RADEON_QEMU_BRANCH=<branch> qemumac install --method radeon
-  --location local --yes` there (with `QEMUMAC_HOME` set to the clone; the variable tests an unpushed branch), then under a claim `qemu-vm.sh down`,
+  --location local --yes --replace` there (with `QEMUMAC_HOME` set to the clone; the variable tests an unpushed branch), then under a claim `qemu-vm.sh down`,
   `rsync -a <scratch>/qemu-install/ qemu-install/`, `qemu-vm.sh up`.
 - One-sided runs get HOST-LOAD-DIFFERS. Interleave A B A B, restarting the VM onto each
   install, and pass all bundles per side to `bench-compare.sh`.

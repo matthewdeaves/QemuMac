@@ -675,3 +675,21 @@ fn what_an_item_takes_is_in_the_list_the_menu_and_before_the_download() {
     assert!(menu.contains(myst), "{menu}");
     s.run(&["download", "myst"]).says(myst);
 }
+
+#[test]
+fn without_a_terminal_each_menu_names_what_answers_it() {
+    let s = Sandbox::new();
+    s.run(&["new", "x"])
+        .failed("There is no terminal to choose at: pass --arch m68k or --arch ppc.");
+    s.installed("a", &["ARCH=ppc"]);
+    s.installed("b", &["ARCH=ppc"]);
+    s.run(&["run"])
+        .failed("There is no terminal to choose at: name the VM, as in ");
+    s.run(&["run", "a"]).ok();
+    s.file(
+        "home/iso/custom-software.json",
+        r#"{"cds":{"t":{"filename":"App","url":"file:///nothing","md5":null}}}"#,
+    );
+    s.run(&["download"])
+        .failed("There is no terminal to choose at: name what to download, as in ");
+}

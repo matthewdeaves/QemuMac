@@ -73,18 +73,26 @@ fn to_folder(o: &Options, item: Checked) -> Result<()> {
 }
 
 fn browse(db: &Database) -> Result<Item> {
+    let instead = format!(
+        "name what to download, as in {} download KEY ({} list software shows the keys)",
+        ui::me(),
+        ui::me()
+    );
     loop {
         ui::header("Select a Category");
         let categories = db.categories();
-        let Choice::Item(c) = ui::menu("Choose a category:", &categories, false)? else {
+        let Choice::Item(c) = ui::menu("Choose a category:", &categories, false, &instead)? else {
             continue;
         };
         ui::header("Select an item to download");
         let mut items = db.in_category(&categories[c]);
         let names: Vec<String> = items.iter().map(Item::label).collect();
-        if let Choice::Item(i) =
-            ui::menu("Select the software you want to download:", &names, true)?
-        {
+        if let Choice::Item(i) = ui::menu(
+            "Select the software you want to download:",
+            &names,
+            true,
+            &instead,
+        )? {
             return Ok(items.swap_remove(i));
         }
     }

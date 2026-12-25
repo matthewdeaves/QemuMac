@@ -72,7 +72,7 @@ const TOOLS: [&str; 12] = [
 ];
 const NEEDED: [&str; 2] = ["curl", "lsof"];
 /// There or not: the tests that need them say so.
-const OPTIONAL: [&str; 11] = [
+const OPTIONAL: [&str; 14] = [
     "sha256sum",
     "shasum",
     "uname",
@@ -84,6 +84,9 @@ const OPTIONAL: [&str; 11] = [
     "hcopy",
     "hdel",
     "hrename",
+    "mv",
+    "mkfifo",
+    "zip",
 ];
 
 pub fn find(tool: &str) -> Option<PathBuf> {
@@ -158,6 +161,19 @@ impl Ran {
             self.err
         );
         self
+    }
+
+    /// The command this output advises: the line that has `words`, from the
+    /// program's own path if it is one of its commands, and else from `words`.
+    #[track_caller]
+    pub fn advised(&self, words: &str) -> String {
+        let all = format!("{}{}", self.err, self.out);
+        let Some(line) = all.lines().find(|l| l.contains(words)) else {
+            panic!("no '{words}' in:\n{all}");
+        };
+        let at = line.find(words).unwrap();
+        let program = env!("CARGO_BIN_EXE_qemumac");
+        line[line[..at].find(program).unwrap_or(at)..].to_string()
     }
 
     #[track_caller]
@@ -330,6 +346,23 @@ impl Sandbox {
         )
     }
 
+    /// Run `line` as a person pasting it would: by a shell, where the command
+    /// that printed it was typed.
+    pub fn shell(&self, line: &str) -> Ran {
+        let base = self.command(&[]);
+        let mut shell = Command::new("sh");
+        shell.args(["-c", line]).env_clear().stdin(Stdio::null());
+        for (name, value) in base.get_envs() {
+            if let Some(value) = value {
+                shell.env(name, value);
+            }
+        }
+        if let Some(dir) = base.get_current_dir() {
+            shell.current_dir(dir);
+        }
+        Ran::from(shell.output().unwrap())
+    }
+
     /// Run at a terminal, so that questions are asked, with these lines typed
     /// there before the first one.
     pub fn answered(&self, input: &str, args: &[&str]) -> Ran {
@@ -349,17 +382,10 @@ impl Sandbox {
         ran
     }
 
-    /// Run with these lines typed at the menus.
+    /// Run at a terminal with these lines typed at the menus, and then its end
+    /// (Control-D, once for a line left open and again for each read after).
     pub fn typed(&self, input: &str, args: &[&str]) -> Ran {
-        let mut child = self
-            .command(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
-        Ran::from(child.wait_with_output().unwrap())
+        self.answered(&format!("{input}\x04\x04\x04\x04"), args)
     }
 }
 
@@ -421,14 +447,19 @@ impl Drop for Holder {
 /// Make the command find every disk full: no file may grow, and the write that
 /// would fails instead of killing the program.
 pub fn full_disk(command: &mut Command) {
+    no_file_over(command, 0);
+}
+
+/// The same for any file larger than this.
+pub fn no_file_over(command: &mut Command, bytes: u64) {
     use std::os::unix::process::CommandExt;
     // SAFETY: only sets a limit and a signal to be ignored, in the child.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
             let none = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
+                rlim_cur: bytes,
+                rlim_max: bytes,
             };
             libc::setrlimit(libc::RLIMIT_FSIZE, &raw const none);
             Ok(())

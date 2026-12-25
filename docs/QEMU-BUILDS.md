@@ -17,7 +17,9 @@ A source build takes 20 to 40 minutes and several GB. It is downloaded into
 `--replace`, and only once its successor has arrived. A download that fails or is
 interrupted leaves nothing behind: run the command again. A local build goes to
 `qemu-install/`, which QemuMac prefers over the QEMU
-on `PATH`. The commit built is printed and written to `qemu-install/BUILD_INFO`.
+on `PATH`. A build that is there already is replaced, a Radeon build by a stable one too: you
+are told which commit it is and asked, and in a script it takes `--replace`. The commit built is
+printed and written to `qemu-install/BUILD_INFO`.
 
 To build by hand on macOS, keep Apple's tools first: `PATH=/usr/bin:$PATH make`. Another
 Mac toolchain's `Rez` on `PATH` breaks the signing step. `./qemumac install` handles this.

@@ -76,7 +76,8 @@ fn from_menus(db: &Database, name: &str, macos: bool) -> Result<Answers> {
     ];
     'arch: loop {
         let prompt = format!("Choose an architecture for '{name}':");
-        let Choice::Item(a) = ui::menu(&prompt, &archs, false)? else {
+        let Choice::Item(a) = ui::menu(&prompt, &archs, false, "pass --arch m68k or --arch ppc")?
+        else {
             continue;
         };
         let arch = if a == 0 { Arch::M68k } else { Arch::Ppc };
@@ -86,7 +87,13 @@ fn from_menus(db: &Database, name: &str, macos: bool) -> Result<Answers> {
         loop {
             ui::header("Select Default Installer (Optional)");
             ui::info("An installer chosen here is downloaded and used on the first run.");
-            let Choice::Item(i) = ui::menu("Choose a default installer:", &names, true)? else {
+            let Choice::Item(i) = ui::menu(
+                "Choose a default installer:",
+                &names,
+                true,
+                "pass --installer KEY",
+            )?
+            else {
                 continue 'arch;
             };
             let installer = (i > 0).then(|| installers[i - 1].key.clone());
@@ -102,7 +109,9 @@ fn from_menus(db: &Database, name: &str, macos: bool) -> Result<Answers> {
                 "Standard VGA (every Mac OS)".to_string(),
                 "ATI Radeon 9700 (Mac OS X 3D; needs the Radeon QEMU build)".to_string(),
             ];
-            if let Choice::Item(g) = ui::menu("Choose a display card:", &cards, true)? {
+            if let Choice::Item(g) =
+                ui::menu("Choose a display card:", &cards, true, "pass --gpu std")?
+            {
                 return Ok(Answers {
                     arch,
                     installer,

@@ -367,7 +367,8 @@ fn the_first_place_in_the_menu_is_the_local_one() {
 #[test]
 fn menus_and_an_old_qemu() {
     let s = box_with_tools("linux", STABLE);
-    s.typed("1\n", &["install"]).says("Installation Complete");
+    s.typed("1\ny\n", &["install"])
+        .says("Installation Complete");
     s.run_env(
         &[("QEMU_STUB_VERSION", "6.2.0")],
         &["install", "--method", "packages", "-y"],
@@ -517,4 +518,49 @@ fn a_broken_local_build_is_judged_and_the_way_out_is_said() {
         .never("Installation Complete");
     s.installed("p", &["ARCH=\"ppc\""]);
     s.run(&["run", "p"]).failed("does not run").says(said);
+}
+
+#[test]
+fn without_a_terminal_the_answering_option_is_named_and_answers() {
+    let s = box_with_tools("linux", STABLE);
+    s.run(&["install"])
+        .failed("There is no terminal to choose at: pass --method packages, stable or radeon.")
+        .never("How should");
+    s.run(&["install", "--method", "stable", "-y"])
+        .failed("pass --location local or --location global");
+    s.run(&["install", "--method", "stable", "--location", "local", "-y"])
+        .ok();
+}
+
+/// A build in qemu-install/ is one somebody waited for: a new one says which
+/// it is and asks, and -y is not the answer.
+#[test]
+fn a_local_build_does_not_silently_replace_the_one_there() {
+    let s = box_with_tools("linux", STABLE);
+    s.run(&BUILD).ok().says(&format!("Built commit {STABLE}"));
+    let first = s.read("no-qemu/BUILD_INFO");
+    let made = || log(&s).lines().filter(|l| l.starts_with("make ")).count();
+    let before = made();
+    // Without this the question about the source comes first.
+    let again = || drop(fs::remove_dir_all(s.path("home/qemu-source")));
+    again();
+    s.run(&BUILD)
+        .failed("Kept the build that is there. Pass --replace to replace it.")
+        .says(&format!("holds a build already (commit {STABLE}, built "));
+    assert_eq!((made(), s.read("no-qemu/BUILD_INFO")), (before, first));
+    again();
+    s.answered("n\n", &BUILD)
+        .says("Replace it? [y/N]")
+        .failed("Kept the build");
+    again();
+    s.answered("y\n", &BUILD).ok();
+    again();
+    s.run(&[&BUILD[..], &["--replace"]].concat()).ok();
+    // One made by hand, or by the shell scripts, is a build too.
+    again();
+    fs::remove_file(s.path("no-qemu/BUILD_INFO")).unwrap();
+    s.file("no-qemu/bin/qemu-system-ppc", "built");
+    s.run(&BUILD)
+        .failed("Kept the build")
+        .says("which commit is not recorded");
 }

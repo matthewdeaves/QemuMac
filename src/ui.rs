@@ -108,7 +108,13 @@ fn show_menu(items: &[String], back_at: Option<usize>, quit_at: usize) {
 }
 
 /// A numbered menu. "Quit" leaves with status 0 and end of input with 1.
-pub fn menu(prompt: &str, items: &[String], back: bool) -> Result<Choice> {
+/// Without a terminal there is none: `instead` says what to pass.
+pub fn menu(prompt: &str, items: &[String], back: bool, instead: &str) -> Result<Choice> {
+    if !stdin_is_terminal() {
+        return Err(Fail::new(format!(
+            "There is no terminal to choose at: {instead}."
+        )));
+    }
     let back_at = items.len() + 1;
     let quit_at = back_at + usize::from(back);
     let show = || show_menu(items, back.then_some(back_at), quit_at);

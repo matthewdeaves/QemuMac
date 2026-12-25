@@ -1066,7 +1066,7 @@ fn choose_iso(vm: &Vm) -> Result<Option<Media>> {
             "Your own CD images appear here once they are in the iso/ folder (.{}).",
             CD_EXTENSIONS.join(", .")
         ));
-        let Choice::Item(i) = ui::menu("Choose an ISO:", &options, true)? else {
+        let Choice::Item(i) = ui::menu("Choose an ISO:", &options, true, "pass --iso FILE")? else {
             return Ok(None);
         };
         if options[i] == NO_ISO {
@@ -1085,7 +1085,12 @@ fn choose_iso(vm: &Vm) -> Result<Option<Media>> {
             "Boot from hard disk (the CD appears on the desktop)".to_string(),
             "Boot from CD/ISO (for OS installation, etc.)".to_string(),
         ];
-        match ui::menu("How should the ISO be used?", &ways, true)? {
+        match ui::menu(
+            "How should the ISO be used?",
+            &ways,
+            true,
+            "pass --iso FILE",
+        )? {
             Choice::Item(way) => {
                 return Ok(Some(Media {
                     cd,
@@ -1127,7 +1132,12 @@ fn interactive(host: &Host, yes: bool) -> Result<()> {
                 }
             })
             .collect();
-        let Choice::Item(i) = ui::menu("Choose a VM:", &entries, false)? else {
+        let instead = format!(
+            "name the VM, as in {} run NAME ({} list shows the names)",
+            ui::me(),
+            ui::me()
+        );
+        let Choice::Item(i) = ui::menu("Choose a VM:", &entries, false, &instead)? else {
             continue;
         };
         let conf = all[i].1.to_string_lossy().into_owned();
