@@ -491,3 +491,17 @@ fn a_printed_command_names_this_program() {
         env!("CARGO_BIN_EXE_qemumac")
     ));
 }
+
+#[test]
+fn quit_by_its_number_and_a_last_line_without_an_end() {
+    let s = Sandbox::new();
+    s.typed("3\n", &["new", "q"])
+        .ok()
+        .says("3) Quit")
+        .says("Exiting");
+    assert!(!s.exists("home/vms/q"));
+    // Input that ends without a new line still answers the last question.
+    s.typed("2\n1\nno newline", &["new", "g"]).ok();
+    let text = String::from_utf8(s.read("home/vms/g/g.conf")).unwrap();
+    assert!(text.contains("DESCRIPTION=\"no newline\""), "{text}");
+}
