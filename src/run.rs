@@ -131,7 +131,8 @@ fn find_qemu(host: &Host, arch: Arch) -> Result<Qemu> {
     })
 }
 
-fn probe(bin: &str, args: &[&str]) -> String {
+/// What QEMU answers to a question, on either stream.
+pub fn probe(bin: &str, args: &[&str]) -> String {
     capture(bin, args).map(|o| o.all()).unwrap_or_default()
 }
 
@@ -139,6 +140,10 @@ fn probe(bin: &str, args: &[&str]) -> String {
 /// own complaint about an unknown property gives no hint.
 fn require_version(bin: &str) -> Result<()> {
     match qemu_version(bin) {
+        Version::Broken(why) => crate::fail!(
+            "'{bin}' does not run: {why}\nPut it right, or reinstall with: {} install",
+            ui::me()
+        ),
         Version::Unreadable => ui::info(&format!(
             "Could not read the QEMU version from '{bin}' - continuing anyway"
         )),
@@ -153,10 +158,11 @@ fn require_version(bin: &str) -> Result<()> {
 }
 
 pub fn qemu_version(bin: &str) -> Version {
-    let banner = capture(bin, ["--version"])
-        .map(|o| o.stdout)
-        .unwrap_or_default();
-    qemu::version(&banner)
+    match capture(bin, ["--version"]) {
+        Some(o) if o.ok() => qemu::version(&o.stdout),
+        Some(o) => Version::Broken(qemu::failure(o.status, &o.stderr)),
+        None => Version::Broken("it could not be started".into()),
+    }
 }
 
 /// The card's firmware, put in place if this folder does not have it yet.

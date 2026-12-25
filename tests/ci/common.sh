@@ -75,8 +75,9 @@ stop_vm() {
     VM_PID=""
 }
 
-fail() { echo "::error::$1"; exit 1; }
-warn() { echo "::warning::$1"; }
+# To stderr: their callers are often inside $(...), which would swallow them.
+fail() { echo "::error::$1" >&2; exit 1; }
+warn() { echo "::warning::$1" >&2; }
 step() { printf '\n=== %s ===\n' "$1"; }
 
 # Exit 0 (a pass, not a failure) when this script does not apply to the host.

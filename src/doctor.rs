@@ -45,9 +45,13 @@ pub fn doctor(host: &Host, inside: bool) -> Result<()> {
     qemu_tools(host, &mut report, &install);
     host_tools(host, &mut report, &install);
     let vms = if inside { run::vms() } else { Vec::new() };
+    let mut usable = 0;
     for (name, path) in &vms {
         match run::start_problem(host, &path.to_string_lossy()) {
-            Ok(None) => Report::ok(&format!("VM {name}")),
+            Ok(None) => {
+                usable += 1;
+                Report::ok(&format!("VM {name}"));
+            }
             // Not a fault of this computer's setup, so not counted as one.
             Ok(Some(why)) => Report::line("n/a", &format!("VM {name}: not available here. {why}")),
             Err(e) => report.problem(
@@ -63,18 +67,21 @@ pub fn doctor(host: &Host, inside: bool) -> Result<()> {
     } else {
         "Quadra 800 ROM (downloaded when a 68k VM first runs)"
     });
-    verdict(&report, inside && vms.is_empty())
+    // A folder with no vms yet gets the shipped ones from the first run.
+    let found = (inside && Path::new("vms").is_dir()).then_some((vms.len(), usable));
+    verdict(&report, host, found)
 }
 
-fn verdict(report: &Report, no_vms: bool) -> Result<()> {
+fn verdict(report: &Report, host: &Host, vms: Option<(usize, usize)>) -> Result<()> {
     let me = ui::me();
     let Some(next) = &report.next else {
-        let next = if no_vms {
-            format!("make a Mac with: {me} new NAME")
-        } else {
-            format!("{me} run")
+        let last = match vms {
+            _ if !host.desktop => format!("Nothing is missing, but no window can be opened here. From a desktop session: {me} run"),
+            Some((0, _)) => format!("All is ready. Next: make a Mac with: {me} new NAME"),
+            Some((_, 0)) => "Nothing is missing, but none of your VMs can run here: see the n/a lines above.".into(),
+            _ => format!("All is ready. Next: {me} run"),
         };
-        Report::line("", &format!("\nAll is ready. Next: {next}"));
+        Report::line("", &format!("\n{last}"));
         return Ok(());
     };
     let count = report.problems;
@@ -101,6 +108,7 @@ fn qemu_tools(host: &Host, report: &mut Report, install: &str) {
             continue;
         };
         let version = run::qemu_version(&path);
+        let runs = !matches!(version, Version::Broken(_));
         let path = which(&path).unwrap_or_default();
         let found = |v: &str| format!("{name} {v} {}", path.display());
         match version {
@@ -112,18 +120,33 @@ fn qemu_tools(host: &Host, report: &mut Report, install: &str) {
             ),
             Version::TooOld(v) | Version::Fits(v) => Report::ok(&found(&v)),
             Version::Unreadable => Report::ok(&found("")),
+            Version::Broken(why) => report.problem(
+                "broken",
+                &format!("{name} {} does not run: {why}", path.display()),
+                format!("reinstall QEMU, for example with: {install}"),
+            ),
         }
-        if name == "qemu-system-ppc" {
+        if name == "qemu-system-ppc" && runs {
             window(host, report, name, install);
         }
     }
 }
 
+/// Linux can reach the shared disk by a mount, so these are no problem.
+fn optional_hfsutils() {
+    if shared::HFS_TOOLS.iter().all(|t| which(t).is_some()) {
+        Report::ok("hfsutils");
+    } else {
+        Report::line("n/a", "hfsutils (optional): without it the shared disk is mounted with sudo, which carries no resource forks");
+    }
+}
+
 fn host_tools(host: &Host, report: &mut Report, install: &str) {
     let mut tools = vec!["curl"];
-    // On Linux they copy what a mount cannot: a file with a resource fork.
-    tools.extend(shared::HFS_TOOLS);
-    if !host.macos {
+    if host.macos {
+        tools.extend(shared::HFS_TOOLS);
+    } else {
+        optional_hfsutils();
         tools.extend(["sudo", "mount", "umount", "mountpoint"]);
     }
     for tool in tools {

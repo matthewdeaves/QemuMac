@@ -10,6 +10,10 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
+# Not in a process substitution below, whose failure set -e does not see.
+urls=$(jq -r '(.cds, .roms) | .[] | .url // empty' iso/software-database.json)
+[ -n "$urls" ] || { echo "::error::no URL in the database"; exit 1; }
+
 gone=0
 while IFS= read -r url; do
     [ -z "$url" ] && continue
@@ -25,6 +29,6 @@ while IFS= read -r url; do
         404|410) echo "::error::gone (${code}): $url"; gone=$((gone + 1)) ;;
         *) echo "::warning::unreachable (${code:-no answer}): $url" ;;
     esac
-done < <(jq -r '(.cds, .roms) | .[] | .url // empty' iso/software-database.json)
+done <<<"$urls"
 
 [ "$gone" -eq 0 ] || { echo "${gone} database URL(s) no longer exist"; exit 1; }

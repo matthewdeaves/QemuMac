@@ -24,6 +24,19 @@ pub enum Version {
     Fits(String),
     TooOld(String),
     Unreadable,
+    /// It failed when asked, as with a library gone after an upgrade: why.
+    Broken(String),
+}
+
+/// How a program that should have answered ended, and its first complaint.
+pub fn failure(status: Option<i32>, stderr: &str) -> String {
+    let ended = status.map_or("a signal ended it".into(), |s| {
+        format!("it exited with {s}")
+    });
+    match stderr.lines().find(|l| !l.trim().is_empty()) {
+        Some(said) => format!("{ended}, saying: {}", said.trim()),
+        None => ended,
+    }
 }
 
 pub fn version(banner: &str) -> Version {

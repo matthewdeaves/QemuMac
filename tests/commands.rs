@@ -159,6 +159,57 @@ fn doctor_reports_and_changes_nothing() {
     s.run(&["doctor"]).says("downloaded when");
 }
 
+/// Status 127 is a QEMU whose libraries are gone, not an odd version.
+#[test]
+fn a_qemu_that_fails_when_asked_is_broken() {
+    let s = Sandbox::new();
+    s.vm("a", &["ARCH=\"ppc\""]);
+    s.stub(
+        "qemu-system-ppc",
+        "#!/bin/sh\necho 'error while loading shared libraries: libx.so' >&2\nexit 127\n",
+    );
+    s.run(&["doctor"])
+        .failed("broken")
+        .says("it exited with 127")
+        .says("libx.so");
+    s.run(&["run", "a"])
+        .failed("does not run: it exited with 127");
+}
+
+/// hfsutils has a second road on Linux, so doctor does not demand it there.
+#[test]
+fn only_macos_cannot_do_without_hfsutils() {
+    for (s, needed) in [(Sandbox::new(), false), (Sandbox::macos(), true)] {
+        let _ = fs::remove_file(s.path("tools/hcopy"));
+        let _ = fs::remove_file(s.path("bin/hcopy"));
+        let mut c = s.command(&["doctor"]);
+        let out = c.env("PATH", s.path("bin")).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned()
+            + &String::from_utf8_lossy(&out.stdout);
+        assert_eq!(said.contains("missing hcopy"), needed, "{said}");
+        assert_eq!(said.contains("hfsutils (optional)"), !needed, "{said}");
+    }
+}
+
+/// The last line says what to do next, and nothing that is not so.
+#[test]
+fn the_last_line_of_doctor_is_true() {
+    let s = Sandbox::new();
+    for tool in ["sudo", "mount", "umount", "mountpoint"] {
+        s.stub(tool, "#!/bin/sh\n");
+    }
+    s.vm("a", &["ARCH=\"ppc\""]);
+    s.run(&["doctor"]).says("All is ready. Next: ").says(" run");
+    s.run_env(&[("DISPLAY", "")], &["doctor"])
+        .says("no window can be opened here")
+        .never("All is ready");
+    fs::remove_dir_all(s.path("home/vms/a")).unwrap();
+    s.run(&["doctor"]).says("make a Mac with");
+    // With no vms folder, the first run makes it with the shipped Macs.
+    fs::remove_dir(s.path("home/vms")).unwrap();
+    s.run(&["doctor"]).says(" run").never("new NAME");
+}
+
 #[test]
 fn doctor_names_the_package_when_lsof_and_fuser_are_missing() {
     for s in [Sandbox::new(), Sandbox::macos()] {
@@ -237,6 +288,14 @@ fn the_url_check_fails_only_for_a_gone_address() {
             .unwrap();
         assert_eq!(out.status.success(), passes, "exit {status}");
     }
+    // A database jq cannot read is no pass.
+    s.stub("jq", "#!/bin/sh\nexit 4\n");
+    let out = std::process::Command::new("bash")
+        .arg(script)
+        .env("PATH", s.search_path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
 }
 
 #[test]
