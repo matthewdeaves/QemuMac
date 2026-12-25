@@ -43,12 +43,14 @@ QEMU 11.2, from [ppcosxkvm](https://github.com/matthewdeaves/ppcosxkvm) and
 - It fixes two Cocoa window faults: the window opens at the guest's size, and shutting a
   guest down no longer crashes QEMU.
 - The firmware it needs is in `roms/radeon/` (see its `README.md`) and built into `qemumac`.
-- The pin moved from `623dde310d` to `fdee9661df`, which stops multisampled pictures
-  writing past a buffer in the host's memory. A build made before that has the fault: run
-  `./qemumac install --method radeon` again.
-- Tested on the commit pinned before (`623dde310d`):
-  - Mac OS 9 with the Radeon attached reached the desktop on Linux. This was before the
-    branch's last fixes to PowerPC memory mapping.
-  - Tiger with the Radeon hangs at the grey spinner with the software renderer, before
-    and after those fixes.
-  - The Metal renderer is proved only by the fork's macOS build and its offline tests.
+
+What you can count on:
+
+- **Works:** the build has the sound chip and the window fixes above.
+- **Untested:** 3D itself. No one has yet watched Mac OS X draw through Metal in a running
+  Mac with this build. The branch builds on macOS and passes its own tests without a guest,
+  and nothing more is known, so try it on a VM whose disk you have a copy of.
+- **Build again** after updating QemuMac: run `./qemumac install --method radeon`. It names
+  the commit you have and asks before replacing it.
+
+The commits used and what was tried on them are in [Radeon branch scope](radeon-branch.md).
