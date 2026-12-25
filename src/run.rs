@@ -944,8 +944,18 @@ fn iso_files() -> Vec<String> {
 /// The ISO and boot menus. None means "Back".
 fn choose_iso(vm: &Vm) -> Result<Option<Media>> {
     let files = iso_files();
-    let mut options = vec![NO_ISO.to_string()];
-    options.extend(files.iter().cloned());
+    // An empty disk has nothing to boot, so only a CD is offered.
+    let empty = needs_install(&vm.qemu.img, &vm.config.hd_image);
+    if empty && files.is_empty() {
+        crate::fail!(
+            "The hard disk is empty and there is no CD to start from. Get an installer with: {} download\nOr put your own CD image in iso/.",
+            ui::me()
+        );
+    }
+    let mut options = files.clone();
+    if !empty {
+        options.insert(0, NO_ISO.to_string());
+    }
     loop {
         ui::header("Select an ISO file to attach (optional)");
         ui::info(&format!(
@@ -955,15 +965,15 @@ fn choose_iso(vm: &Vm) -> Result<Option<Media>> {
         let Choice::Item(i) = ui::menu("Choose an ISO:", &options, true)? else {
             return Ok(None);
         };
-        if i == 0 {
+        if options[i] == NO_ISO {
             return Ok(Some(Media {
                 cd: None,
                 boot_cd: false,
             }));
         }
-        let cd = Some(format!("iso/{}", files[i - 1]));
-        // An empty disk has nothing to boot, so there is nothing to ask.
-        if needs_install(&vm.qemu.img, &vm.config.hd_image) {
+        let cd = Some(format!("iso/{}", options[i]));
+        // There is only one way to boot an empty disk's Mac.
+        if empty {
             ui::info("The hard disk is empty, so this Mac boots from the CD.");
             return Ok(Some(Media { cd, boot_cd: true }));
         }

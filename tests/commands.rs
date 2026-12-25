@@ -379,7 +379,9 @@ fn the_menus_answers_are_the_vms() {
     let text = config(&s, "g");
     assert!(text.contains("DISPLAY_GPU=\"std\""), "{text}");
     let list = s.run(&["list", "software"]).out;
-    let mut named = list.lines().filter(|l| l.ends_with(&format!("\t{second}")));
+    let mut named = list
+        .lines()
+        .filter(|l| l.split('\t').nth(2) == Some(second));
     let key = named.next().expect(&list).split('\t').next().unwrap();
     assert!(text.contains(&format!("\"{key}\"")), "{key}: {text}");
     // A Quadra has no card to choose.
@@ -504,4 +506,20 @@ fn quit_by_its_number_and_a_last_line_without_an_end() {
     s.typed("2\n1\nno newline", &["new", "g"]).ok();
     let text = String::from_utf8(s.read("home/vms/g/g.conf")).unwrap();
     assert!(text.contains("DESCRIPTION=\"no newline\""), "{text}");
+}
+
+/// Which Mac an item is for is said before anything is fetched.
+#[test]
+fn what_an_item_takes_is_in_the_list_the_menu_and_before_the_download() {
+    let s = Sandbox::new();
+    let myst = "Myst [68k Quadra, System 7 or later]";
+    s.run(&["list", "software"])
+        .ok()
+        .says("\tMyst\t68k Quadra\tSystem 7 or later");
+    let mut menu = String::new();
+    for category in 1..=6 {
+        menu += &s.typed(&format!("{category}\n"), &["download"]).err;
+    }
+    assert!(menu.contains(myst), "{menu}");
+    s.run(&["download", "myst"]).says(myst);
 }

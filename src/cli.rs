@@ -89,7 +89,7 @@ const COMMANDS: &[Spec] = &[
         words: "[software]",
         summary: "the VMs, or what can be downloaded",
         about: "vms (the default): name, architecture and description of every VM.
-software: key, category and name of everything that can be downloaded.
+software: key, category, name, Macs and the Mac OS needed, of everything that can be downloaded.
 ",
         options: &[],
         after: "",
@@ -532,7 +532,14 @@ pub fn list(what: Listing) -> Result<()> {
     match what {
         Listing::Software => {
             for item in crate::catalog::database()?.items() {
-                line(format!("{}\t{}\t{}", item.key, item.category, item.name));
+                line(format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    item.key,
+                    item.category,
+                    item.name,
+                    item.macs(),
+                    item.needs
+                ));
             }
         }
         Listing::Vms => {

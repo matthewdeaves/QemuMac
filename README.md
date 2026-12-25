@@ -200,7 +200,8 @@ number of the last process that took the lock.
 ```
 
 Installers, ROMs and applications from a curated database. Each download is checked
-against its checksum where the database has one. Some items are written straight to the
+against its checksum where the database has one. The menu says which Mac an item is for and
+which Mac OS it needs (`needs` in the database). Some items are written straight to the
 shared disk. Add your own sources in `iso/custom-software.json` (same layout as
 `iso/software-database.json`); it is merged over the defaults.
 

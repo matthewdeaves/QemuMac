@@ -807,8 +807,9 @@ fn the_menus_offer_an_iso_unless_an_installer_is_about_to_be_used() {
             s.vm("a", lines);
         }
         s.file("home/iso/x.iso", "cd");
-        // VM a, the ISO, boot from the CD.
-        let ran = s.typed("1\n2\n2\n", &[]).ok().never("First Run");
+        // VM a, the ISO, and on an installed disk: boot from the CD.
+        let chosen = if installed { "1\n2\n2\n" } else { "1\n1\n" };
+        let ran = s.typed(chosen, &[]).ok().never("First Run");
         assert!(ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"));
     }
 }
@@ -941,4 +942,22 @@ fn a_hard_disk_that_is_not_qcow2_is_refused_with_the_way_to_convert_it() {
     assert!(!s.exists("home/shared/shared-disk.img"));
     assert_eq!(s.names("home/vms/v"), ["old disk.img", "v.conf"]);
     s.run(&["doctor"]).says("is not a qcow2");
+}
+
+/// "Boot from hard disk" would start a Mac with nothing to boot.
+#[test]
+fn an_empty_disk_is_offered_only_cds() {
+    let s = Sandbox::new();
+    s.vm("a", &[PPC]);
+    let ran = s
+        .typed("1\n", &[])
+        .failed("no CD to start from")
+        .says("download");
+    assert!(!ran.started());
+    assert!(!ran.err.contains("Boot from hard disk"), "{}", ran.err);
+    assert!(!s.exists("home/vms/a/hdd.qcow2"));
+    s.file("home/iso/x.iso", "cd");
+    let ran = s.typed("1\n1\n", &[]).ok().says("boots from the CD");
+    assert!(ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"));
+    assert!(!ran.err.contains("Boot from hard disk"), "{}", ran.err);
 }

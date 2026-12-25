@@ -15,6 +15,7 @@
       "name": "Marathon Trilogy",
       "description": "Classic sci-fi first-person shooter trilogy by Bungie - Marathon, Marathon 2 Durandal, and Marathon Infinity.",
       "category": "Games",
+      "needs": "System 7 to Mac OS 9",
       "architectures": [
         "m68k"
       ],
@@ -26,6 +27,7 @@
       "name": "Game Pack 2",
       "description": "Classic LucasArts adventure games - The Secret of Monkey Island, Monkey Island 2 LeChuck's Revenge, and Indiana Jones and the Fate of Atlantis. All games have copy protection removed for easy play.",
       "category": "Games",
+      "needs": "System 7",
       "architectures": [
         "m68k"
       ],
@@ -37,6 +39,7 @@
       "name": "Myst",
       "description": "Myst, the surrealistic adventure that becomes your world, offers a first-person perspective, stunning 3-D photorealistic graphics and an original sound track as players seek to untangle a web of deceit.",
       "category": "Games",
+      "needs": "System 7 or later",
       "architectures": [
         "m68k"
       ],
@@ -48,6 +51,7 @@
       "name": "SimCity 4 Deluxe",
       "description": "A city-building simulation game that combines the original SimCity 4 with the Rush Hour expansion pack, allowing players to sculpt landscapes and build and manage an entire region of interconnected cities.",
       "category": "Games",
+      "needs": "Mac OS X",
       "architectures": [
         "ppc"
       ],
@@ -59,6 +63,7 @@
       "name": "SimCity 3000",
       "description": "A city-building simulation game allowing players to sculpt landscapes and build and manage an entire region of interconnected cities. Needs PPC and Mac OS 7.6.1 to 9.x",
       "category": "Games",
+      "needs": "Mac OS 7.6.1 to 9",
       "architectures": [
         "ppc"
       ],
@@ -104,6 +109,7 @@
       "name": "Warcraft II",
       "description": "Warcraft II Tides of Darkness, a classic real-time strategy game. Note - This is a StuffIt archive (.sit) download StuffIt Expander from the Utilities section to extract it.",
       "category": "Games",
+      "needs": "System 7 to Mac OS 9",
       "architectures": [
         "m68k",
         "ppc"
@@ -117,6 +123,7 @@
       "name": "StuffIt Expander 5.5 (IMG)",
       "description": "StuffIt Expander 5.5 - Free decompression utility for Mac OS in IMG disk image format, capable of expanding StuffIt archives and many other compressed file formats.",
       "category": "Utilities",
+      "needs": "Mac OS 7 to 9",
       "architectures": [
         "m68k",
         "ppc"
@@ -130,6 +137,7 @@
       "name": "StuffIt Expander 5.5 (DSK)",
       "description": "StuffIt Expander 5.5 - Free decompression utility for Mac OS in DSK disk image format, capable of expanding StuffIt archives and many other compressed file formats.",
       "category": "Utilities",
+      "needs": "Mac OS 7 to 9",
       "architectures": [
         "m68k",
         "ppc"
@@ -143,6 +151,7 @@
       "name": "SimTower - The Vertical Empire",
       "description": "SimTower (1994) - Build and manage a towering skyscraper, balancing residential spaces with commercial facilities and essential services. Master elevator management to keep occupants happy as you progress through a star-rating system. Supports System 6.x through Mac OS 9.",
       "category": "Games",
+      "needs": "System 6 to Mac OS 9",
       "architectures": [
         "m68k",
         "ppc"
@@ -155,6 +164,7 @@
       "name": "SimCity 2000",
       "description": "SimCity 2000 - The classic city-building simulation game where you design, build, and manage your own metropolis. Note - This is a StuffIt archive (.sit) download StuffIt Expander from the Utilities section to extract it.",
       "category": "Games",
+      "needs": "System 7 to Mac OS 9",
       "architectures": [
         "m68k",
         "ppc"
@@ -168,6 +178,7 @@
       "name": "StuffIt Deluxe 5.0.1",
       "description": "StuffIt Deluxe 5.0.1 - Professional compression and archiving utility by Aladdin Systems. Features advanced compression algorithms, archive management, and resource fork handling for Mac files. Registration key DLXF-0835-nnn225 where nnn is any number between 001 and 999 (e.g. DLXF-0835-123225).",
       "category": "Utilities",
+      "needs": "Mac OS 7 to 9",
       "architectures": [
         "m68k",
         "ppc"

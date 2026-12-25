@@ -29,9 +29,35 @@ pub struct Item {
     pub serial: String,
     pub description: String,
     pub architectures: Vec<String>,
+    /// The Mac OS it has to be run on; empty for a system, or a ROM.
+    pub needs: String,
 }
 
 impl Item {
+    /// The Macs it is for, as their owner would call them.
+    pub fn macs(&self) -> String {
+        let named: Vec<&str> = self
+            .architectures
+            .iter()
+            .map(|a| match a.as_str() {
+                "m68k" => "68k Quadra",
+                "ppc" => "Power Mac",
+                other => other,
+            })
+            .collect();
+        named.join(" or ")
+    }
+
+    /// The name, then what it takes to use it.
+    pub fn label(&self) -> String {
+        let mut takes = vec![self.macs(), self.needs.clone()];
+        takes.retain(|t| !t.is_empty());
+        if takes.is_empty() {
+            return self.name.clone();
+        }
+        format!("{} [{}]", self.name, takes.join(", "))
+    }
+
     /// Where it is kept, relative to the QemuMac folder.
     pub fn destination(&self) -> String {
         match self.kind {
@@ -188,6 +214,7 @@ fn item(kind: Kind, key: &str, v: &Value) -> Item {
         shared: text("delivery") == "shared",
         serial: text("serial"),
         description: text("description"),
+        needs: text("needs"),
         architectures: v
             .get("architectures")
             .and_then(Value::as_array)

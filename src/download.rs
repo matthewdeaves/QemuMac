@@ -18,7 +18,7 @@ pub struct Options {
 
 fn fetch_item(host: &Host, o: &Options, item: &Item) -> Result<()> {
     let item = item.checked()?;
-    ui::info(&format!("Preparing to download '{}'", item.name));
+    ui::info(&format!("Preparing to download {}", item.label()));
     if !item.serial.is_empty() {
         ui::info(&format!("Serial number: {}", item.serial));
     }
@@ -75,7 +75,7 @@ fn browse(db: &Database) -> Result<Item> {
         };
         ui::header("Select an item to download");
         let mut items = db.in_category(&categories[c]);
-        let names: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+        let names: Vec<String> = items.iter().map(Item::label).collect();
         if let Choice::Item(i) =
             ui::menu("Select the software you want to download:", &names, true)?
         {
