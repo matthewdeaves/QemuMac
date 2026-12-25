@@ -179,7 +179,10 @@ fn a_first_run_downloads_the_default_installer_and_boots_it() {
     );
     s.file("home/iso/custom-software.json", custom);
     s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
-    let ran = s.run(&["run", "t"]).ok().says("will be downloaded to iso/");
+    let ran = s
+        .run(&["run", "t", "-y"])
+        .ok()
+        .says("will be downloaded to iso/");
     assert!(
         ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"),
         "{}",
@@ -198,9 +201,9 @@ fn a_first_run_downloads_the_default_installer_and_boots_it() {
         .collect();
     assert_eq!(isos.len(), 1);
     // Stopped before installing: the disk is still empty, so it starts again.
-    s.run(&["run", "t"]).ok().says("First boot");
+    s.run(&["run", "t", "-y"]).ok().says("First boot");
     s.disk("home/vms/t/hdd.qcow2", "system");
-    let ran = s.run(&["run", "t"]).ok().never("First boot");
+    let ran = s.run(&["run", "t", "-y"]).ok().never("First boot");
     assert!(!ran.arg("ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=1"));
 }
 
@@ -245,7 +248,7 @@ fn first_boot_help_for_each_installer() {
         s.vm(key, &[arch, &format!("DEFAULT_INSTALLER=\"{key}\"")]);
         // The commands are whole: this test runs from outside the folder, so
         // the CD has its full path.
-        let ran = s.run(&["run", key]).ok();
+        let ran = s.run(&["run", key, "-y"]).ok();
         let note = "only one kind of volume";
         assert_eq!(
             ran.err.contains(note) || ran.out.contains(note),
@@ -449,7 +452,7 @@ fn meanwhile(what: &str) -> Sandbox {
 fn a_disk_that_appears_during_the_download_is_not_used_as_new() {
     let s = meanwhile("echo theirs > \"$hd\"");
     let ran = s
-        .run(&["run", "t"])
+        .run(&["run", "t", "-y"])
         .failed("appeared while QemuMac was waiting");
     assert!(!ran.started());
     assert_eq!(s.read("home/vms/t/hdd.qcow2"), b"theirs\n");
@@ -459,12 +462,12 @@ fn a_disk_that_appears_during_the_download_is_not_used_as_new() {
 fn a_disk_written_or_opened_during_the_download_stops_the_start() {
     let s = meanwhile("echo theirs > \"$hd\"");
     s.disk("home/vms/t/hdd.qcow2", "");
-    s.run(&["run", "t"])
+    s.run(&["run", "t", "-y"])
         .failed("was written to while QemuMac was waiting");
     // Attached while waiting.
     let s = meanwhile("d=$(dirname \"$0\")/../sys/loop0/loop; mkdir -p \"$d\"; echo \"$hd\" > \"$d/backing_file\"");
     s.disk("home/vms/t/hdd.qcow2", "");
-    s.run(&["run", "t"]).failed("already running");
+    s.run(&["run", "t", "-y"]).failed("already running");
 }
 
 #[test]

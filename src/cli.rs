@@ -224,7 +224,8 @@ With no command, menus choose a VM and start it.
   qemumac --version
 
 -y, --yes answers yes to every question. It never replaces or deletes a file:
-that takes --replace.
+that takes --replace. Without a terminal to ask at, CDs and other downloads of
+hundreds of MB need it.
 "
 }
 
@@ -505,9 +506,7 @@ pub fn parse(args: &[String]) -> Result<Command> {
         return (command.build)(&Args::read(rest, command.options)?);
     }
     match first.as_str() {
-        "help" => Ok(Command::Help(help_for(
-            rest.first().map_or("", String::as_str),
-        ))),
+        "help" => help_about(rest.first().map_or("help", String::as_str)),
         "--version" => Ok(Command::Help(format!(
             "qemumac {}\n",
             env!("CARGO_PKG_VERSION")
@@ -520,8 +519,20 @@ pub fn parse(args: &[String]) -> Result<Command> {
         other if other.starts_with('-') => {
             Err(Fail::new(format!("Unknown option: {other} (see --help)")))
         }
-        other => Err(Fail::new(format!("Unknown command: {other} (see --help)"))),
+        other => Err(unknown_command(other)),
     }
+}
+
+fn unknown_command(word: &str) -> Fail {
+    Fail::new(format!("Unknown command: {word} (see --help)"))
+}
+
+/// `help WORD`. "help" itself, or an option such as --help, is the whole list.
+fn help_about(word: &str) -> Result<Command> {
+    if word != "help" && !word.starts_with('-') && spec(word).is_none() {
+        return Err(unknown_command(word));
+    }
+    Ok(Command::Help(help_for(word)))
 }
 
 pub fn list(what: Listing) -> Result<()> {

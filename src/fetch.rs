@@ -198,7 +198,19 @@ pub fn confirm_cd(url: &str, question: &str, yes: bool, refused: &str) -> Result
         Some(n) => ui::info(&format!("This download is {} MB.", n.div_ceil(1 << 20))),
         None => ui::info("CD images range from a few hundred MB to several GB."),
     }
+    no_terminal_no_download(yes, refused)?;
     ui::require_yes(question, true, yes, refused)
+}
+
+/// A script or a pipe has nobody to ask, so nothing large is fetched for it
+/// unless it says --yes.
+pub fn no_terminal_no_download(yes: bool, refused: &str) -> Result<()> {
+    if yes || ui::stdin_is_terminal() {
+        return Ok(());
+    }
+    Err(Fail::new(format!(
+        "{refused}\nThere is no terminal to ask at: pass --yes to download it."
+    )))
 }
 
 /// The size the server says the download is, asked once for each address:

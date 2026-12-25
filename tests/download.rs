@@ -333,13 +333,17 @@ fn only_a_cd_that_is_not_there_is_asked_about() {
     let s = Sandbox::new();
     s.file("src", "payload");
     custom(&s, &[("cds", "t", ""), ("roms", "r", "")]);
-    // Without a terminal the question is taken as agreed; its warning shows
-    // whether it was put.
+    // Without a terminal a CD needs --yes; a warning about its size shows that
+    // the question was reached.
     let warning = "This download is 1 MB.";
     let rom = s.run(&["download", "r"]).ok();
     assert!(!rom.err.contains(warning), "{}", rom.err);
     assert_eq!(s.read("home/roms/r.rom"), b"payload");
-    s.run(&["download", "t"]).ok().says(warning);
+    s.run(&["download", "t"])
+        .failed("There is no terminal to ask at: pass --yes")
+        .says(warning);
+    assert!(!s.exists("home/iso/t.iso"));
+    s.run(&["download", "t", "-y"]).ok();
     let there = s.run(&["download", "t"]).ok();
     assert!(!there.err.contains(warning), "{}", there.err);
 }

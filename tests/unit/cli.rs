@@ -73,6 +73,16 @@ fn a_word_after_two_dashes_is_not_an_option() {
 
 #[test]
 fn help_for_every_command() {
+    let Err(refused) = parse(&words("help bogus")) else {
+        panic!("help bogus was accepted");
+    };
+    assert_eq!(refused.to_string(), "Unknown command: bogus (see --help)");
+    for line in ["help", "help help", "help --help"] {
+        assert!(
+            matches!(parse(&words(line)), Ok(Command::Help(_))),
+            "{line}"
+        );
+    }
     for command in [
         "run", "new", "list", "download", "shared", "install", "doctor",
     ] {

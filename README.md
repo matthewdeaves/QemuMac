@@ -227,7 +227,8 @@ defaults to `none`.
 
 To start a VM without menus: `./qemumac run my_mac` (a name or a config file). Add `--yes`
 to download without being asked. `--yes` answers prompts and never replaces a file;
-`--replace` does that. `./qemumac <command> --help` lists every option.
+`--replace` does that. In a script or a pipe there is nobody to ask, so CDs and other
+downloads of hundreds of MB need `--yes`. `./qemumac <command> --help` lists every option.
 
 A VM's settings are in that file. They are listed in the
 [config reference](docs/CONFIG.md), with display modes and sound.
