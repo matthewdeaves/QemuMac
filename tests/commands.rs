@@ -3,6 +3,7 @@
 mod common;
 use common::Sandbox;
 use std::fs;
+use std::io::Read;
 
 #[test]
 fn new_makes_a_config_and_no_disk() {
@@ -57,9 +58,15 @@ fn new_from_the_menus_has_a_way_back() {
 #[test]
 fn the_radeon_card_is_not_offered_on_linux() {
     let s = Sandbox::new();
-    s.typed("2\n1\n\n", &["new", "g"]).ok().never("Radeon 9700");
+    // An empty line at a menu shows it again, and at a question takes the
+    // default.
+    s.typed("\n2\n1\n\n", &["new", "g"])
+        .ok()
+        .never("Radeon 9700")
+        .never("Invalid selection");
     let text = String::from_utf8(s.read("home/vms/g/g.conf")).unwrap();
     assert!(text.contains("DISPLAY_GPU=\"std\""), "{text}");
+    assert!(text.contains("DESCRIPTION=\"g\""), "{text}");
 }
 
 #[test]
@@ -429,4 +436,58 @@ fn doctor_names_the_package_for_what_install_does_not_bring() {
             s.stub(tool, "#!/bin/sh\n");
         }
     }
+}
+
+/// The messages of `frob`, with each output on a terminal or in a pipe.
+fn messages(s: &Sandbox, term: &str, out_tty: bool, err_tty: bool) -> String {
+    let (keyboard, screen) = common::terminal();
+    let on_screen = || std::process::Stdio::from(screen.try_clone().unwrap());
+    let mut command = s.command(&["frob"]);
+    command
+        .env("TERM", term)
+        .stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
+    if out_tty {
+        command.stdout(on_screen());
+    }
+    if err_tty {
+        command.stderr(on_screen());
+    }
+    let out = command.output().unwrap();
+    if !err_tty {
+        return String::from_utf8_lossy(&out.stderr).into_owned();
+    }
+    let mut shown = [0; 4096];
+    let n = fs::File::from(keyboard).read(&mut shown).unwrap();
+    String::from_utf8_lossy(&shown[..n]).into_owned()
+}
+
+#[test]
+fn colour_is_only_for_a_terminal() {
+    let s = Sandbox::new();
+    for (term, out_tty, err_tty, coloured) in [
+        ("xterm", true, true, true),
+        ("xterm", true, false, false),
+        ("xterm", false, true, false),
+        ("", true, true, false),
+    ] {
+        let said = messages(&s, term, out_tty, err_tty);
+        assert!(said.contains("Unknown command: frob"), "{said}");
+        assert_eq!(
+            said.contains('\x1b'),
+            coloured,
+            "{term:?} {out_tty} {err_tty}"
+        );
+    }
+}
+
+/// A printed command starts with the program as it was typed, so it can be
+/// pasted.
+#[test]
+fn a_printed_command_names_this_program() {
+    let s = Sandbox::new();
+    s.run(&["run"]).failed(&format!(
+        "Create one with: {} new my_mac",
+        env!("CARGO_BIN_EXE_qemumac")
+    ));
 }

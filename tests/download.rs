@@ -378,6 +378,16 @@ fn a_no_to_a_cd_download_fetches_nothing() {
     assert!(isos(&s).is_empty() && !s.exists("home/vms/v/hdd.qcow2"));
 }
 
+/// The question's default is yes, shown as [Y/n].
+#[test]
+fn enter_alone_takes_the_default_answer() {
+    let s = Sandbox::new();
+    s.file("src", "payload");
+    item(&s, "src", "t.iso", GOOD);
+    s.answered("\n", &["download", "t"]).ok().says("[Y/n]");
+    assert_eq!(isos(&s), ["t.iso"]);
+}
+
 /// Trying again, or another address, would not help.
 #[test]
 fn a_full_disk_is_named_as_such() {
