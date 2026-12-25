@@ -4,6 +4,7 @@
 mod common;
 use common::{mac_disk, Sandbox};
 use std::fs::{self, File};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
@@ -140,6 +141,8 @@ fn hfs_what_is_refused() {
     s.run(&["shared", "put", "tmp"]).failed("is a folder");
     s.run(&["shared", "put", "absent"]).failed("No such file");
     s.run(&["shared", "get", "a:b"]).failed("not a file name");
+    s.run(&["shared", "get", "Read/Me"])
+        .failed("rename it inside a VM");
     s.run(&["shared", "get", "absent"])
         .failed("Not on the shared disk");
     assert!(released(&s));
@@ -694,6 +697,33 @@ fn hfs_a_listing_that_fails_is_a_failure() {
     s.run(&["shared", "mount"]).ok();
     s.stub("hls", "#!/bin/sh\nexit 1\n");
     s.run(&["shared", "list"]).failed("Could not list");
+}
+
+/// `ls` escapes what is not ASCII when it writes to a terminal in the C locale,
+/// so a piped listing would not show the fault.
+#[test]
+fn linux_accented_names_are_listed_as_they_are_at_a_terminal() {
+    let s = linux_box();
+    s.file("mnt/Caf\u{e9}' menu", "x");
+    s.file("mnt/Icon\r", "x");
+    let said = on_screen(&s, &["shared", "list"]);
+    assert!(said.contains("Caf\u{e9}' menu"), "{said:?}");
+    assert!(said.contains("Icon?"), "{said:?}");
+}
+
+/// All that reaches the screen of a user at a terminal.
+fn on_screen(s: &Sandbox, args: &[&str]) -> String {
+    let (main, side) = common::terminal();
+    let mut command = s.command(args);
+    command.stdout(side.try_clone().unwrap()).stderr(side);
+    let mut child = command.spawn().unwrap();
+    // It holds the other end, which must close for the reading to end.
+    drop(command);
+    let mut said = Vec::new();
+    // Reading ends in an error, not at a length of nothing, on Linux.
+    let _ = File::from(main).read_to_end(&mut said);
+    assert!(child.wait().unwrap().success());
+    String::from_utf8_lossy(&said).into_owned()
 }
 
 #[test]

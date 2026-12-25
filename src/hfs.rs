@@ -4,13 +4,11 @@ use crate::fail::Result;
 
 /// A classic HFS name: no folders, at most 31 characters.
 pub fn check_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains(['/', ':'])
-        || name.chars().any(char::is_control)
-    {
+    if name.is_empty() || name == "." || name == ".." || name.chars().any(char::is_control) {
         crate::fail!("'{name}' is not a file name on the shared disk");
+    }
+    if name.contains(['/', ':']) {
+        crate::fail!("'{name}' is not a file name that can be copied: a Mac name has no ':', and a file on this computer has no '/'. If the Mac shows it with a slash, rename it inside a VM.");
     }
     if crate::macroman::composed(name).chars().count() > 31 {
         crate::fail!(

@@ -11,7 +11,7 @@ mkdir -p ~/QemuMac && cd ~/QemuMac && curl -fL https://github.com/matthewdeaves/
 on **Ubuntu** (x86_64 or aarch64; Ubuntu Desktop does not come with `curl`):
 
 ```bash
-sudo apt-get install -y curl && mkdir -p ~/QemuMac && cd ~/QemuMac && curl -fL https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-linux-$(uname -m).tar.gz | tar xz
+sudo apt-get update && sudo apt-get install -y curl && mkdir -p ~/QemuMac && cd ~/QemuMac && curl -fL https://github.com/matthewdeaves/QemuMac/releases/latest/download/qemumac-linux-$(uname -m).tar.gz | tar xz
 ```
 
 then on both:
@@ -158,7 +158,8 @@ Standard (Drive Setup, or Disk Utility on Mac OS X). Then, with the VM shut down
 
 Both work the same on macOS and Linux, release the disk when
 done, and do not replace a different file of the same name unless you pass `--replace` with
-`put`. `get` never replaces. Names are at most 31 characters.
+`put`. `get` never replaces. Names are at most 31 characters. A name the Mac
+shows with a slash has to be changed inside a VM before `get` can copy that file.
 
 On Linux a Mac OS Standard disk is reached with `hfsutils`, without `sudo`. An HFS+ disk, or any
 disk where `hfsutils` is not installed (Debian 13 has no package), is mounted with `sudo` instead,

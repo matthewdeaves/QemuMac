@@ -976,22 +976,32 @@ fn list_volume() -> Result<()> {
     print_listing(command, true)
 }
 
-/// Run a listing, its names as text.
+/// Run a listing, its names as text. It is read here, never shown by `ls`
+/// itself: at a terminal `ls` turns an accented name into escapes.
 fn print_listing(mut command: Command, roman: bool) -> Result<()> {
     let failed = || "Could not list the shared disk".to_string();
-    if !roman {
-        if !proc::run(&mut command)?.success() {
-            return Err(Fail::new(failed()));
-        }
-        return Ok(());
-    }
     let out = command.output().context(failed)?;
     let _ = std::io::stderr().write_all(&out.stderr);
     if !out.status.success() {
         return Err(Fail::new(failed()));
     }
-    let text = macroman::decode(&out.stdout);
-    std::io::stdout().write_all(text.as_bytes()).context(failed)
+    // A name must not steer the terminal: a Mac's "Icon" file ends in a
+    // carriage return, and a downloaded disk could name a file anything.
+    let shown: Vec<u8> = out
+        .stdout
+        .iter()
+        .map(|&b| match b {
+            b'\n' | b'\t' => b,
+            0..=31 | 127 => b'?',
+            _ => b,
+        })
+        .collect();
+    let text = if roman {
+        macroman::decode(&shown).into_bytes()
+    } else {
+        shown
+    };
+    std::io::stdout().write_all(&text).context(failed)
 }
 
 /// `mode`: -r for the data fork alone, -m for MacBinary.
