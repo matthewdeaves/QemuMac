@@ -98,13 +98,26 @@ impl Temp {
     }
 }
 
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = if self.folder {
+impl Temp {
+    /// What to say if it cannot be removed. Gone already is as good.
+    fn remove(&self) -> Option<String> {
+        let removed = if self.folder {
             fs::remove_dir_all(&self.path)
         } else {
             fs::remove_file(&self.path)
         };
+        removed
+            .err()
+            .filter(|e| e.kind() != std::io::ErrorKind::NotFound)
+            .map(|e| format!("Could not remove {}: {e}", self.path.display()))
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        if let Some(left) = self.remove() {
+            crate::ui::error(&left);
+        }
     }
 }
 

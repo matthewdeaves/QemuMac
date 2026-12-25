@@ -730,13 +730,28 @@ fn hfs_support_hint() -> String {
     format!("\nThis kernel has no HFS support. On Ubuntu, add it with:\n  sudo apt install linux-modules-extra-{release}")
 }
 
-fn confirm_replace(name: &str, loses_fork: bool, replace: bool, yes: bool) -> Result<()> {
+/// The resource fork of the file that a copy would replace.
+#[derive(Clone, Copy)]
+enum Fork {
+    None,
+    There,
+    /// A mount on Linux shows only the data fork.
+    Unseen,
+}
+
+fn confirm_replace(name: &str, fork: Fork, replace: bool, yes: bool) -> Result<()> {
     // --yes answers questions, but never replaces a file.
-    let fork = if loses_fork {
-        " The one there has a resource fork, which would be lost."
-    } else {
-        ""
+    let fork = match fork {
+        Fork::None => "",
+        Fork::There => " The one there has a resource fork, which would be lost.",
+        Fork::Unseen => {
+            " A resource fork of the one there would be lost: a mounted disk does not show it."
+        }
     };
+    // --replace asks nothing, so it is said on its own.
+    if replace && !fork.is_empty() {
+        ui::info(fork.trim_start());
+    }
     let question =
         format!("'{name}' is already on the shared disk and is different.{fork} Replace it?");
     let agreed = replace || (!yes && ui::confirm(&question, false, false));
@@ -840,7 +855,14 @@ impl Session<'_> {
             if files::same_contents(file, &dest) {
                 return Ok(true);
             }
-            confirm_replace(name, false, replace, yes)?;
+            let fork = if !self.shared.host.macos {
+                Fork::Unseen
+            } else if has_resource_fork(&dest) {
+                Fork::There
+            } else {
+                Fork::None
+            };
+            confirm_replace(name, fork, replace, yes)?;
         }
         say_copying(file, name);
         let full = || "Could not copy the file to the shared disk (is it full?)".to_string();
@@ -884,6 +906,7 @@ impl Session<'_> {
             if !fork && same_as_on_disk(&escaped, file, name)? {
                 return Ok(true);
             }
+            let fork = if fork { Fork::There } else { Fork::None };
             confirm_replace(name, fork, replace, yes)?;
         }
         say_copying(file, name);
@@ -892,7 +915,12 @@ impl Session<'_> {
         let copied = hcopy("-r", file.as_os_str(), target.as_ref());
         if !matches!(copied, Ok(true)) {
             // A copy that did not finish.
-            capture("hdel", [&target]);
+            let removed = capture("hdel", [&target]).is_some_and(|o| o.ok());
+            if !removed && !matches!(Self::entry(target.as_ref()), Ok(Entry::None)) {
+                ui::error(&format!(
+                    "The unfinished copy could not be removed from the shared disk: {partial}"
+                ));
+            }
             copied?;
             crate::fail!("Could not copy the file to the shared disk (is it full?)");
         }

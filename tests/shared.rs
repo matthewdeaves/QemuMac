@@ -660,6 +660,24 @@ fn hfs_each_step_of_a_replacement_can_fail_without_loss() {
 }
 
 #[test]
+fn hfs_an_unfinished_copy_that_stays_is_named() {
+    let Some(s) = hfs_box() else { return };
+    s.file("x", "data");
+    let hcopy = s.text("tools/hcopy");
+    s.stub("hdel", "#!/bin/sh\nexit 1\n");
+    // Nothing was written, so nothing is left to name.
+    s.stub("hcopy", "#!/bin/sh\nexit 1\n");
+    s.run(&["shared", "put", "x"])
+        .failed("is it full?")
+        .never("could not be removed");
+    s.stub("hcopy", &format!("#!/bin/sh\n'{hcopy}' \"$@\"\nexit 1\n"));
+    s.run(&["shared", "put", "x"])
+        .failed("is it full?")
+        .says("could not be removed from the shared disk: .partial-");
+    assert!(released(&s));
+}
+
+#[test]
 fn hfs_accented_names_are_written_as_the_mac_writes_them() {
     let Some(s) = hfs_box() else { return };
     s.file("Café ƒ", "one");
@@ -900,13 +918,26 @@ fn a_file_is_replaced_only_on_a_yes() {
     for answer in ["n\n", "no\n", "\n", "yess\n", "x\n", "\x04"] {
         s.answered(answer, &["shared", "put", "f"])
             .says("Replace it? [y/N]")
+            // Linux cannot see whether the old file has a second fork.
+            .says("resource fork of the one there would be lost: a mounted disk does not show it. Replace it?")
             .failed("as it was");
         assert_eq!(s.read("mnt/f"), b"theirs", "{answer:?}");
     }
-    s.run(&["shared", "put", "f"]).failed("as it was");
+    s.run(&["shared", "put", "f"])
+        .failed("as it was")
+        .says("resource fork of the one there would be lost");
     assert_eq!(s.read("mnt/f"), b"theirs");
     s.answered("Yes\n", &["shared", "put", "f"]).ok();
     assert_eq!(s.read("mnt/f"), b"mine");
+    // --replace asks nothing, and says it all the same. A new file does not.
+    s.file("f", "newer");
+    s.run(&["shared", "put", "f", "--replace"])
+        .ok()
+        .says("resource fork of the one there would be lost");
+    s.file("new", "x");
+    s.run(&["shared", "put", "new", "--replace"])
+        .ok()
+        .never("would be lost");
 }
 
 /// hfsutils would otherwise rewrite the line ends of what it takes for text.

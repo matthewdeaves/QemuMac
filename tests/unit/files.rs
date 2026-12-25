@@ -88,3 +88,16 @@ fn the_head_of_a_file_and_bytes_in_hexadecimal() {
     assert_eq!(head(&file, 9).unwrap(), b"abc");
     assert_eq!(hex(&[0, 10, 255]), "000aff");
 }
+
+#[test]
+fn a_temporary_file_that_cannot_be_removed_is_named() {
+    let dir = Temp::folder(&std::env::temp_dir()).unwrap();
+    let temp = Temp::file(&dir.path).unwrap();
+    assert_eq!(temp.remove(), None);
+    // Gone already is as good as removed.
+    assert_eq!(temp.remove(), None);
+    // A folder in its place cannot be removed as a file.
+    fs::create_dir(&temp.path).unwrap();
+    let said = temp.remove().unwrap();
+    assert!(said.contains(&*temp.path.to_string_lossy()), "{said}");
+}
