@@ -372,9 +372,7 @@ fn sudo_log(s: &Sandbox) -> String {
 #[test]
 fn linux_mount_and_release() {
     let s = linux_box();
-    s.run(&["shared", "release"])
-        .ok()
-        .says("not currently mounted");
+    s.run(&["shared", "release"]).ok().says("not open");
     s.run(&["shared", "mount"])
         .ok()
         .says("read-write")
@@ -966,4 +964,22 @@ fn macos_a_file_with_a_resource_fork_is_not_put_without_it() {
     s.file("f", "data");
     fs::write(s.path("f").join("..namedfork/rsrc"), "resources").unwrap();
     s.run(&["shared", "put", "f"]).failed("has a resource fork");
+}
+
+#[test]
+fn a_disk_hfsutils_holds_is_busy_on_linux_too() {
+    let Some(mut s) = hfs_box() else { return };
+    s.os = "linux";
+    s.installed("p", &["ARCH=\"ppc\""]);
+    let disk = s.path(DISK);
+    hfs(&s, "hmount", &[disk.as_os_str()]);
+    s.run(&["run", "p"])
+        .ok()
+        .says("is NOT attached")
+        .never("shared0");
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"]).failed("not free");
+    s.run(&["shared", "release"]).ok().says("released");
+    assert!(released(&s));
+    s.run(&["run", "p"]).ok().says("shared0");
 }

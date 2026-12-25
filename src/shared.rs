@@ -393,21 +393,13 @@ impl<'a> Shared<'a> {
     pub fn release(&self) -> Result<()> {
         if self.host.macos {
             proc::require(&["humount"])?;
-            let volumes = hfs_volumes();
-            let ours = volumes.as_ref().ok().and_then(|v| {
-                v.iter()
-                    .find(|v| files::same_file(Path::new(&v.path), self.path()))
-            });
-            let Some(ours) = ours else {
-                if let Err(why) = &volumes {
-                    crate::fail!("Cannot tell what hfsutils has open. {why}");
-                }
-                if volumes.is_ok_and(|v| !v.is_empty()) {
-                    ui::info("Other hfsutils volumes are left as they are.");
-                }
-                ui::info("The shared disk is not open in hfsutils");
-                return Ok(());
-            };
+        }
+        let volumes = hfs_volumes();
+        let ours = volumes.as_ref().ok().and_then(|v| {
+            v.iter()
+                .find(|v| files::same_file(Path::new(&v.path), self.path()))
+        });
+        if let Some(ours) = ours {
             let _lock = self.lock()?;
             ui::info("Releasing shared disk");
             if !capture("humount", [&ours.path]).is_some_and(|o| o.ok()) {
@@ -415,24 +407,34 @@ impl<'a> Shared<'a> {
                     "Could not release the shared disk. Try again, or run humount yourself."
                 );
             }
+        } else if !self.host.macos && self.mounted() {
+            self.release_mount()?;
         } else {
-            if !self.mounted() {
-                ui::info("Shared disk not currently mounted");
-                return Ok(());
+            if let Err(why) = &volumes {
+                crate::fail!("Cannot tell what hfsutils has open. {why}");
             }
-            self.require_own_mount()?;
-            // Not while another command is copying to or from it.
-            let _lock = self.lock()?;
-            ui::info("Unmounting shared disk");
-            if !self.linux_umount() {
-                crate::fail!(
-                    "The shared disk is still mounted. Close any window, terminal or program using {} (cd out of it), then run again: {}",
-                    self.host.mount_point.display(),
-                    self.command("release")
-                );
+            if volumes.is_ok_and(|v| !v.is_empty()) {
+                ui::info("Other hfsutils volumes are left as they are.");
             }
+            ui::info("The shared disk is not open");
+            return Ok(());
         }
         ui::success("Shared disk released");
+        Ok(())
+    }
+
+    fn release_mount(&self) -> Result<()> {
+        self.require_own_mount()?;
+        // Not while another command is copying to or from it.
+        let _lock = self.lock()?;
+        ui::info("Unmounting shared disk");
+        if !self.linux_umount() {
+            crate::fail!(
+                "The shared disk is still mounted. Close any window, terminal or program using {} (cd out of it), then run again: {}",
+                self.host.mount_point.display(),
+                self.command("release")
+            );
+        }
         Ok(())
     }
 

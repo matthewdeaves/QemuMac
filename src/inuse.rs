@@ -97,14 +97,18 @@ pub fn hfs_volumes() -> Result<Vec<hfs::Open>, String> {
     hfs::open_volumes(&text).ok_or_else(unclear)
 }
 
-/// A macOS disk image attachment, or a volume hfsutils has open.
-fn attached_macos(disk: &Path) -> Use {
-    let volumes = hfs_volumes();
-    if let Ok(v) = &volumes {
-        if v.iter().any(|v| same_file(Path::new(&v.path), disk)) {
-            return Use::Busy;
-        }
+/// A volume hfsutils has open. It keeps no file open itself, and is the same
+/// on macOS and Linux.
+fn open_in_hfsutils(disk: &Path) -> Use {
+    match hfs_volumes() {
+        Ok(v) if v.iter().any(|v| same_file(Path::new(&v.path), disk)) => Use::Busy,
+        Ok(_) => Use::Free,
+        Err(why) => Use::Unknown(why),
     }
+}
+
+/// A macOS disk image attachment.
+fn attached_macos(disk: &Path) -> Use {
     let info = match which("hdiutil").and_then(|_| capture("hdiutil", ["info"])) {
         Some(o) if o.ok() => o.stdout,
         _ => return Use::Unknown("hdiutil could not list the attached images.".into()),
@@ -117,11 +121,9 @@ fn attached_macos(disk: &Path) -> Use {
                 .is_some_and(|(_, p)| same_file(Path::new(p), disk))
         });
     if attached {
-        return Use::Busy;
-    }
-    match volumes {
-        Ok(_) => Use::Free,
-        Err(why) => Use::Unknown(why),
+        Use::Busy
+    } else {
+        Use::Free
     }
 }
 
@@ -132,17 +134,17 @@ pub fn disk_use(host: &Host, disk: &Path) -> Use {
         Err(e) => return Use::Unknown(format!("Cannot look at {}: {e}", disk.display())),
         Ok(_) => return Use::Unknown(format!("{} is not a file.", disk.display())),
     }
-    let open = open_by_process(disk);
-    let held = if host.macos {
+    let attached = if host.macos {
         attached_macos(disk)
     } else {
         loop_attached(host, disk)
     };
-    match (open, held) {
-        (Use::Busy, _) | (_, Use::Busy) => Use::Busy,
-        (Use::Unknown(w), _) | (_, Use::Unknown(w)) => Use::Unknown(w),
-        _ => Use::Free,
+    let all = [open_by_process(disk), open_in_hfsutils(disk), attached];
+    if all.contains(&Use::Busy) {
+        return Use::Busy;
     }
+    let unknown = all.into_iter().find(|u| *u != Use::Free);
+    unknown.unwrap_or(Use::Free)
 }
 
 #[cfg(test)]
