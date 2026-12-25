@@ -547,10 +547,10 @@ fn quit_by_its_number_and_a_last_line_without_an_end() {
 #[test]
 fn what_an_item_takes_is_in_the_list_the_menu_and_before_the_download() {
     let s = Sandbox::new();
-    let myst = "Myst [68k Quadra, System 7 or later]";
+    let myst = "Myst [68k Quadra, System 7.0.1 or later]";
     s.run(&["list", "software"])
         .ok()
-        .says("\tMyst\t68k Quadra\tSystem 7 or later");
+        .says("\tMyst\t68k Quadra\tSystem 7.0.1 or later");
     let mut menu = String::new();
     for category in 1..=6 {
         menu += &s.typed(&format!("{category}\n"), &["download"]).err;
