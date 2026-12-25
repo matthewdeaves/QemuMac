@@ -1375,3 +1375,37 @@ fn hfs_a_file_without_a_resource_fork_is_not_said_to_have_one() {
         .never("resource fork of")
         .never("has a resource fork");
 }
+
+/// Comparing a large file takes long enough to be taken for a hang, and the
+/// first difference settles it.
+#[test]
+fn hfs_a_comparison_is_said_and_ends_at_the_first_difference() {
+    const COMPARING: &str = "Comparing 'f' (16 MB) with the one on the shared disk...";
+    let Some(s) = hfs_box() else { return };
+    File::create(s.path(DISK))
+        .unwrap()
+        .set_len(40 << 20)
+        .unwrap();
+    hfs(&s, "hformat", &[s.path(DISK).as_os_str()]);
+    hfs(&s, "humount", &[]);
+    s.file("f", vec![1u8; 16 << 20]);
+    s.run(&["shared", "put", "f"]).ok().never(COMPARING);
+    s.run(&["shared", "put", "f"])
+        .ok()
+        .says(COMPARING)
+        .says("already on the shared disk");
+    // What comes off the disk differs at once, and then takes for ever.
+    let real = s.text("tools/hcopy");
+    s.stub(
+        "hcopy",
+        &format!("#!/bin/sh\n[ \"$3\" = - ] || exec '{real}' \"$@\"\necho other\nexec sleep 60\n"),
+    );
+    let began = Instant::now();
+    s.run(&["shared", "put", "f"]).failed("Pass --replace");
+    assert!(began.elapsed() < Duration::from_secs(30));
+    // One that ends early with a complaint has not shown a difference.
+    s.stub("hcopy", "#!/bin/sh\nexit 1\n");
+    s.run(&["shared", "put", "f", "--replace"])
+        .failed("so it was left alone");
+    assert!(released(&s));
+}

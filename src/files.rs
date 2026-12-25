@@ -245,19 +245,39 @@ fn holds_no_data(file: &File) -> bool {
 
 /// The same bytes in both.
 pub fn same_contents(a: &Path, b: &Path) -> bool {
-    let (Ok(mut left), Ok(mut right)) = (File::open(a), File::open(b)) else {
+    let (Ok(a), Ok(b)) = (File::open(a), File::open(b)) else {
         return false;
     };
+    compare(a, b) == Compared::Same
+}
+
+/// What reading one stream beside another showed.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Compared {
+    Same,
+    /// A byte that is not in the other, or more bytes than it has.
+    Differ,
+    /// The first ended, or could not be read, with the other not at its end.
+    EndedEarly,
+}
+
+/// Stops at the first difference.
+pub fn compare(mut first: impl Read, mut other: impl Read) -> Compared {
     let (mut ours, mut theirs) = (vec![0; 1 << 16], vec![0; 1 << 16]);
     loop {
-        let Ok(n) = left.read(&mut ours) else {
-            return false;
+        let Ok(n) = first.read(&mut ours) else {
+            return Compared::EndedEarly;
         };
         if n == 0 {
-            return right.read(&mut theirs).is_ok_and(|more| more == 0);
+            let ended = other.read(&mut theirs).is_ok_and(|more| more == 0);
+            return if ended {
+                Compared::Same
+            } else {
+                Compared::EndedEarly
+            };
         }
-        if right.read_exact(&mut theirs[..n]).is_err() || ours[..n] != theirs[..n] {
-            return false;
+        if other.read_exact(&mut theirs[..n]).is_err() || ours[..n] != theirs[..n] {
+            return Compared::Differ;
         }
     }
 }

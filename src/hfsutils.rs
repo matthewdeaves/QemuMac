@@ -3,12 +3,13 @@
 //! means. So a command of ours gets a HOME of its own, and meets neither
 //! another of ours on another disk nor what you hold open yourself.
 
-use crate::fail::{Fail, Result};
-use crate::files::Temp;
+use crate::fail::{Context, Fail, Result};
+use crate::files::{self, Compared, Temp};
 use crate::hfs::{self, Entry};
 use crate::proc::{self, Output};
 use std::ffi::OsStr;
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 pub struct Hfsutils {
     /// Ours, with its own ~/.hcwd; None for yours.
@@ -48,6 +49,41 @@ impl Hfsutils {
     /// `mode`: -r for the data fork alone, -m for MacBinary.
     pub fn copy(&self, mode: &str, from: &OsStr, to: &OsStr) -> Result<bool> {
         Ok(proc::run(self.command("hcopy").arg(mode).arg(from).arg(to))?.success())
+    }
+
+    /// Whether the file `path` on the disk holds what `file` holds, compared
+    /// as hcopy writes it out, so that the first difference ends it. None
+    /// when it could not be read.
+    pub fn holds(&self, path: &OsStr, file: &Path) -> Result<Option<bool>> {
+        let mut child = self
+            .command("hcopy")
+            .arg("-r")
+            .arg(path)
+            .arg("-")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .context(|| "Could not run hcopy".into())?;
+        let ours = std::fs::File::open(file);
+        let compared = child
+            .stdout
+            .take()
+            .zip(ours.ok())
+            .map_or(Compared::EndedEarly, |(theirs, ours)| {
+                files::compare(theirs, ours)
+            });
+        // Nothing more is wanted of it. One that stopped by itself has to have
+        // ended well to be believed.
+        if compared != Compared::EndedEarly {
+            let _ = child.kill();
+        }
+        let status = child.wait().context(|| "Could not wait for hcopy".into())?;
+        proc::check_interrupt()?;
+        Ok(match compared {
+            Compared::Differ => Some(false),
+            _ if !status.success() && compared == Compared::EndedEarly => None,
+            compared => Some(compared == Compared::Same),
+        })
     }
 
     /// File, folder or nothing under that name.

@@ -777,13 +777,17 @@ fn unescape(field: &str) -> String {
 
 /// A copy that takes seconds is said first, so that it is not taken for a
 /// hang and interrupted.
-fn say_copying(file: &Path, name: &str) {
+fn say_of_large(file: &Path, doing: impl Fn(u64) -> String) {
     const LARGE: u64 = 16 << 20;
     if let Some(size) = fs::metadata(file).ok().map(|m| m.len()) {
         if size >= LARGE {
-            ui::info(&format!("Copying '{name}' ({} MB)...", size >> 20));
+            ui::info(&doing(size >> 20));
         }
     }
+}
+
+fn say_copying(file: &Path, name: &str) {
+    say_of_large(file, |mb| format!("Copying '{name}' ({mb} MB)..."));
 }
 
 /// `qemumac shared <what>` for this disk, as the user has to type it.
@@ -805,12 +809,15 @@ fn sudo<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<std::process::ExitStatu
 
 /// Whether the disk's file `escaped` already holds what `file` holds.
 fn same_as_on_disk(hfs: &Hfsutils, escaped: &OsStr, file: &Path, name: &str) -> Result<bool> {
-    let temp = Temp::folder(&std::env::temp_dir())?;
-    let old = temp.path.join("old");
-    if !hfs.copy("-r", escaped, old.as_os_str())? {
-        crate::fail!("Could not read '{name}' on the shared disk, so it was left alone");
+    say_of_large(file, |mb| {
+        format!("Comparing '{name}' ({mb} MB) with the one on the shared disk...")
+    });
+    match hfs.holds(escaped, file)? {
+        Some(same) => Ok(same),
+        None => Err(Fail::new(format!(
+            "Could not read '{name}' on the shared disk, so it was left alone"
+        ))),
     }
-    Ok(files::same_contents(file, &old))
 }
 
 /// What to install when the kernel cannot mount HFS.
@@ -951,8 +958,17 @@ impl Session<'_> {
         let free = fetch::free_bytes(&self.shared.host.mount_point);
         // The link itself, not what it points at: the rename replaces the link.
         let there = fs::symlink_metadata(&dest).ok();
-        if there.as_ref().is_some_and(fs::Metadata::is_file) && files::same_contents(file, &dest) {
-            return Ok(true);
+        // Another length is another file, with nothing to read.
+        if there
+            .as_ref()
+            .is_some_and(|m| m.is_file() && m.len() == size)
+        {
+            say_of_large(file, |mb| {
+                format!("Comparing '{name}' ({mb} MB) with the one on the shared disk...")
+            });
+            if files::same_contents(file, &dest) {
+                return Ok(true);
+            }
         }
         require_room(name, size, free, there.as_ref().map(fs::Metadata::len))?;
         if there.is_some() {
