@@ -289,6 +289,31 @@ fn no_build_info_is_written_when_the_commit_cannot_be_read() {
     assert!(!s.exists("no-qemu/BUILD_INFO"));
 }
 
+/// Linux needs lsof to tell whether a disk is in use; macOS ships it.
+#[test]
+fn a_linux_installation_without_lsof_is_not_reported_as_complete() {
+    for os in ["linux", "macos"] {
+        let s = box_with_tools(os, STABLE);
+        fs::remove_file(s.path("tools/lsof")).unwrap();
+        let ran = s.run(&["install", "--method", "packages", "-y"]);
+        if os == "linux" {
+            ran.failed("Missing lsof");
+        } else {
+            ran.never("Missing lsof");
+        }
+    }
+}
+
+/// With the method on the command line there is no menu to go back to.
+#[test]
+fn where_to_install_offers_no_way_back_to_a_menu_never_shown() {
+    let s = box_with_tools("linux", STABLE);
+    s.typed("3\n", &["install", "--method", "stable"])
+        .ok()
+        .says("Exiting");
+    assert!(!log(&s).contains("configure"));
+}
+
 #[test]
 fn menus_and_an_old_qemu() {
     let s = box_with_tools("linux", STABLE);
