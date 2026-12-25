@@ -259,6 +259,41 @@ fn a_new_config_holds_what_its_machine_has() {
 }
 
 #[test]
+fn doctor_says_once_whether_a_window_can_be_opened() {
+    let s = Sandbox::new();
+    for tool in ["sudo", "mount", "umount", "mountpoint"] {
+        s.stub(tool, "#!/bin/sh\nexit 0\n");
+    }
+    s.run(&["doctor"])
+        .ok()
+        .never("desktop session")
+        .never("cannot open a window");
+    s.run_env(&[("QEMU_STUB_DISPLAYS", "gtk")], &["doctor"])
+        .failed("does not list sdl")
+        .says("1 problem. Next: run: ");
+    // Where it is run from is no fault of the setup.
+    let away = s.run_env(&[("DISPLAY", "")], &["doctor"]).ok();
+    assert_eq!(
+        away.out.matches("no desktop session").count(),
+        1,
+        "{}",
+        away.out
+    );
+}
+
+/// qemu-img makes the same disks at any age; an emulator does not.
+#[test]
+fn doctor_calls_an_old_emulator_old_and_not_an_old_qemu_img() {
+    let s = Sandbox::new();
+    s.stub("qemu-img", "#!/bin/sh\necho 'qemu-img version 7.0.0'\n");
+    s.run(&["doctor"]).says("ok      qemu-img 7.0.0");
+    s.run_env(&[("QEMU_STUB_VERSION", "7.0.0")], &["doctor"])
+        .failed("old     qemu-system-ppc 7.0.0")
+        .says("old     qemu-system-m68k 7.0.0")
+        .says("ok      qemu-img 7.0.0");
+}
+
+#[test]
 fn doctor_ends_with_a_verdict_and_the_next_step() {
     let s = Sandbox::new();
     for tool in ["sudo", "mount", "umount", "mountpoint"] {
