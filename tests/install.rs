@@ -339,7 +339,7 @@ fn a_linux_installation_without_lsof_is_not_reported_as_complete() {
         fs::remove_file(s.path("tools/lsof")).unwrap();
         let ran = s.run(&["install", "--method", "packages", "-y"]);
         if os == "linux" {
-            ran.failed("Missing lsof");
+            ran.failed("Missing lsof").never("Error: \n");
         } else {
             ran.never("Missing lsof");
         }

@@ -87,7 +87,8 @@ fn hfs_put_list_get() {
     s.run(&["shared", "put", "Read Me"])
         .ok()
         .says("already on the shared disk");
-    s.run(&["shared", "list"]).ok().says("Read Me");
+    // One name to a line.
+    s.run(&["shared", "list"]).ok().says("Read Me\n");
     fs::remove_file(s.path("Read Me")).unwrap();
     s.run(&["shared", "get", "Read Me"]).ok();
     assert_eq!(s.read("Read Me"), b"one");
@@ -920,6 +921,8 @@ fn a_file_is_replaced_only_on_a_yes() {
             .says("Replace it? [y/N]")
             // Linux cannot see whether the old file has a second fork.
             .says("resource fork of the one there would be lost: a mounted disk does not show it. Replace it?")
+            // The fork is part of the question, not a line before it.
+            .never("Info: A resource fork")
             .failed("as it was");
         assert_eq!(s.read("mnt/f"), b"theirs", "{answer:?}");
     }
@@ -937,7 +940,8 @@ fn a_file_is_replaced_only_on_a_yes() {
     s.file("new", "x");
     s.run(&["shared", "put", "new", "--replace"])
         .ok()
-        .never("would be lost");
+        .never("would be lost")
+        .never("Info: \n");
 }
 
 /// hfsutils would otherwise rewrite the line ends of what it takes for text.

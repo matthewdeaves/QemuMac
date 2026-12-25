@@ -470,3 +470,29 @@ fn a_download_larger_than_the_free_space_is_not_started() {
         assert!(!ran.err.contains("fetched"), "{}", ran.err);
     }
 }
+
+/// Without a terminal, a download of 100 MB or more needs --yes; a smaller one
+/// does not.
+#[test]
+fn only_a_large_download_to_the_shared_disk_needs_a_yes_without_a_terminal() {
+    let s = Sandbox::new();
+    let mut hfs = vec![0u8; 8192];
+    hfs[1024..1026].copy_from_slice(b"BD");
+    hfs[1044..1048].copy_from_slice(&u32::MAX.to_be_bytes());
+    hfs[1058..1060].copy_from_slice(&u16::MAX.to_be_bytes());
+    s.file("home/shared/shared-disk.img", hfs);
+    let json = format!(
+        r#"{{"cds":{{"t":{{"filename":"App","url":"file:///x","md5":"{GOOD}","delivery":"shared"}}}}}}"#
+    );
+    s.file("home/iso/custom-software.json", json);
+    for (size, asks) in [(100 << 20, true), ((100 << 20) - 1, false)] {
+        s.stub(
+            "curl",
+            &format!("#!/bin/sh\ncase $1 in -sIL) echo 'Content-Length: {size}'; exit 0 ;; esac\necho fetched >&2; exit 96\n"),
+        );
+        let ran = s.run(&["download", "t"]);
+        let ran = ran.failed("");
+        assert_eq!(ran.err.contains("Nothing downloaded"), asks, "{}", ran.err);
+        assert_eq!(ran.err.contains("fetched"), !asks, "{}", ran.err);
+    }
+}
