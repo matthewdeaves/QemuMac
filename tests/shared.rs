@@ -1081,3 +1081,20 @@ fn a_disk_hfsutils_holds_is_busy_on_linux_too() {
     assert!(released(&s));
     s.run(&["run", "p"]).ok().says("shared0");
 }
+
+#[test]
+fn a_download_onto_the_shared_disk_says_what_to_do_next() {
+    let Some(s) = hfs_box() else { return };
+    s.file("src", "payload");
+    s.file(
+        "home/iso/custom-software.json",
+        format!(
+            r#"{{"cds":{{"t":{{"filename":"App","url":"file://{}","md5":null,"delivery":"shared"}}}}}}"#,
+            s.text("src")
+        ),
+    );
+    s.run(&["download", "t", "-y"])
+        .ok()
+        .says("Copied to the shared disk: App")
+        .says("Next: start a VM and open it on the shared disk.");
+}

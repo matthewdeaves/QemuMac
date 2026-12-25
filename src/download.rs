@@ -50,7 +50,9 @@ fn to_shared_disk(host: &Host, o: &Options, item: Checked) -> Result<()> {
     fetch::require_room(&std::env::temp_dir(), size)?;
     let temp = Temp::file(&std::env::temp_dir())?;
     fetch::to_file(&item.url, &item.md5, &temp.path)?;
-    shared.put(&temp.path, &item.filename, o.replace, o.yes)
+    shared.put(&temp.path, &item.filename, o.replace, o.yes)?;
+    ui::info("Next: start a VM and open it on the shared disk.");
+    Ok(())
 }
 
 fn to_folder(o: &Options, item: Checked) -> Result<()> {
