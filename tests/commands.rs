@@ -191,13 +191,18 @@ fn only_macos_cannot_do_without_hfsutils() {
     }
 }
 
+/// What doctor looks for on Linux beyond what every sandbox has.
+fn mounting_tools(s: &Sandbox) {
+    for tool in ["sudo", "mount", "umount", "mountpoint"] {
+        s.stub(tool, "#!/bin/sh\n");
+    }
+}
+
 /// The last line says what to do next, and nothing that is not so.
 #[test]
 fn the_last_line_of_doctor_is_true() {
     let s = Sandbox::new();
-    for tool in ["sudo", "mount", "umount", "mountpoint"] {
-        s.stub(tool, "#!/bin/sh\n");
-    }
+    mounting_tools(&s);
     s.vm("a", &["ARCH=\"ppc\""]);
     s.run(&["doctor"]).says("All is ready. Next: ").says(" run");
     s.run_env(&[("DISPLAY", "")], &["doctor"])
@@ -258,10 +263,19 @@ fn the_shipped_radeon_firmware_is_what_its_list_says() {
 fn the_url_check_fails_only_for_a_gone_address() {
     let s = Sandbox::new();
     s.stub("jq", "#!/bin/sh\necho http://example.invalid/a\n");
-    let script = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/ci/check-database-urls.sh"
-    );
+    let passes_the_check = |s: &Sandbox| {
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/ci/check-database-urls.sh"
+        );
+        std::process::Command::new("bash")
+            .arg(script)
+            .env("PATH", s.search_path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
     for (answer, passes) in [
         ("200", true),
         ("500", true),
@@ -270,32 +284,17 @@ fn the_url_check_fails_only_for_a_gone_address() {
         ("410", false),
     ] {
         s.stub("curl", &format!("#!/bin/sh\necho {answer}\n"));
-        let out = std::process::Command::new("bash")
-            .arg(script)
-            .env("PATH", s.search_path())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.success(), passes, "{answer}");
+        assert_eq!(passes_the_check(&s), passes, "{answer}");
     }
     // FTP has no 404: curl's exit status says a file is not there.
     s.stub("jq", "#!/bin/sh\necho ftp://example.invalid/a\n");
     for (status, passes) in [(0, true), (7, true), (9, false), (78, false)] {
         s.stub("curl", &format!("#!/bin/sh\necho 000\nexit {status}\n"));
-        let out = std::process::Command::new("bash")
-            .arg(script)
-            .env("PATH", s.search_path())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.success(), passes, "exit {status}");
+        assert_eq!(passes_the_check(&s), passes, "exit {status}");
     }
     // A database jq cannot read is no pass.
     s.stub("jq", "#!/bin/sh\nexit 4\n");
-    let out = std::process::Command::new("bash")
-        .arg(script)
-        .env("PATH", s.search_path())
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
+    assert!(!passes_the_check(&s));
 }
 
 /// Every name in the list is one that run takes, and new makes no other.
@@ -354,9 +353,7 @@ fn a_new_config_holds_what_its_machine_has() {
 #[test]
 fn doctor_says_once_whether_a_window_can_be_opened() {
     let s = Sandbox::new();
-    for tool in ["sudo", "mount", "umount", "mountpoint"] {
-        s.stub(tool, "#!/bin/sh\nexit 0\n");
-    }
+    mounting_tools(&s);
     s.run(&["doctor"])
         .ok()
         .never("desktop session")
@@ -389,9 +386,7 @@ fn doctor_calls_an_old_emulator_old_and_not_an_old_qemu_img() {
 #[test]
 fn doctor_ends_with_a_verdict_and_the_next_step() {
     let s = Sandbox::new();
-    for tool in ["sudo", "mount", "umount", "mountpoint"] {
-        s.stub(tool, "#!/bin/sh\nexit 0\n");
-    }
+    mounting_tools(&s);
     s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["doctor"])
         .ok()
         .says("All is ready. Next: ")
@@ -416,9 +411,7 @@ fn doctor_ends_with_a_verdict_and_the_next_step() {
 #[test]
 fn doctor_on_a_healthy_install_is_ready_with_the_shipped_vms() {
     let s = Sandbox::new();
-    for tool in ["sudo", "mount", "umount", "mountpoint"] {
-        s.stub(tool, "#!/bin/sh\nexit 0\n");
-    }
+    mounting_tools(&s);
     s.run_env(&[("QEMU_STUB_NO_RADEON", "1")], &["list"]).ok();
     std::fs::remove_dir(s.path("home/vms")).unwrap();
     s.run(&["list"]).ok();
