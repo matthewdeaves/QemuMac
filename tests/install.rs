@@ -2,7 +2,7 @@
 //! installed and nothing is asked of the network.
 
 mod common;
-use common::Sandbox;
+use common::{program, Sandbox};
 use std::fs;
 
 /// Each stand-in notes its arguments. git "downloads" a source folder with a
@@ -72,19 +72,14 @@ fn brew_reads_nothing_from_the_terminal() {
 #[test]
 fn a_macos_build_uses_the_systems_own_tools_first() {
     let s = box_with_tools("macos", RADEON);
-    s.file(
-        "system-bin/make",
-        format!(
+    program(
+        &s.path("system-bin/make"),
+        &format!(
             "#!/bin/sh\necho \"apple-make $*\" >> '{}'\nexec '{}' \"$@\"\n",
             s.text("log"),
             s.text("bin/make")
         ),
     );
-    std::fs::set_permissions(
-        s.path("system-bin/make"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
     s.run(&[
         "install",
         "--method",
@@ -502,13 +497,8 @@ fn packages_on_ubuntu_without_sudo_say_how_to_get_it() {
 #[test]
 fn a_broken_local_build_is_judged_and_the_way_out_is_said() {
     let s = box_with_tools("linux", STABLE);
-    s.file(
-        "no-qemu/bin/qemu-system-ppc",
-        "#!/bin/sh\necho libgone >&2\nexit 127\n",
-    );
     let ppc = s.path("no-qemu/bin/qemu-system-ppc");
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(&ppc, mode).unwrap();
+    program(&ppc, "#!/bin/sh\necho libgone >&2\nexit 127\n");
     let said = "local build in ";
     s.run(&["install", "--method", "packages", "-y"])
         .failed("Installation is incomplete")

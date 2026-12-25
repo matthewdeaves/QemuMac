@@ -9,7 +9,6 @@
 use std::fs;
 use std::io::Write;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -99,16 +98,13 @@ pub fn find(tool: &str) -> Option<PathBuf> {
 }
 
 fn link_tools(into: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
     for tool in TOOLS.iter().chain(&NEEDED).chain(&OPTIONAL) {
         match find(tool) {
             // macOS's shasum is a script that looks for its other half beside
             // the name it was run by, so it is run by its own, not by a link's.
             Some(real) if *tool == "shasum" => {
                 let script = format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display());
-                let wrapper = into.join(tool);
-                std::fs::write(&wrapper, script).unwrap();
-                std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+                program(&into.join(tool), &script);
             }
             Some(real) => std::os::unix::fs::symlink(real, into.join(tool)).unwrap(),
             None => assert!(
@@ -117,6 +113,34 @@ fn link_tools(into: &std::path::Path) {
             ),
         }
     }
+}
+
+/// Write a script that is about to be run. Another process writes it: while
+/// this one has a file open for writing, a test on another thread can start a
+/// child that holds it too, and the script then "is busy" when it is run.
+pub fn program(path: &std::path::Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = writer.stdin.take().unwrap();
+    pipe.write_all(script.as_bytes()).unwrap();
+    drop(pipe);
+    assert!(writer.wait().unwrap().success(), "{}", path.display());
+}
+
+/// Copy a program that is about to be run, by another process for the same
+/// reason.
+pub fn copy_program(from: impl AsRef<std::path::Path>, to: impl AsRef<std::path::Path>) {
+    let copied = Command::new("cp")
+        .arg("-p")
+        .args([from.as_ref(), to.as_ref()])
+        .status()
+        .unwrap();
+    assert!(copied.success(), "{}", to.as_ref().display());
 }
 
 pub struct Sandbox {
@@ -275,9 +299,7 @@ impl Sandbox {
     }
 
     pub fn stub(&self, name: &str, script: &str) {
-        let path = self.path("bin").join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        program(&self.path("bin").join(name), script);
     }
 
     /// A qcow2 image holding this; with nothing, a blank one.

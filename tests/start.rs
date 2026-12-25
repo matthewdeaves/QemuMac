@@ -1,7 +1,7 @@
 //! `run`: what is checked, what is written, and what QEMU is given.
 
 mod common;
-use common::Sandbox;
+use common::{copy_program, Sandbox};
 use std::fs;
 
 const PPC: &str = "ARCH=\"ppc\"";
@@ -335,7 +335,7 @@ fn a_local_build_is_preferred() {
     s.installed("p", &[PPC]);
     fs::create_dir_all(s.path("no-qemu/bin")).unwrap();
     for tool in ["qemu-system-ppc", "qemu-img"] {
-        fs::copy(s.path("bin").join(tool), s.path("no-qemu/bin").join(tool)).unwrap();
+        copy_program(s.path("bin").join(tool), s.path("no-qemu/bin").join(tool));
     }
     s.run(&["run", "p"]).ok().says("Using the local QEMU build");
 }
@@ -1017,7 +1017,7 @@ fn nothing_is_made_of_a_home_that_is_not_set() {
     // An installed program's folder is ~/QemuMac: with no HOME there is none.
     let bin = s.path("opt/bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_qemumac"), bin.join("qemumac")).unwrap();
+    copy_program(env!("CARGO_BIN_EXE_qemumac"), bin.join("qemumac"));
     let out = std::process::Command::new(bin.join("qemumac"))
         .arg("list")
         .env_clear()
