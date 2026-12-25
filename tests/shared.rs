@@ -9,6 +9,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -1249,4 +1250,56 @@ fn hfs_several_files_are_put_and_a_refusal_names_the_ones_left() {
         .says("Not copied: absent f");
     s.run(&["shared", "list"]).ok().says(" e");
     assert!(released(&s));
+}
+
+#[test]
+fn linux_a_link_that_leads_nowhere_is_not_replaced_unasked() {
+    let s = linux_box();
+    fs::create_dir(s.path("mnt")).unwrap();
+    std::os::unix::fs::symlink("/nowhere", s.path("mnt/link")).unwrap();
+    s.file("link", "x");
+    s.run(&["shared", "put", "link"]).failed("Pass --replace");
+    assert_eq!(
+        fs::read_link(s.path("mnt/link")).unwrap(),
+        Path::new("/nowhere")
+    );
+    s.run(&["shared", "put", "link", "--replace"]).ok();
+    assert_eq!(s.read("mnt/link"), b"x");
+}
+
+/// losetup -P gives each partition a device of its own.
+#[test]
+fn linux_a_partition_of_the_disk_is_the_disk() {
+    let s = linux_box();
+    fs::create_dir(s.path("mnt")).unwrap();
+    fs::create_dir_all(s.path("sys/loop10/loop")).unwrap();
+    let disk = s.path(DISK).display().to_string();
+    s.file("sys/loop10/loop/backing_file", format!("{disk}\n"));
+    s.file("mounted", "");
+    let mnt = s.path("mnt").display().to_string();
+    s.file("table", format!("/dev/loop10p2 {mnt} hfsplus rw 0 0\n"));
+    s.file("mnt/there", "x");
+    s.run(&["shared", "list"]).ok().says("there");
+}
+
+/// A file of this name on the disk is somebody's, whatever it looks like.
+#[test]
+fn hfs_the_name_of_a_copy_in_the_making_is_nobodys_file() {
+    let Some(s) = hfs_box() else { return };
+    let tool = env!("CARGO_BIN_EXE_qemumac");
+    let disk = s.path(DISK).display().to_string();
+    // exec keeps the process number.
+    let line = format!(
+        "echo theirs > t && hmount '{disk}' >/dev/null && hcopy t :.partial-$$ && humount && echo ours > f && exec '{tool}' shared put f"
+    );
+    s.shell(&line).ok();
+    hfs(&s, "hmount", &[s.path(DISK).as_os_str()]);
+    let listed = std::process::Command::new("hls")
+        .arg("-a")
+        .env("HOME", s.path("user"))
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(listed.contains(".partial-"), "{listed}");
+    hfs(&s, "humount", &[]);
 }

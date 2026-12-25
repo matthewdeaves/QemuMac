@@ -288,7 +288,12 @@ impl<'a> Shared<'a> {
         else {
             return Some(false);
         };
-        let file = self.host.sys_block.join(device).join("loop/backing_file");
+        // loop0p2 is a partition of loop0, which knows the file.
+        let whole = match device["loop".len()..].split_once('p') {
+            Some((number, _)) => &device[.."loop".len() + number.len()],
+            None => device,
+        };
+        let file = self.host.sys_block.join(whole).join("loop/backing_file");
         let backing = fs::read_to_string(file).ok()?;
         let backing = backing.trim_end_matches('\n');
         (!backing.is_empty()).then(|| files::same_file(Path::new(backing), self.path()))
@@ -942,12 +947,13 @@ impl Session<'_> {
         }
         let size = fs::metadata(file).map_or(0, |m| m.len());
         let free = fetch::free_bytes(&self.shared.host.mount_point);
-        let old = fs::metadata(&dest).map(|m| m.len()).ok();
-        if old.is_some() && files::same_contents(file, &dest) {
+        // The link itself, not what it points at: the rename replaces the link.
+        let there = fs::symlink_metadata(&dest).ok();
+        if there.as_ref().is_some_and(fs::Metadata::is_file) && files::same_contents(file, &dest) {
             return Ok(true);
         }
-        require_room(name, size, free, old)?;
-        if old.is_some() {
+        require_room(name, size, free, there.as_ref().map(fs::Metadata::len))?;
+        if there.is_some() {
             let fork = if !self.shared.host.macos {
                 Fork::Unseen
             } else if has_resource_fork(&dest) {
@@ -981,7 +987,7 @@ impl Session<'_> {
         let free = self.shared.road().1.and_then(|v| hfs::free_bytes(&v.start));
         if there == Entry::File {
             let (resource, data) = self.hfs.fork_sizes(&escaped)?;
-            if resource == 0 && same_as_on_disk(&self.hfs, &escaped, file, name)? {
+            if resource == 0 && data == size && same_as_on_disk(&self.hfs, &escaped, file, name)? {
                 return Ok(true);
             }
             require_room(name, size, free, Some(resource + data))?;
@@ -995,7 +1001,8 @@ impl Session<'_> {
             require_room(name, size, free, None)?;
         }
         say_copying(file, name);
-        let partial = format!(".partial-{}", std::process::id());
+        // Random, so that it is no file of anybody's.
+        let partial = format!(".partial-{}", files::hex(&files::random_bytes::<6>()?));
         let target = format!(":{partial}");
         let copied = self.hfs.copy("-r", file.as_os_str(), target.as_ref());
         if !matches!(copied, Ok(true)) {
