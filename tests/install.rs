@@ -358,7 +358,10 @@ fn a_branch_or_tag_of_your_own_is_built_without_the_pin() {
 #[test]
 fn an_optional_package_that_fails_does_not_end_the_build() {
     let s = box_with_tools("linux", STABLE);
-    s.stub("sudo", "#!/bin/sh\n[ \"$1\" = apt-get ] && exec \"$@\"\nexit 0\n");
+    s.stub(
+        "sudo",
+        "#!/bin/sh\n[ \"$1\" = apt-get ] && exec \"$@\"\nexit 0\n",
+    );
     let apt = format!(
         "#!/bin/sh\necho \"apt-get $*\" >> '{}'\ncase \"$*\" in *libgnutls28-dev*) exit 100 ;; esac\n",
         s.text("log")
