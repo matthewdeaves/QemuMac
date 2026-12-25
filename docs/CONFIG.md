@@ -48,8 +48,8 @@ its own and keeps it. QEMU's monitor socket is `<HD_IMAGE>.sock`.
 
 The host tools work on `shared/shared-disk.img` unless told otherwise. For a VM with its
 own `SHARED_DISK`, name that file with `--disk` (or in the `SHARED_DISK` environment
-variable). Unlike a path in a config, a relative path there is taken from the folder you
-are in:
+variable). A relative path you type, or set in your shell, is taken from the folder you are
+in; one written in a config file is taken from the QemuMac folder:
 
 ```bash
 ./qemumac shared mount --disk vms/my_mac/shared.img

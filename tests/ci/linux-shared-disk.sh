@@ -21,7 +21,8 @@ require_os Linux
 # A disk and mount point of this test's own, inside the copy of the repo.
 DISK="shared/ci-disk.img"
 MOUNT_POINT="$CI_REPO_ROOT/mnt"
-export SHARED_DISK="$DISK" QEMUMAC_MOUNT_POINT="$MOUNT_POINT"
+# Absolute: one command below is run from another folder.
+export SHARED_DISK="$CI_REPO_ROOT/$DISK" QEMUMAC_MOUNT_POINT="$MOUNT_POINT"
 
 cleanup() {
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
