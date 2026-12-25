@@ -85,4 +85,39 @@ else
     warn "only a placeholder ROM is available - guest execution was NOT verified"
 fi
 
+step "A disk image attached to the host is left alone"
+# hdiutil attaches and lists a real image here; the tests only stub it.
+img="$CI_REPO_ROOT/attached.dmg"
+hdiutil create -size 20m -fs HFS+ -volname CITEST -layout NONE "$img" >/dev/null
+dev=$(hdiutil attach -nomount "$img" | awk 'NR == 1 { print $1 }')
+before=$(shasum "$img")
+if out=$("$QEMUMAC" shared put "$QEMUMAC" --disk "$img" --yes </dev/null 2>&1); then
+    printf '%s\n' "$out"
+    fail "shared put wrote to an attached image"
+fi
+grep -q "The shared disk is not free" <<<"$out" \
+    || { printf '%s\n' "$out"; fail "shared put gave another reason"; }
+# A QEMU that answers the probes and, told to start, only says with what.
+rec=$(mktemp -d)
+mkdir -p "$rec/bin" vms/ci_attached
+ln -s "$(command -v qemu-img)" "$rec/bin/qemu-img"
+cat > "$rec/bin/qemu-system-ppc" <<WRAP
+#!/usr/bin/env bash
+[[ " \$* " == *" -monitor "* ]] || exec "$(command -v qemu-system-ppc)" "\$@"
+echo "STARTED: \$*"
+WRAP
+chmod +x "$rec/bin/qemu-system-ppc"
+printf 'ARCH="ppc"\nHD_SIZE="512M"\nHD_IMAGE="vms/ci_attached/hdd.qcow2"\nSHARED_DISK="%s"\n' \
+    "$img" > vms/ci_attached/ci_attached.conf
+out=$(QEMUMAC_QEMU_INSTALL_DIR="$rec" "$QEMUMAC" run ci_attached --yes </dev/null 2>&1) \
+    || { printf '%s\n' "$out"; fail "qemumac run did not start the VM"; }
+grep -q "is NOT attached" <<<"$out" \
+    || { printf '%s\n' "$out"; fail "qemumac run took an attached image"; }
+if grep "^STARTED:" <<<"$out" | grep -qF "$img"; then
+    fail "QEMU was handed the attached image"
+fi
+grep -q "^STARTED:" <<<"$out" || fail "QEMU was not started"
+[[ "$(shasum "$img")" == "$before" ]] || fail "the attached image changed"
+hdiutil detach "$dev" >/dev/null
+
 printf '\nmacOS integration: OK\n'

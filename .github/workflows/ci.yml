@@ -128,7 +128,7 @@ jobs:
   release-binaries:
     name: Release binary (${{ matrix.name }})
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [lint, test]
+    needs: [lint, test, install-linux, linux-shared-disk, install-macos]
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -157,11 +157,19 @@ jobs:
           lipo -create -output qemumac \
             target/x86_64-apple-darwin/release/qemumac \
             target/aarch64-apple-darwin/release/qemumac
+      - name: Pack, then run what was packed
+        run: |
+          tar -czf "qemumac-${{ matrix.name }}.tar.gz" qemumac LICENSE
+          unpacked=$(mktemp -d)
+          tar -xzf "qemumac-${{ matrix.name }}.tar.gz" -C "$unpacked"
+          [ "$("$unpacked/qemumac" --version)" = "qemumac ${GITHUB_REF_NAME#v}" ]
+          "$unpacked/qemumac" list software > "$unpacked/list"
+          grep -q '^macos922' "$unpacked/list"
+          if [ "$RUNNER_OS" = macOS ]; then lipo "$unpacked/qemumac" -verify_arch x86_64 arm64; fi
       - name: Attach to a draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tar -czf "qemumac-${{ matrix.name }}.tar.gz" qemumac LICENSE
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
           gh release upload "$GITHUB_REF_NAME" "qemumac-${{ matrix.name }}.tar.gz" --clobber
