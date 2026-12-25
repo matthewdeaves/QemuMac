@@ -186,7 +186,7 @@ fn a_first_run_downloads_the_default_installer_and_boots_it() {
         ran.out
     );
     ran.says("First boot")
-        .says("Disk Utility and erase the hard disk");
+        .says("Disk Utility and initialise the hard disk");
     let isos: Vec<String> = s
         .names("home/iso")
         .into_iter()
@@ -561,6 +561,24 @@ fn a_disk_size_that_cannot_be_made_is_named_and_leaves_nothing() {
     s.run(&["run", "big"]).failed("HD_SIZE").says("too large");
     assert!(!s.exists("home/shared/shared-disk.img"));
     assert!(!s.exists("home/vms/big/hdd.qcow2"));
+}
+
+/// The shared disk is made after the hard disk and before it is put in place:
+/// a blank hard disk left by a failed start would keep the size it was made at.
+#[test]
+fn a_shared_disk_that_cannot_be_made_leaves_no_hard_disk() {
+    let s = Sandbox::new();
+    s.vm("t", &[PPC]);
+    s.stub(
+        "qemu-img",
+        "#!/bin/sh\ncase \"$1 $3\" in \"create raw\") echo disk full >&2; exit 1 ;; create*) echo made > \"$4\" ;; esac\n",
+    );
+    s.file("home/shared/.keep", "");
+    s.run(&["run", "t"])
+        .failed("SHARED_DISK_SIZE")
+        .says("disk full");
+    assert!(!s.exists("home/shared/shared-disk.img"));
+    assert_eq!(s.names("home/vms/t"), ["hdd.qcow2.qemumac.lock", "t.conf"]);
 }
 
 /// A VM that is up holds its own port, so it is asked about first.

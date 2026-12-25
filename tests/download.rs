@@ -180,7 +180,7 @@ fn onto_the_shared_disk_it_is_checked_first() {
     s.run(&["download", "t", "-y"])
         .failed("Shared disk not found");
     s.file("home/shared/shared-disk.img", vec![0u8; 8192]);
-    s.run(&["download", "t", "-y"]).failed("not formatted");
+    s.run(&["download", "t", "-y"]).failed("not initialised");
     // Busy, and too small.
     let mut hfs = vec![0u8; 8192];
     hfs[1024..1026].copy_from_slice(b"BD");

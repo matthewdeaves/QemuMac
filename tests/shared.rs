@@ -107,7 +107,9 @@ fn hfs_never_replaces_without_being_told() {
     s.run(&["shared", "put", "f", "-y"])
         .failed("Pass --replace");
     // Nor over a different file on this computer.
-    s.run(&["shared", "get", "f"]).failed("left alone");
+    s.run(&["shared", "get", "f"])
+        .failed("left alone")
+        .says("shared get f OTHER_FOLDER");
     assert_eq!(s.read("f"), b"second");
     s.run(&["shared", "put", "f", "--replace"]).ok();
     fs::remove_file(s.path("f")).unwrap();
@@ -221,9 +223,24 @@ fn a_blank_disk_is_the_only_one_to_be_initialised() {
         s.file(DISK, blank);
         for args in USES {
             s.run(args)
-                .failed("not formatted yet")
+                .failed("not initialised yet")
                 .says("initialise it there");
         }
+    }
+}
+
+#[test]
+fn a_disk_with_nothing_to_mount_is_refused_before_sudo_asks() {
+    let s = Sandbox::new();
+    s.stub("sudo", "#!/bin/sh\necho asked for a password >&2\nexit 1\n");
+    s.stub("mountpoint", "#!/bin/sh\nexit 1\n");
+    s.file(DISK, vec![0u8; 1 << 17]);
+    s.file("f", "x");
+    for args in ["mount", "list", "put f", "get a"] {
+        let line = format!("shared {args}");
+        s.run(&line.split(' ').collect::<Vec<_>>())
+            .failed("not initialised yet")
+            .never("password");
     }
 }
 
@@ -239,7 +256,7 @@ fn a_disk_that_holds_something_else_is_not_to_be_initialised() {
             s.run(args)
                 .failed("holds data but no Mac OS volume")
                 .says("Do not initialise it")
-                .never("not formatted");
+                .never("not initialised");
         }
         assert_eq!(s.read(DISK), disk);
     }
@@ -264,7 +281,7 @@ fn a_disk_that_cannot_be_read_is_never_called_unformatted() {
             s.run(args)
                 .failed("Could not read the shared disk")
                 .says("do not initialise it")
-                .never("not formatted");
+                .never("not initialised");
         }
     }
     mode(0o600);

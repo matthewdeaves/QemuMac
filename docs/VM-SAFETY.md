@@ -1,7 +1,7 @@
 # VM and shared-disk safety
 
 ## Preflight before writes
-Run every failing check before creating anything, and create the hard disk last (`src/run.rs`). `HD_IMAGE` counts as installed once something has been written to it (`qemu-img map`), so a blank one still gets its installer. A disk that cannot be read counts as written. An explicit `--iso` takes precedence over `DEFAULT_INSTALLER`.
+Run every failing check before creating anything, and put a new hard disk at `HD_IMAGE` last (`src/run.rs`). `HD_IMAGE` counts as installed once something has been written to it (`qemu-img map`), so a blank one still gets its installer. A disk that cannot be read counts as written. An explicit `--iso` takes precedence over `DEFAULT_INSTALLER`.
 
 ## Never harm a disk
 The program never deletes or overwrites a disk it did not make in that run. Make a new disk in a temporary folder beside its target, register only that folder for cleanup, and place the file with `files::place_new`, which refuses an existing one. Check again for a running VM and for the disk after prompts and downloads.

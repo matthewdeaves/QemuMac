@@ -147,7 +147,7 @@ impl<'a> Shared<'a> {
             return Ok(());
         }
         if files::all_zero(self.path()).map_err(|e| self.unreadable(&e))? {
-            crate::fail!("The shared disk is not formatted yet (it holds only zeros). Start a VM and initialise it there as Mac OS Standard.");
+            crate::fail!("The shared disk is not initialised yet (it holds only zeros). Start a VM and initialise it there as Mac OS Standard.");
         }
         Err(Fail::new(format!(
             "{} holds data but no Mac OS volume, so it was left as it is. Do not initialise it if you want that data: move the file away, and the next VM start makes a new shared disk.",
@@ -176,7 +176,7 @@ impl<'a> Shared<'a> {
     /// Open with hfsutils. Refuses when hfsutils already has a volume open:
     /// releasing ours would leave the user's no longer current. True when the
     /// disk can only be read.
-    fn hfs_mount(&self, volume: Option<&Standard>) -> Result<bool> {
+    fn hfs_mount(&self, _held: &DiskLock, volume: Option<&Standard>) -> Result<bool> {
         proc::require(&HFS_TOOLS)?;
         self.require_free()?;
         if capture("hpwd", [""; 0]).is_some_and(|o| o.ok()) {
@@ -298,9 +298,10 @@ impl<'a> Shared<'a> {
 
     /// Mount it, holding the disk's lock. `quiet` says only what went wrong.
     fn linux_mount(&self, _held: &DiskLock, quiet: bool) -> Result<()> {
-        // Refuse a busy disk before asking for a password, and look again
-        // after it: the prompt may have waited a long time.
+        // Refuse a busy disk, and one with nothing to mount, before asking for
+        // a password; look again after it: the prompt may have waited long.
         self.require_free()?;
+        self.require_volume()?;
         if !sudo(&["-v"])?.success() {
             crate::fail!("Mounting needs sudo");
         }
@@ -376,9 +377,9 @@ impl<'a> Shared<'a> {
     pub fn mount(&self) -> Result<()> {
         self.require_disk()?;
         if self.host.macos {
-            let _lock = self.lock()?;
+            let lock = self.lock()?;
             ui::info(&format!("Opening shared disk with hfsutils: {}", self.disk));
-            let locked = self.hfs_mount(self.road().1.as_ref())?;
+            let locked = self.hfs_mount(&lock, self.road().1.as_ref())?;
             ui::success("Shared disk mounted via hfsutils");
             if locked {
                 ui::error("It can only be read (is the file write-protected?).");
@@ -498,7 +499,7 @@ impl<'a> Shared<'a> {
         };
         match self.road() {
             (Road::Hfsutils, volume) => {
-                session.read_only = self.hfs_mount(volume.as_ref())?;
+                session.read_only = self.hfs_mount(&session.lock, volume.as_ref())?;
                 session.via = Via::Hfsutils;
                 session.release = true;
             }
@@ -616,8 +617,9 @@ impl<'a> Shared<'a> {
         // Placed before the disk is released: a failing release must not lose the copy.
         if files::occupied(&dest) {
             if !files::same_contents(&copy, &dest) {
+                let again = self.command(&format!("get {} OTHER_FOLDER", ui::shell_word(name)));
                 crate::fail!(
-                    "{} already exists and is different, so it was left alone",
+                    "{} already exists and is different, so it was left alone.\nRename it and run this again, or copy into another folder that is there: {again}",
                     dest.display()
                 );
             }

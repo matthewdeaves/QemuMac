@@ -490,6 +490,22 @@ fn claim_pram(conf: &str, c: &mut Config) -> Result<DiskLock> {
     })
 }
 
+/// A finished disk image that is not at its path yet. Dropped, it is removed.
+struct NewImage {
+    disk: PathBuf,
+    path: PathBuf,
+    _temp: Temp,
+    _guard: proc::Interruptible,
+}
+
+impl NewImage {
+    /// By a step that cannot overwrite.
+    fn place(self) -> Result<()> {
+        proc::check_interrupt()?;
+        files::place_new(&self.disk, &self.path)
+    }
+}
+
 struct Vm<'a> {
     host: &'a Host,
     conf: String,
@@ -596,14 +612,13 @@ impl Vm<'_> {
         pram::set_boot(path, id).context(|| format!("Could not set the boot device in {shown}"))
     }
 
-    /// Create a disk image where there is none. QEMU writes it in a temporary
-    /// folder beside it, and the finished disk is put in place by a step that
-    /// cannot overwrite.
-    fn create_image(&self, format: &str, path: &str, size: &str, setting: &str) -> Result<()> {
+    /// Make a disk image for `path`. QEMU writes it in a temporary folder
+    /// beside it: nothing is at `path` until `NewImage::place`.
+    fn make_image(&self, format: &str, path: &str, size: &str, setting: &str) -> Result<NewImage> {
         let path = Path::new(path);
         let dir = files::parent(path);
         files::ensure_directory(dir)?;
-        let _guard = proc::interruptible();
+        let guard = proc::interruptible();
         let temp = Temp::folder(dir)?;
         let disk = temp.path.join("disk");
         let failed = || {
@@ -627,7 +642,12 @@ impl Vm<'_> {
                 String::from_utf8_lossy(&out.stderr).trim_end()
             );
         }
-        files::place_new(&disk, path)
+        Ok(NewImage {
+            disk,
+            path: path.to_path_buf(),
+            _temp: temp,
+            _guard: guard,
+        })
     }
 
     /// Attach the shared disk only when it is known to be free: nothing
@@ -660,8 +680,9 @@ impl Vm<'_> {
         if !Path::new(disk).is_file() {
             let size = &self.config.shared_disk_size;
             ui::info(&format!("Creating the shared disk '{disk}' ({size})."));
-            self.create_image("raw", disk, size, "SHARED_DISK_SIZE")?;
-            ui::info("Erase it as Mac OS Standard inside a VM before using it.");
+            self.make_image("raw", disk, size, "SHARED_DISK_SIZE")?
+                .place()?;
+            ui::info("Initialise it as Mac OS Standard inside a VM before using it.");
         }
         Ok(Ok(lock))
     }
@@ -720,7 +741,7 @@ impl Vm<'_> {
         }
         let again = self.boot_cd_command(cd);
         if installer.is_some() {
-            ui::info(&format!("If you stop before erasing the hard disk, run {run} again: the installer starts by itself."));
+            ui::info(&format!("If you stop before initialising the hard disk, run {run} again: the installer starts by itself."));
             ui::info(&format!("After that, start the installer with: {again}"));
         } else {
             ui::info(&format!(
@@ -736,7 +757,7 @@ impl Vm<'_> {
             "Two disks are offered: the hard disk is the {} one, the {size}M one is the shared disk.",
             self.config.hd_size
         ));
-        ui::info("Do not install onto the shared disk. Erase it only while it is blank, as Mac OS Standard.");
+        ui::info("Do not install onto the shared disk. Initialise it only while it is blank, as Mac OS Standard.");
     }
 
     /// The VM's disks and port, taken for this start. The locks, to be kept.
@@ -822,7 +843,8 @@ impl Vm<'_> {
         let hd = Path::new(&c.hd_image);
         let create = !files::occupied(hd);
         let new_vm = needs_install(&self.qemu.img, &c.hd_image);
-        // The disk is made last: what fails here leaves nothing behind.
+        // Nothing is put at HD_IMAGE before everything that can fail has
+        // been done, so a failed start leaves no hard disk behind.
         self.prepare_media(&mut media, new_vm)?;
 
         // Prompts and downloads take a long time: look again.
@@ -830,15 +852,22 @@ impl Vm<'_> {
         if c.arch == Arch::M68k {
             self.prepare_pram(media.boot_cd)?;
         }
-        // Before the shared disk: a size qemu-img will not make stops the start first.
-        if create {
+        // Made before the shared disk, so that a size qemu-img will not make
+        // stops the start first. Put in place after it, so that a shared disk
+        // that cannot be made leaves no blank hard disk.
+        let new_disk = if create {
             ui::info(&format!(
                 "Hard disk not found. Creating '{}' ({}).",
                 c.hd_image, c.hd_size
             ));
-            self.create_image("qcow2", &c.hd_image, &c.hd_size, "HD_SIZE")?;
-        }
+            Some(self.make_image("qcow2", &c.hd_image, &c.hd_size, "HD_SIZE")?)
+        } else {
+            None
+        };
         let shared = self.shared_disk()?;
+        if let Some(disk) = new_disk {
+            disk.place()?;
+        }
         self.exec(&media, new_vm, locks, shared)
     }
 
@@ -910,14 +939,14 @@ fn become_qemu(line: &[String], locks: &[DiskLock]) -> Result<()> {
 fn first_boot_steps(installer: &str, run: &str) -> Vec<String> {
     let steps: &[&str] = match installer {
         "macos_x_leopard" => &[
-            "In the installer, open Disk Utility and erase the hard disk",
+            "In the installer, open Disk Utility and initialise the hard disk (its Erase tab)",
             "Install. It ends by saying the installation failed: that is expected",
             "Choose the hard disk as the startup disk and let it restart from the CD",
             "At the language screen, close the window",
             "Start it from its hard disk with: {run}",
         ],
         "macos_x_tiger" => &[
-            "In the installer, open Disk Utility and erase the hard disk",
+            "In the installer, open Disk Utility and initialise the hard disk (its Erase tab)",
             "Install onto it",
             "When it restarts into the installer again, close the window",
             "Start it from its hard disk with: {run}",
