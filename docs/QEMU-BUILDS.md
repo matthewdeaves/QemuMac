@@ -43,7 +43,10 @@ QEMU 11.2, from [ppcosxkvm](https://github.com/matthewdeaves/ppcosxkvm) and
 - It fixes two Cocoa window faults: the window opens at the guest's size, and shutting a
   guest down no longer crashes QEMU.
 - The firmware it needs is in `roms/radeon/` (see its `README.md`) and built into `qemumac`.
-- Tested on the pinned commit:
+- The pin moved from `623dde310d` to `fdee9661df`, which stops multisampled pictures
+  writing past a buffer in the host's memory. A build made before that has the fault: run
+  `./qemumac install --method radeon` again.
+- Tested on the commit pinned before (`623dde310d`):
   - Mac OS 9 with the Radeon attached reached the desktop on Linux. This was before the
     branch's last fixes to PowerPC memory mapping.
   - Tiger with the Radeon hangs at the grey spinner with the software renderer, before

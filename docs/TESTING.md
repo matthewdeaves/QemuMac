@@ -34,7 +34,7 @@ Both source builds are fixed to a commit and check it after downloading. The pin
 - Stable: `STABLE_TAG` and `STABLE_COMMIT`. Change both, then run `tests/ci/linux-source-build.sh`.
   To build another tag once: `QEMU_STABLE_TAG=<tag> qemumac install --method stable`.
   That tag is not checked against a commit.
-- Radeon: `RADEON_COMMIT`. To build the newest work on a branch instead:
+- Radeon: `RADEON_COMMIT`, one line, which the tests read. To build the newest work on a branch instead:
   `RADEON_QEMU_BRANCH=radeon-9700 qemumac install --method radeon`.
 
 The source builds (`tests/ci/linux-source-build.sh`, `tests/ci/macos-radeon-build.sh`)

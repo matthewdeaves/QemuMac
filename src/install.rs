@@ -20,7 +20,7 @@ const STABLE_COMMIT: &str = "88504569ca0b866453260fbc01f7990bbbf40b47";
 // The radeon-9700 branch of matthewdeaves/qemu: QEMU 11.2 with the Radeon 9700
 // and Screamer sound. Pinned: what was tested is in docs/QEMU-BUILDS.md.
 const RADEON_REPO: &str = "https://github.com/matthewdeaves/qemu.git";
-const RADEON_COMMIT: &str = "623dde310df5666b3673222b0f1710b44ed8e2ba";
+const RADEON_COMMIT: &str = "fdee9661df40f34f573cd774cf73cb94f839406b";
 const SOURCE: &str = "qemu-source";
 
 /// What configure cannot do without: slirp for the network, and on Linux

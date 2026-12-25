@@ -52,7 +52,16 @@ fn log(s: &Sandbox) -> String {
 }
 
 const STABLE: &str = "88504569ca0b866453260fbc01f7990bbbf40b47";
-const RADEON: &str = "623dde310df5666b3673222b0f1710b44ed8e2ba";
+/// The pin itself, so that moving it changes one line.
+fn radeon() -> &'static str {
+    let pin = include_str!("../src/install.rs")
+        .split_once("const RADEON_COMMIT: &str = \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(commit, _)| commit)
+        .expect("RADEON_COMMIT in src/install.rs");
+    assert_eq!(pin.len(), 40, "{pin}");
+    pin
+}
 
 /// What a tool asks is not answered with what was typed for QemuMac.
 #[test]
@@ -71,7 +80,7 @@ fn brew_reads_nothing_from_the_terminal() {
 /// first for make, ahead of anything on PATH.
 #[test]
 fn a_macos_build_uses_the_systems_own_tools_first() {
-    let s = box_with_tools("macos", RADEON);
+    let s = box_with_tools("macos", radeon());
     program(
         &s.path("system-bin/make"),
         &format!(
@@ -243,15 +252,15 @@ fn a_moved_tag_is_not_built() {
 
 #[test]
 fn the_radeon_build_is_pinned_and_for_macos() {
-    let s = box_with_tools("linux", RADEON);
+    let s = box_with_tools("linux", radeon());
     s.run(&["install", "--method", "radeon", "--location", "local", "-y"])
         .failed("for macOS");
-    let s = box_with_tools("macos", RADEON);
+    let s = box_with_tools("macos", radeon());
     s.run(&["install", "--method", "radeon", "--location", "local", "-y"])
         .ok();
-    assert!(log(&s).contains(&format!("fetch --depth 1 origin {RADEON}")));
+    assert!(log(&s).contains(&format!("fetch --depth 1 origin {}", radeon())));
     // A build without the card is not reported as complete.
-    let s = box_with_tools("macos", RADEON);
+    let s = box_with_tools("macos", radeon());
     s.run_env(
         &[("QEMU_STUB_NO_RADEON", "1")],
         &["install", "--method", "radeon", "--location", "local", "-y"],
@@ -607,7 +616,7 @@ fn a_second_install_stops_and_says_who_has_the_folder() {
 /// Meson looks for ar, ld and strip while it is configured, not while it makes.
 #[test]
 fn a_macos_build_is_configured_with_the_systems_own_tools_first() {
-    let s = box_with_tools("macos", RADEON);
+    let s = box_with_tools("macos", radeon());
     s.run(&["install", "--method", "radeon", "--location", "local", "-y"])
         .ok();
     let path = format!("configure-PATH {}:", s.text("system-bin"));
@@ -616,13 +625,13 @@ fn a_macos_build_is_configured_with_the_systems_own_tools_first() {
 
 #[test]
 fn an_empty_branch_is_no_branch() {
-    let s = box_with_tools("macos", RADEON);
+    let s = box_with_tools("macos", radeon());
     let args = ["install", "--method", "radeon", "--location", "local", "-y"];
     s.run_env(&[("RADEON_QEMU_BRANCH", "")], &args).ok();
     let log = log(&s);
     assert!(!log.contains("--branch"), "{log}");
     assert!(
-        log.contains(&format!("fetch --depth 1 origin {RADEON}")),
+        log.contains(&format!("fetch --depth 1 origin {}", radeon())),
         "{log}"
     );
 }
