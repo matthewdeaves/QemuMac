@@ -4,12 +4,13 @@
 use crate::fail::{Context, Fail, Result};
 use crate::files::{self, Temp};
 use crate::host::Host;
+use crate::lock::{DiskLock, Refused};
 use crate::proc::{self, capture, which};
 use crate::qemu::{self, Version};
 use crate::ui::{self, Choice};
 use crate::{run, ui::confirm};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const STABLE_REPO: &str = "https://gitlab.com/qemu-project/qemu.git";
@@ -597,14 +598,36 @@ fn choose(host: &Host, o: &Options) -> Result<(Method, bool)> {
     }
 }
 
+/// One build at a time: a second would delete the first one's source, and write
+/// over what it builds. Held until the build has been looked at.
+fn lock_build_folders(host: &Host, local: bool) -> Result<Vec<DiskLock>> {
+    let mut folders = vec![PathBuf::from(SOURCE)];
+    if local {
+        // Without a "/" at the end, the lock file is beside the folder.
+        folders.push(host.qemu_install_dir.components().collect());
+    }
+    let lock = |folder: &PathBuf| {
+        DiskLock::take(folder).map_err(|r| match r {
+            Refused::Held(who) => Fail::new(format!(
+                "Another install is using {}/. {who} Wait for it to end, then retry.",
+                folder.display()
+            )),
+            Refused::Unusable(why) => Fail::new(why),
+        })
+    };
+    folders.iter().map(lock).collect()
+}
+
 pub fn install(host: &Host, o: &Options) -> Result<()> {
     let (method, local) = choose(host, o)?;
+    let _locks;
     if method == Method::Packages {
         if o.local.is_some() || o.replace {
             crate::fail!("--location and --replace go with a source build, not with packages");
         }
         install_packages(host, o, method)?;
     } else {
+        _locks = lock_build_folders(host, local)?;
         build(host, o, method, local)?;
     }
     verify(host, method, local)?;

@@ -210,6 +210,9 @@ A `<disk>.qemumac.lock` file sits beside each disk that has been used. The lock 
 operating system's and ends with the VM, however it ends. The file stays; all it holds is the
 number of the last process that took the lock.
 
+A source build takes the same kind of lock on `qemu-source/` and, for a local one, on the
+install folder, so a second `install` stops and says which process is building.
+
 ## Downloading software
 
 ```bash

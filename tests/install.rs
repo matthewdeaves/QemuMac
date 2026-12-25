@@ -554,3 +554,52 @@ fn a_local_build_does_not_silently_replace_the_one_there() {
         .failed("Kept the build")
         .says("which commit is not recorded");
 }
+
+/// Two builds at once would delete and write each other's folders.
+#[test]
+fn a_second_install_stops_and_says_who_has_the_folder() {
+    let s = box_with_tools("linux", STABLE);
+    fs::rename(s.path("bin/git"), s.path("bin/git.then")).unwrap();
+    // The first one stays in its download until it is let go (or 30 s).
+    s.stub(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in clone) : > '{root}/cloning'; n=0; while [ ! -e '{root}/go' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done ;; esac\nexec git.then \"$@\"\n",
+            root = s.root.display()
+        ),
+    );
+    let build = ["install", "--method", "stable", "--location", "local", "-y"];
+    let first = s
+        .command(&build)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..600 {
+        if s.exists("cloning") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(s.exists("cloning"), "the first build never got to git");
+    let holder = format!("Process {} has it.", first.id());
+    let here = s.run(&build);
+    // Another home has its own qemu-source/, but builds into the same place.
+    let other = s.text("other-home");
+    let elsewhere = s.run_env(&[("QEMUMAC_HOME", &other)], &build);
+    s.file("go", "");
+    let first = first.wait_with_output().unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    here.failed("Another install is using")
+        .says("qemu-source")
+        .says(&holder);
+    elsewhere
+        .failed("Another install is using")
+        .says("no-qemu")
+        .says(&holder);
+    assert!(!s.exists("other-home/qemu-source"));
+}
