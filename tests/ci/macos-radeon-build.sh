@@ -87,7 +87,7 @@ done < "$argv_file"
 
 shot="${TMPDIR:-/tmp}/qemumac-radeon.ppm"
 rm -f "$shot"
-( sleep 25; printf 'screendump %s\nquit\n' "$shot" ) | \
+dump_until_drawn "$shot" | \
     "$QEMU" "${args[@]}" -display none -monitor stdio >/dev/null 2>&1 || true
 
 assert_screen_drawn "$shot"

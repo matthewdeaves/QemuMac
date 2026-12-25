@@ -159,7 +159,7 @@ assert_guest_draws() {
     local shot="${TMPDIR:-/tmp}/qemumac-screen.ppm"
     rm -f "$shot"
 
-    ( sleep 20; printf 'screendump %s\nquit\n' "$shot" ) | \
+    dump_until_drawn "$shot" | \
         "$qemu" -M q800,audiodev=audio0 -audiodev none,id=audio0 \
             -m 128M -g 800x600x8 -bios roms/800.ROM \
             -display none -monitor stdio >/dev/null 2>&1 || true
@@ -169,12 +169,34 @@ assert_guest_draws() {
 }
 
 # A blank screen has almost no distinct byte rows; a rendered one has many.
+distinct_rows() {
+    od -An -v -tx1 "$1" | sort -u | wc -l | tr -d ' '
+}
+
+screen_drawn() {
+    [[ -s "$1" ]] && [[ "$(distinct_rows "$1")" -gt 20 ]]
+}
+
+# Monitor commands: a picture every few seconds until one is drawn, then quit.
+# A slow or busy machine takes longer instead of failing; the limit is about
+# three minutes.
+dump_until_drawn() {
+    local shot="$1"
+    for _ in $(seq 36); do
+        sleep 4
+        printf 'screendump %s\n' "$shot"
+        sleep 1
+        screen_drawn "$shot" && break
+    done
+    printf 'quit\n'
+}
+
 assert_screen_drawn() {
     local shot="$1" distinct
     [[ -s "$shot" ]] || fail "no framebuffer dump - the guest did not run"
-    distinct=$(od -An -v -tx1 "$shot" | sort -u | wc -l | tr -d ' ')
+    distinct=$(distinct_rows "$shot")
     echo "  framebuffer: $(wc -c < "$shot" | tr -d ' ') bytes, ${distinct} distinct rows"
-    [[ "$distinct" -gt 20 ]] \
+    screen_drawn "$shot" \
         || fail "framebuffer looks blank (${distinct} distinct rows) - the guest did not draw"
     rm -f "$shot"
 }
@@ -221,7 +243,7 @@ WRAP
         || { cat "$log.again"; kill "$pid"; fail "the second start was refused for another reason"; }
 
     shot="$rec/screen.ppm"
-    ( printf 'screendump %s\nquit\n' "$shot"; sleep 5 ) | nc -U "vms/$name/hdd.qcow2.sock" >/dev/null || true
+    ( dump_until_drawn "$shot"; sleep 5 ) | nc -U "vms/$name/hdd.qcow2.sock" >/dev/null || true
     for _ in $(seq 30); do
         kill -0 "$pid" 2>/dev/null || break
         sleep 1
