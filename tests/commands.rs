@@ -320,6 +320,18 @@ fn a_vm_is_listed_and_run_by_one_name() {
     assert!(!s.exists("home/vms/q.conf"));
 }
 
+/// A tool that is only asked a question gets no terminal to read from.
+#[test]
+fn a_question_to_a_tool_reads_nothing_typed() {
+    let s = Sandbox::new();
+    s.stub(
+        "qemu-system-ppc",
+        "#!/bin/sh\nif read -r line; then echo \"QEMU emulator version 1.0.0\"; else echo \"QEMU emulator version 11.0.3\"; fi\n",
+    );
+    s.typed("leak\n", &["doctor"])
+        .says("ok      qemu-system-ppc 11.0.3");
+}
+
 #[test]
 fn a_new_config_holds_what_its_machine_has() {
     let s = Sandbox::new();

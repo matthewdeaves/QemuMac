@@ -826,6 +826,9 @@ fn linux_list_of_a_volume_with_its_own_names() {
     let s = linux_box();
     s.run(&["shared", "list"]).ok();
     assert!(!s.exists("mounted"));
+    // ls is asked for English dates, so that only names need decoding.
+    s.stub("ls", "#!/bin/sh\necho \"dates in $LC_ALL.\"\n");
+    s.run(&["shared", "list"]).ok().says("dates in C.");
     s.stub("ls", "#!/bin/sh\nexit 1\n");
     s.run(&["shared", "list"]).failed("Could not list");
 }

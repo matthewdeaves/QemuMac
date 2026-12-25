@@ -89,6 +89,19 @@ fn twenty_at_once(s: &Sandbox, round: usize) {
 /// Not the "Cannot tell whether this VM is already running" of an unknown.
 const RUNNING: &str = "This VM is already running";
 
+/// lsof warns about file systems it may not look at; asked with -w it does
+/// not, and a free disk is not "unknown" for it.
+#[test]
+fn lsof_is_asked_to_keep_its_warnings_to_itself() {
+    let s = Sandbox::new();
+    s.installed("a", &["ARCH=\"ppc\""]);
+    s.stub(
+        "lsof",
+        "#!/bin/sh\n[ \"$1\" = -w ] || echo \"lsof: WARNING: cannot stat() a filesystem\" >&2\nexit 1\n",
+    );
+    s.run(&["run", "a"]).ok().never("could not say");
+}
+
 #[test]
 fn twenty_starts_at_once_give_one_winner() {
     let s = Sandbox::new();

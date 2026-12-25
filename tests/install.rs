@@ -54,6 +54,19 @@ fn log(s: &Sandbox) -> String {
 const STABLE: &str = "88504569ca0b866453260fbc01f7990bbbf40b47";
 const RADEON: &str = "623dde310df5666b3673222b0f1710b44ed8e2ba";
 
+/// What a tool asks is not answered with what was typed for QemuMac.
+#[test]
+fn brew_reads_nothing_from_the_terminal() {
+    let s = box_with_tools("macos", STABLE);
+    s.stub(
+        "brew",
+        "#!/bin/sh\nif read -r line; then echo \"brew read $line\"; fi\n",
+    );
+    s.typed("leak\n", &["install", "--method", "packages", "-y"])
+        .ok()
+        .never("brew read");
+}
+
 /// Homebrew's binutils break a macOS build, so the folder of Apple's tools goes
 /// first for make, ahead of anything on PATH.
 #[test]
@@ -84,6 +97,20 @@ fn a_macos_build_uses_the_systems_own_tools_first() {
     let log = log(&s);
     assert!(log.contains("apple-make -j"), "{log}");
     assert!(log.contains("apple-make install"), "{log}");
+    // The install into the system gets the same PATH through sudo.
+    s.run(&[
+        "install",
+        "--method",
+        "radeon",
+        "--location",
+        "global",
+        "--replace",
+        "--yes",
+    ])
+    .ok();
+    let log = self::log(&s);
+    let path = format!("sudo env PATH={}:", s.text("system-bin"));
+    assert!(log.contains(&path), "{log}");
 }
 
 #[test]

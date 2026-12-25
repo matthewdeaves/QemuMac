@@ -81,14 +81,31 @@ fn a_download_that_fails_or_is_interrupted_leaves_nothing() {
         .failed("Download failed")
         .says("run the command again");
     assert!(isos(&s).is_empty());
-    // curl writes half the file, then Ctrl-C reaches QemuMac.
+    // curl writes half the file, then a signal reaches QemuMac: Ctrl-C, a
+    // logout or kill, a closed terminal.
+    for (signal, status) in [("INT", 130), ("TERM", 143), ("HUP", 129)] {
+        s.stub(
+            "curl",
+            &format!("#!/bin/sh\ncase $1 in -sIL) exit 0 ;; esac\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo half > \"$2\"; shift; done\nkill -{signal} $PPID\nsleep 1\n"),
+        );
+        let ran = s.run(&["download", "t", "-y"]);
+        assert_eq!(ran.code, status, "{signal}: {}", ran.err);
+        assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+    }
+}
+
+/// archive.org answers 500 under load: curl is told to try again.
+#[test]
+fn a_download_is_retried() {
+    let s = Sandbox::new();
     s.stub(
         "curl",
-        "#!/bin/sh\ncase $1 in -sIL) exit 0 ;; esac\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo half > \"$2\"; shift; done\nkill -INT $PPID\nsleep 5\n",
+        "#!/bin/sh\ncase $1 in -sIL) exit 0 ;; esac\necho \"$*\" > \"$HOME/asked\"\nexit 22\n",
     );
-    let ran = s.run(&["download", "t", "-y"]);
-    assert_eq!(ran.code, 130, "{}", ran.err);
-    assert!(isos(&s).is_empty(), "{:?}", isos(&s));
+    item(&s, "src", "t.iso", GOOD);
+    s.run(&["download", "t", "-y"]).failed("Download failed");
+    let asked = String::from_utf8_lossy(&s.read("user/asked")).into_owned();
+    assert!(asked.contains("--retry 3"), "{asked}");
 }
 
 #[test]
