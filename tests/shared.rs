@@ -81,8 +81,7 @@ fn hfs_never_replaces_without_being_told() {
     s.run(&["shared", "put", "f"]).ok();
     s.file("f", "second");
     s.run(&["shared", "put", "f"]).failed("Pass --replace");
-    s.run(&["shared", "put", "f", "-y"])
-        .failed("Pass --replace");
+    s.run(&["shared", "put", "f"]).failed("Pass --replace");
     // Nor over a different file on this computer.
     s.run(&["shared", "get", "f"])
         .failed("left alone")
@@ -440,8 +439,7 @@ fn linux_put_and_get_mount_and_release_by_themselves() {
     assert_eq!(s.read("f"), b"payload");
     assert!(!s.exists("mounted"));
     s.file("f", "other");
-    s.run(&["shared", "put", "f", "-y"])
-        .failed("Pass --replace");
+    s.run(&["shared", "put", "f"]).failed("Pass --replace");
     assert_eq!(s.read("mnt/f"), b"payload");
     assert!(!s.exists("mounted"), "released after a failure too");
     fs::create_dir(s.path("mnt/dir")).unwrap();
@@ -1006,8 +1004,7 @@ fn hfs_replacing_an_application_says_what_would_be_lost() {
     let Some(s) = hfs_box() else { return };
     put_app(&s);
     s.file("App", "");
-    s.run(&["shared", "put", "App", "-y"])
-        .failed("resource fork");
+    s.run(&["shared", "put", "App"]).failed("resource fork");
     fs::remove_file(s.path("App")).unwrap();
     s.run(&["shared", "get", "App"]).ok();
     resource_fork_came_back(&s);
@@ -1187,17 +1184,16 @@ fn linux_a_disk_it_cannot_write_is_said_before_a_download() {
     }
 }
 
-/// -y goes ahead; it does not say what to answer about a file in the way.
 #[test]
-fn yes_leaves_the_question_about_replacing_to_be_asked() {
+fn replacing_a_file_is_asked_about() {
     let s = linux_box();
     s.file("mnt/f", "theirs");
     s.file("f", "mine");
-    s.answered("n\n", &["shared", "put", "f", "--yes"])
+    s.answered("n\n", &["shared", "put", "f"])
         .says("Replace it? [y/N]")
         .failed("as it was");
     assert_eq!(s.read("mnt/f"), b"theirs");
-    s.answered("y\n", &["shared", "put", "f", "--yes"]).ok();
+    s.answered("y\n", &["shared", "put", "f"]).ok();
     assert_eq!(s.read("mnt/f"), b"mine");
 }
 

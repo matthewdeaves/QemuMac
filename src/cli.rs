@@ -140,12 +140,6 @@ folders: move those to the top inside a VM, or use mount.
                 "",
                 "with put: replace a different file of the same name",
             ),
-            opt(
-                "-y",
-                "--yes",
-                "",
-                "as elsewhere, never answers whether to replace: that is --replace",
-            ),
         ],
         after: concat!(
             "\nIt is refused while a VM has the disk open. A name that starts with '-' goes
@@ -452,8 +446,8 @@ fn build_shared(a: &Args) -> Result<Command> {
         )),
     };
     // An option that would do nothing is refused, not passed over.
-    if !matches!(action, Action::Put(_)) && (a.flag("--replace") || a.flag("--yes")) {
-        return Err(Fail::new("--replace and --yes go with 'shared put' only"));
+    if !matches!(action, Action::Put(_)) && a.flag("--replace") {
+        return Err(Fail::new("--replace goes with 'shared put' only"));
     }
     Ok(Command::Shared(SharedOptions {
         action,

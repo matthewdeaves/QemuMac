@@ -490,10 +490,13 @@ fn a_name_that_is_not_text_does_not_panic() {
 fn an_option_that_would_do_nothing_is_refused() {
     let s = Sandbox::new();
     for action in [&["list"][..], &["mount"], &["release"], &["get", "f"]] {
-        for option in ["--replace", "--yes"] {
-            let args = [&["shared"], action, &[option]].concat();
-            s.run(&args).failed("'shared put' only");
-        }
+        let args = [&["shared"], action, &["--replace"]].concat();
+        s.run(&args).failed("'shared put' only");
+    }
+    // Nothing on the shared disk is asked that --yes would answer.
+    for action in [&["list"][..], &["put", "f"]] {
+        let args = [&["shared"], action, &["--yes"]].concat();
+        s.run(&args).failed("Unknown option: --yes");
     }
     for extra in [&["--replace"][..], &["--location", "local"]] {
         let args = [&["install", "--method", "packages"], extra].concat();
