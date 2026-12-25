@@ -39,8 +39,6 @@ step "Cocoa zoom-to-fit is present, as the floor promises"
 # qemumac does not probe for this - it passes it unconditionally. If a
 # real build ever lacked it, VMs would fail to launch on macOS with nothing
 # but a QEMU parameter error to go on.
-# `if`, not `grep -q ... && fail`: under set -e a non-matching grep makes the
-# whole && list return non-zero and kills the script on the success path.
 zoom_probe=$(qemu-system-m68k -M q800 -display cocoa,zoom-to-fit=on -bios /nonexistent 2>&1 || true)
 if grep -q "is unexpected" <<<"$zoom_probe"; then
     fail "this QEMU rejects zoom-to-fit, which qemumac passes unconditionally"

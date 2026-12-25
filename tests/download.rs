@@ -441,10 +441,6 @@ fn a_full_disk_is_named_as_such() {
 #[test]
 fn a_download_larger_than_the_free_space_is_not_started() {
     let s = Sandbox::new();
-    s.stub(
-        "curl",
-        "#!/bin/sh\ncase $1 in -sIL) echo 'Content-Length: 9000000000000000000'; exit 0 ;; esac\necho fetched >&2; exit 96\n",
-    );
     // Onto the shared disk, which by its own account has room enough: the
     // folder the download passes through does not.
     let mut hfs = vec![0u8; 8192];
@@ -452,11 +448,16 @@ fn a_download_larger_than_the_free_space_is_not_started() {
     hfs[1044..1048].copy_from_slice(&u32::MAX.to_be_bytes());
     hfs[1058..1060].copy_from_slice(&u16::MAX.to_be_bytes());
     s.file("home/shared/shared-disk.img", hfs);
-    s.stub(
-        "curl",
-        "#!/bin/sh\ncase $1 in -sIL) echo 'Content-Length: 200000000000000'; exit 0 ;; esac\necho fetched >&2; exit 96\n",
-    );
-    for key in ["myst", "simcity2000"] {
+    // The larger size is one that cannot be added to without overflowing i64.
+    for (size, key) in [
+        ("9000000000000000000", "myst"),
+        ("200000000000000", "myst"),
+        ("200000000000000", "simcity2000"),
+    ] {
+        s.stub(
+            "curl",
+            &format!("#!/bin/sh\ncase $1 in -sIL) echo 'Content-Length: {size}'; exit 0 ;; esac\necho fetched >&2; exit 96\n"),
+        );
         let ran = s.run(&["download", key, "-y"]);
         let ran = ran
             .failed("Not enough free space")

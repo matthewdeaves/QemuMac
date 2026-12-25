@@ -22,9 +22,8 @@ fn every_shipped_item_can_be_downloaded_and_has_a_safe_place() {
             item.key
         );
         assert!(
-            item.md5.is_empty()
-                || (item.md5.len() == 32 && item.md5.bytes().all(|b| b.is_ascii_hexdigit())),
-            "{}",
+            item.md5.len() == 32 && item.md5.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{} has no checksum",
             item.key
         );
         assert!(
@@ -38,6 +37,41 @@ fn every_shipped_item_can_be_downloaded_and_has_a_safe_place() {
         if item.shared {
             crate::hfs::check_name(&item.filename).unwrap_or_else(|e| panic!("{e}"));
         }
+    }
+}
+
+/// A field or a delivery that is misspelt is otherwise silently ignored.
+#[test]
+fn every_shipped_field_is_one_the_program_reads() {
+    let all: serde_json::Value = serde_json::from_str(BUILT_IN).unwrap();
+    let known = [
+        "name",
+        "category",
+        "filename",
+        "nice_filename",
+        "url",
+        "md5",
+        "delivery",
+        "serial",
+        "description",
+        "architectures",
+        "needs",
+    ];
+    for (key, item) in ["cds", "roms"]
+        .iter()
+        .flat_map(|t| all[t].as_object().unwrap())
+    {
+        for field in item.as_object().unwrap().keys() {
+            assert!(known.contains(&field.as_str()), "{key}: {field}");
+        }
+        if let Some(delivery) = item.get("delivery") {
+            assert_eq!(delivery, "shared", "{key}");
+        }
+    }
+    let items = shipped().items();
+    for key in ["warcraft2", "simcity2000", "stuffit_expander_55_img"] {
+        let goes = items.iter().any(|i| i.key == key && i.shared);
+        assert!(goes, "{key} goes to the shared disk");
     }
 }
 
