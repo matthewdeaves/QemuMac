@@ -55,6 +55,13 @@ pub fn entry_of(output: &str) -> Option<Entry> {
     }
 }
 
+/// The resource fork's size in what `hls -ld` printed about a file:
+/// "f  TYPE/CRTR  resource  data  date name". Type and creator are any bytes.
+pub fn resource_fork(line: &[u8]) -> Option<u64> {
+    let sizes = std::str::from_utf8(line.get(12..)?.split(|b| *b == b':').next()?).ok()?;
+    sizes.split_whitespace().next()?.parse().ok()
+}
+
 /// One volume hfsutils has open.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Open {
@@ -98,6 +105,12 @@ pub fn open_volumes(text: &str) -> Option<Vec<Open>> {
 /// A volume of Mac OS, or a disk partitioned by one, from its first 1536 bytes.
 pub fn is_mac_disk(start: &[u8]) -> bool {
     start.starts_with(b"ER") || matches!(start.get(1024..1026), Some(b"BD" | b"H+" | b"HX"))
+}
+
+/// A Mac OS Standard volume, the kind hfsutils reads: not HFS+, nor HFS
+/// wrapped round it.
+pub fn is_standard(start: &[u8]) -> bool {
+    start.get(1024..1026) == Some(b"BD") && start.get(1148..1150) != Some(b"H+")
 }
 
 /// Free bytes of an HFS or HFS+ volume, from the start of the disk (at least

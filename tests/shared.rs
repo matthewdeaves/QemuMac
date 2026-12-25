@@ -864,3 +864,114 @@ fn a_disk_that_is_not_there_is_not_locked() {
         assert!(!s.exists("typo"), "{args:?}");
     }
 }
+
+/// A MacBinary file of an application: all of it in the resource fork.
+fn macbinary_app() -> Vec<u8> {
+    let mut head = vec![0u8; 128];
+    head[1] = 3;
+    head[2..5].copy_from_slice(b"App");
+    head[65..73].copy_from_slice(b"APPLTEST");
+    head[87..91].copy_from_slice(&300u32.to_be_bytes());
+    head[122] = 129;
+    head[123] = 129;
+    let crc = head[..124].iter().fold(0u16, |mut crc, &byte| {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            let top = crc & 0x8000 != 0;
+            crc <<= 1;
+            if top {
+                crc ^= 0x1021;
+            }
+        }
+        crc
+    });
+    head[124..126].copy_from_slice(&crc.to_be_bytes());
+    head.extend([b'R'; 300]);
+    head.resize(512, 0);
+    head
+}
+
+/// Put an application on the disk, as a Mac would have.
+fn put_app(s: &Sandbox) {
+    s.file("app.macbinary", macbinary_app());
+    hfs(s, "hmount", &[s.path(DISK).as_os_str()]);
+    hfs(
+        s,
+        "hcopy",
+        &[
+            "-m".as_ref(),
+            s.path("app.macbinary").as_os_str(),
+            ":".as_ref(),
+        ],
+    );
+    hfs(s, "humount", &[]);
+}
+
+fn resource_fork_came_back(s: &Sandbox) {
+    let got = s.read("App.bin");
+    assert_eq!(&got[65..73], b"APPLTEST");
+    assert_eq!(&got[87..91], &300u32.to_be_bytes());
+    assert_eq!(&got[128..428], &[b'R'; 300]);
+    assert!(!s.exists("App"), "no empty file beside it");
+}
+
+#[test]
+fn hfs_an_application_comes_off_the_disk_as_macbinary() {
+    let Some(s) = hfs_box() else { return };
+    put_app(&s);
+    s.run(&["shared", "get", "App"])
+        .ok()
+        .says("resource fork")
+        .says("App.bin");
+    resource_fork_came_back(&s);
+    s.run(&["shared", "get", "App"])
+        .ok()
+        .says("already the same");
+    assert!(released(&s));
+}
+
+#[test]
+fn hfs_replacing_an_application_says_what_would_be_lost() {
+    let Some(s) = hfs_box() else { return };
+    put_app(&s);
+    s.file("App", "");
+    s.run(&["shared", "put", "App", "-y"])
+        .failed("resource fork");
+    fs::remove_file(s.path("App")).unwrap();
+    s.run(&["shared", "get", "App"]).ok();
+    resource_fork_came_back(&s);
+}
+
+/// Linux, with a real Mac OS Standard volume and real hfsutils.
+#[test]
+fn linux_an_application_comes_off_a_standard_disk_whole() {
+    let Some(hfs_made) = hfs_box() else { return };
+    let s = linux_box();
+    s.file(DISK, hfs_made.read(DISK));
+    put_app(&s);
+    s.run(&["shared", "get", "App"]).ok().says("App.bin");
+    resource_fork_came_back(&s);
+    assert!(released(&s));
+    assert_eq!(sudo_log(&s), "", "nothing was mounted");
+}
+
+#[test]
+fn linux_a_mounted_copy_never_passes_off_one_fork_as_the_file() {
+    let s = linux_box();
+    s.file("mnt/App", "");
+    s.run(&["shared", "get", "App"]).failed("resource fork");
+    assert!(!s.exists("App"));
+    s.file("mnt/notes", "text");
+    s.run(&["shared", "get", "notes"]).ok().says("data fork");
+    assert_eq!(s.read("notes"), b"text");
+}
+
+/// Only macOS can give a file a second fork.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_a_file_with_a_resource_fork_is_not_put_without_it() {
+    let s = Sandbox::macos();
+    s.file("f", "data");
+    fs::write(s.path("f").join("..namedfork/rsrc"), "resources").unwrap();
+    s.run(&["shared", "put", "f"]).failed("has a resource fork");
+}

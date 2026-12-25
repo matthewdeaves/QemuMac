@@ -159,12 +159,12 @@ fn install_packages(host: &Host, o: &Options, method: Method) -> Result<()> {
     }
     if which("apt-get").is_none() {
         let (major, minor) = qemu::MIN_VERSION;
-        crate::fail!("install knows Homebrew and apt. On this system, install QEMU {major}.{minor} or later, curl and lsof yourself.");
+        crate::fail!("install knows Homebrew and apt. On this system, install QEMU {major}.{minor} or later, curl, lsof and hfsutils yourself.");
     }
     ui::info("The next commands need your password (sudo).");
     ui::require_yes("Run them?", true, o.yes, "Nothing installed.")?;
     step(Command::new("sudo").args(["apt-get", "update"]))?;
-    apt("curl lsof")?;
+    apt("curl lsof hfsutils")?;
     if method == Method::Packages {
         apt("qemu-system-misc qemu-system-ppc qemu-utils")?;
     }

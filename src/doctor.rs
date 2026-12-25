@@ -107,9 +107,9 @@ fn qemu_tools(host: &Host, report: &mut Report, install: &str) {
 
 fn host_tools(host: &Host, report: &mut Report, install: &str) {
     let mut tools = vec!["curl"];
-    if host.macos {
-        tools.extend(shared::HFS_TOOLS);
-    } else {
+    // On Linux they copy what a mount cannot: a file with a resource fork.
+    tools.extend(shared::HFS_TOOLS);
+    if !host.macos {
         tools.extend(["sudo", "mount", "umount", "mountpoint"]);
     }
     for tool in tools {

@@ -73,3 +73,34 @@ fn free_space() {
     assert_eq!(free_bytes(&disk), Some(0x0204_0608));
     assert_eq!(free_bytes(&disk[..1500]), None);
 }
+
+#[test]
+fn the_resource_fork_size_as_hls_prints_it() {
+    let line = b"f  APPL/TEST       300         0 Jan  1  1904 :App\n";
+    assert_eq!(resource_fork(line), Some(300));
+    // Type and creator are MacRoman, and may hold spaces.
+    let odd = b"fi \xc4 AB/\xa5 7          0        12 Dec 25 01:49 :a: b\n";
+    assert_eq!(resource_fork(odd), Some(0));
+    assert_eq!(
+        resource_fork(b"d         0 items  Jan  1  1904 :F:\n"),
+        None
+    );
+    assert_eq!(
+        resource_fork(b"hls: \":x\": no such file or directory\n"),
+        None
+    );
+    assert_eq!(resource_fork(b""), None);
+}
+
+#[test]
+fn only_a_plain_standard_volume_is_for_hfsutils() {
+    let mut start = vec![0u8; 1536];
+    assert!(!is_standard(&start));
+    start[1024..1026].copy_from_slice(b"H+");
+    assert!(!is_standard(&start));
+    start[1024..1026].copy_from_slice(b"BD");
+    assert!(is_standard(&start));
+    start[1148..1150].copy_from_slice(b"H+");
+    assert!(!is_standard(&start), "HFS wrapped round HFS+");
+    assert!(!is_standard(&start[..1025]));
+}

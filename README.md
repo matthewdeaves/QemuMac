@@ -134,8 +134,8 @@ The last column is the size the hard disk can grow to. It starts small.
 
 ## What gets installed
 
-`./qemumac install` adds QEMU 8.2 or later, `curl`, on Ubuntu `lsof` (to tell whether a disk is
-in use) and on macOS `hfsutils` (to reach the shared disk; Ubuntu mounts it with its kernel).
+`./qemumac install` adds QEMU 8.2 or later, `curl`, `hfsutils` (to reach the shared disk) and
+on Ubuntu `lsof` (to tell whether a disk is in use).
 It offers your package manager, a source build of a fixed QEMU release, and on macOS a build
 with the Radeon card. See [QEMU builds](docs/QEMU-BUILDS.md). `./qemumac doctor` says what is
 there and what is missing, and changes nothing.
@@ -151,7 +151,7 @@ Standard (Drive Setup, or Disk Utility on Mac OS X). Then, with the VM shut down
 ./qemumac shared list             # what is on it
 ```
 
-Both work the same on macOS and Ubuntu (where they ask for `sudo`), release the disk when
+Both work the same on macOS and Ubuntu (where `put` and `list` ask for `sudo`), release the disk when
 done, and do not replace a different file of the same name unless you pass `--replace` with
 `put`. `get` never replaces. Names are at most 31 characters.
 
@@ -163,9 +163,15 @@ The shared disk is also the way to move files between VMs.
 
 ### Resource forks
 
-Classic Mac files have a data fork and a resource fork. A copy from Ubuntu or macOS
-takes only the data, so an application arrives broken. Pack it first, as a `.sit` or
-MacBinary (`.bin`) file. Plain data files (text, source, pictures) copy as they are.
+Classic Mac files have a data fork and a resource fork, and an application is mostly the second.
+
+- `shared get` of a file with a resource fork saves `NAME.bin`, a MacBinary file that keeps
+  both forks, and says so.
+- `shared put` copies plain data. A file from macOS that has a resource fork is refused: pack
+  it first. A Mac application is best carried to the disk as a `.sit` or MacBinary (`.bin`) file.
+- A mounted disk on Ubuntu shows only data forks. `get` uses `hfsutils` instead, on a Mac OS
+  Standard disk that you have not mounted yourself; where it cannot, it says that only the data
+  fork was copied, and refuses a file that has no data at all.
 
 To unpack inside the guest you need StuffIt Expander. With the VM shut down, run
 `./qemumac download stuffit_expander_55_img`: it lands on the shared disk as
