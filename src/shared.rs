@@ -1107,21 +1107,15 @@ fn print_listing(mut command: Command, roman: bool) -> Result<()> {
     }
     // A name must not steer the terminal: a Mac's "Icon" file ends in a
     // carriage return, and a downloaded disk could name a file anything.
-    let shown: Vec<u8> = out
-        .stdout
-        .iter()
-        .map(|&b| match b {
-            b'\n' | b'\t' => b,
-            0..=31 | 127 => b'?',
-            _ => b,
-        })
-        .collect();
     let text = if roman {
-        macroman::decode(&shown).into_bytes()
+        macroman::decode(&out.stdout)
     } else {
-        shown
+        String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    std::io::stdout().write_all(&text).context(failed)
+    let shown = text.replace(|c: char| c.is_control() && c != '\n' && c != '\t', "?");
+    std::io::stdout()
+        .write_all(shown.as_bytes())
+        .context(failed)
 }
 
 /// Contents only; `to` is a file of ours or does not exist. HFS keeps no Unix

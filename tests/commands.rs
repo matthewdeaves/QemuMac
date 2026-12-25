@@ -709,3 +709,40 @@ fn without_a_terminal_each_menu_names_what_answers_it() {
     s.run(&["download"])
         .failed("There is no terminal to choose at: name what to download, as in ");
 }
+
+/// Without a QemuMac folder there is no qemu-install/ to look at, least of all
+/// one that happens to be where the command was typed.
+#[test]
+fn doctor_without_a_folder_takes_no_build_from_where_you_stand() {
+    let s = Sandbox::new();
+    common::program(
+        &s.path("qemu-install/bin/qemu-system-ppc"),
+        "#!/bin/sh\necho 'QEMU emulator version 1.0.0'\n",
+    );
+    let out = s
+        .command(&["doctor"])
+        .env("QEMUMAC_HOME", s.path("nowhere"))
+        .env_remove("QEMUMAC_QEMU_INSTALL_DIR")
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.contains("nowhere"), "{said}");
+    assert!(!said.contains("1.0.0"), "{said}");
+}
+
+/// lsof is in an sbin folder, which not every PATH has.
+#[test]
+fn lsof_is_found_outside_the_path() {
+    let s = Sandbox::new();
+    fs::rename(s.path("tools/lsof"), s.path("system-bin/lsof")).unwrap();
+    s.run(&["doctor"]).says("ok      lsof or fuser");
+}
+
+#[test]
+fn a_typed_description_is_one_line() {
+    let s = Sandbox::new();
+    s.typed("1\n1\nold\x16\rone\n", &["new", "q"]).ok();
+    let conf = s.read("home/vms/q/q.conf");
+    assert!(!conf.contains(&b'\r'), "{}", String::from_utf8_lossy(&conf));
+}

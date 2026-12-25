@@ -1324,3 +1324,11 @@ fn linux_a_zipped_download_is_unpacked_onto_the_disk() {
     s.run(&["download", "t", "-y"]).ok();
     assert_eq!(s.read("mnt/App"), b"payload");
 }
+
+#[test]
+fn linux_a_name_cannot_steer_the_terminal() {
+    let s = linux_box();
+    s.file("mnt/a\u{9b}31m\u{9d}b", "x");
+    let ran = s.run(&["shared", "list"]).ok();
+    assert!(ran.out.contains("a?31m?b"), "{}", ran.out);
+}

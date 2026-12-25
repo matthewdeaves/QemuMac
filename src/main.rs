@@ -38,9 +38,11 @@ fn dispatch() -> Result<()> {
         let _ = write!(std::io::stdout(), "{text}");
         return Ok(());
     }
-    let host = host::Host::detect()?;
+    let mut host = host::Host::detect()?;
     // Doctor changes nothing, so it does not make the folder.
     if matches!(command, cli::Command::Doctor) && !host.home.is_dir() {
+        // Relative to the folder, as it will be, not to where this was typed.
+        host.qemu_install_dir = host.home.join(&host.qemu_install_dir);
         return doctor::doctor(&host, false);
     }
     crate::files::ensure_directory(&host.home)?;

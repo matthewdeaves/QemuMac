@@ -442,7 +442,7 @@ pub struct Config {
 
 /// Just the DESCRIPTION, for menus; "" when the file cannot be read as one.
 pub fn description(text: &str) -> String {
-    parse("", text, "")
+    parse("", text, "~")
         .ok()
         .and_then(|mut m| m.remove("DESCRIPTION"))
         .unwrap_or_default()

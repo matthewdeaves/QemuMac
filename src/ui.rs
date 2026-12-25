@@ -145,8 +145,11 @@ pub fn menu(prompt: &str, items: &[String], back: bool, instead: &str) -> Result
 pub fn ask_text(prompt: &str, default: &str) -> String {
     let _ = write!(std::io::stderr(), "\n{} [{default}]: ", paint("33", prompt));
     match read_line() {
-        Some(answer) if !answer.is_empty() => answer,
-        _ => default.to_string(),
+        // Arrow keys and pasted line ends leave control characters behind.
+        Some(answer) => Some(answer.replace(char::is_control, ""))
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| default.to_string()),
+        None => default.to_string(),
     }
 }
 

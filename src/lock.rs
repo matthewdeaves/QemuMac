@@ -33,6 +33,13 @@ impl DiskLock {
     pub fn take(disk: &Path) -> Result<DiskLock, Refused> {
         let disk = link_target(disk);
         let path = beside(&disk, ".qemumac.lock");
+        // Still a link: following it went round and round.
+        if fs::symlink_metadata(&disk).is_ok_and(|m| m.is_symlink()) {
+            return Err(Refused::Unusable(format!(
+                "Too many levels of symbolic links at {}.",
+                disk.display()
+            )));
+        }
         let cannot = |e: std::io::Error| {
             Refused::Unusable(format!(
                 "Cannot use the lock file {}: {e}. Check that you may write it and its folder (ls -l).",

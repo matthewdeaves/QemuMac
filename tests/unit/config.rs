@@ -342,3 +342,15 @@ fn what_may_follow_a_value() {
         refused(&minimal(&format!("DESCRIPTION={bad}")));
     }
 }
+
+#[test]
+fn a_home_in_another_line_does_not_hide_the_description() {
+    for line in [
+        r#"HD_IMAGE="$HOME/disk""#,
+        "HD_IMAGE=~/disk",
+        r#"PRAM_FILE="${HOME}/p""#,
+    ] {
+        let text = format!("ARCH=\"ppc\"\n{line}\nDESCRIPTION=\"My Mac\"\n");
+        assert_eq!(crate::config::description(&text), "My Mac", "{line}");
+    }
+}

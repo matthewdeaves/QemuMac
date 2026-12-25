@@ -30,3 +30,15 @@ fn a_lock_to_be_kept_does_not_close_on_exec() {
     lock.keep_across_exec().unwrap();
     assert_eq!(flags(), 0);
 }
+
+#[test]
+fn links_that_go_round_are_not_a_disk() {
+    let dir = Temp::folder(&std::env::temp_dir()).unwrap();
+    let (a, b) = (dir.path.join("a"), dir.path.join("b"));
+    std::os::unix::fs::symlink(&b, &a).unwrap();
+    std::os::unix::fs::symlink(&a, &b).unwrap();
+    match DiskLock::take(&a) {
+        Err(Refused::Unusable(why)) => assert!(why.contains("links"), "{why}"),
+        _ => panic!("taken"),
+    }
+}
