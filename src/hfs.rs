@@ -131,7 +131,7 @@ pub fn standard_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Standard> {
         });
     }
     // hmount counts the Apple_HFS entries, from 1.
-    let starts = hfs_partitions(&read);
+    let starts = hfs_partitions(&read, b"Apple_HFS\0");
     let (partition, start) = (1..)
         .zip(&starts)
         .map(|(n, &at)| (n, read(at)))
@@ -143,8 +143,9 @@ pub fn standard_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Standard> {
     })
 }
 
-/// Where each Apple_HFS partition of an Apple partition map starts.
-fn hfs_partitions(read: impl Fn(u64) -> Vec<u8>) -> Vec<u64> {
+/// Where each partition of an Apple partition map starts whose type begins as
+/// `kind` does. Linux and hfsutils both count this map in blocks of 512.
+fn hfs_partitions(read: impl Fn(u64) -> Vec<u8>, kind: &[u8]) -> Vec<u64> {
     const BLOCK: u64 = 512;
     let mut starts = Vec::new();
     if !read(0).starts_with(b"ER") {
@@ -158,7 +159,7 @@ fn hfs_partitions(read: impl Fn(u64) -> Vec<u8>) -> Vec<u64> {
             break;
         }
         entries = u64::from(long(&entry, 4).unwrap_or(0));
-        if entry.get(48..58) == Some(b"Apple_HFS\0") {
+        if entry.get(48..48 + kind.len()) == Some(kind) {
             starts.extend(long(&entry, 8).map(|b| u64::from(b) * BLOCK));
         }
         block += 1;
@@ -179,7 +180,8 @@ fn short(bytes: &[u8], at: usize) -> Option<u16> {
 /// volume.
 pub fn linux_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Vec<u8>> {
     let at = if read(0).starts_with(b"ER") {
-        *hfs_partitions(&read).first()?
+        // Linux takes Apple_HFSX too.
+        *hfs_partitions(&read, b"Apple_HFS").first()?
     } else {
         0
     };

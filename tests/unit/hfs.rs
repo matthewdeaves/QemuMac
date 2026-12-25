@@ -162,11 +162,20 @@ fn the_volume_linux_would_mount() {
     let (map, free) = (("Apple_partition_map", b"\0\0"), ("Apple_Free", b"BD"));
     let (hfs, plus) = (("Apple_HFS", b"BD"), ("Apple_HFS", b"H+"));
     let disk = partitioned(&[map, plus, free, hfs]);
-    assert_eq!(hfs_partitions(reads(&disk)), [24 * 512, 40 * 512]);
-    assert!(hfs_partitions(reads(&[0; 2048])).is_empty());
+    assert_eq!(
+        hfs_partitions(reads(&disk), b"Apple_HFS"),
+        [24 * 512, 40 * 512]
+    );
+    assert!(hfs_partitions(reads(&[0; 2048]), b"Apple_HFS").is_empty());
     let found = linux_volume(reads(&disk)).unwrap();
     assert_eq!(&found[1024..1026], b"H+", "the first of them");
     assert_eq!(linux_volume(reads(&partitioned(&[map, free]))), None);
+    // Linux takes a case-sensitive one too; hmount does not count it.
+    let cased = ("Apple_HFSX", b"HX");
+    let disk = partitioned(&[map, cased]);
+    assert_eq!(&linux_volume(reads(&disk)).unwrap()[1024..1026], b"HX");
+    let both = partitioned(&[map, cased, hfs]);
+    assert_eq!(standard_volume(reads(&both)).unwrap().partition, Some(1));
     // HFS+ inside a Mac OS Standard wrapper: blocks of 1024 from sector 4,
     // and the volume three blocks in.
     let mut wrapped = vec![0u8; 16384];
