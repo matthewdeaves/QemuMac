@@ -36,14 +36,15 @@ const NO_ISO: &str = "None (Boot from hard disk)";
 /// user stands.
 fn config_path(host: &Host, vm: &str) -> String {
     let from_caller = host.caller_dir.join(vm);
-    if from_caller.is_file()
-        || vm.contains('/')
-        || Path::new(vm).extension().is_some_and(|e| e == "conf")
-    {
-        from_caller.to_string_lossy().into_owned()
-    } else {
-        format!("vms/{vm}/{vm}.conf")
+    if !from_caller.is_file() {
+        if let Some((_, path)) = vms().into_iter().find(|(name, _)| name == vm) {
+            return path.to_string_lossy().into_owned();
+        }
+        if !vm.contains('/') && Path::new(vm).extension().is_none_or(|e| e != "conf") {
+            return format!("vms/{vm}/{vm}.conf");
+        }
     }
+    from_caller.to_string_lossy().into_owned()
 }
 
 fn user_home() -> String {
@@ -82,11 +83,23 @@ fn check_files_differ(conf: &str, c: &Config) -> Result<()> {
 pub fn vms() -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
     for dir in fs::read_dir("vms").into_iter().flatten().flatten() {
-        for file in fs::read_dir(dir.path()).into_iter().flatten().flatten() {
-            let path = file.path();
-            if path.is_file() && path.extension().is_some_and(|e| e == "conf") {
-                found.push((dir.file_name().to_string_lossy().into_owned(), path));
-            }
+        let folder = dir.file_name().to_string_lossy().into_owned();
+        let confs: Vec<PathBuf> = fs::read_dir(dir.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|file| file.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "conf"))
+            .collect();
+        for path in &confs {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            // A renamed folder keeps its old config's name and is still one VM.
+            let name = if confs.len() == 1 || stem == folder.as_str() {
+                folder.clone()
+            } else {
+                format!("{folder}/{stem}")
+            };
+            found.push((name, path.clone()));
         }
     }
     found.sort_by(|a, b| a.1.cmp(&b.1));
@@ -653,7 +666,7 @@ impl Vm<'_> {
     fn run_command(&self) -> String {
         let vm = vms()
             .into_iter()
-            .find(|(n, _)| self.conf == format!("vms/{n}/{n}.conf"))
+            .find(|(_, path)| path == Path::new(&self.conf))
             .map_or(self.conf.clone(), |(n, _)| n);
         let vm = if vm == self.conf {
             self.host.typed_path(&vm)

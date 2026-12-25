@@ -298,6 +298,28 @@ fn the_url_check_fails_only_for_a_gone_address() {
     assert!(!out.status.success());
 }
 
+/// Every name in the list is one that run takes, and new makes no other.
+#[test]
+fn a_vm_is_listed_and_run_by_one_name() {
+    let s = Sandbox::new();
+    s.vm("a", &["ARCH=\"ppc\""]);
+    fs::create_dir(s.path("home/vms/copy")).unwrap();
+    fs::copy(s.path("home/vms/a/a.conf"), s.path("home/vms/copy/a.conf")).unwrap();
+    s.file("home/vms/a/b.conf", b"ARCH=\"ppc\"\n");
+    let listed = s.run(&["list", "vms"]).ok().out;
+    let names: Vec<&str> = listed
+        .lines()
+        .filter_map(|l| l.split('\t').next())
+        .collect();
+    assert_eq!(names, ["a", "a/b", "copy"]);
+    for name in names {
+        s.run(&["run", name]).never("Config file not found");
+    }
+    s.run(&["new", "q.conf", "--arch", "m68k"])
+        .failed("nor ending in .conf");
+    assert!(!s.exists("home/vms/q.conf"));
+}
+
 #[test]
 fn a_new_config_holds_what_its_machine_has() {
     let s = Sandbox::new();

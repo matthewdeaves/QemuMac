@@ -22,8 +22,11 @@ const NO_INSTALLER: &str = "None (manual setup)";
 
 fn check_name(name: &str) -> Result<()> {
     let allowed = |c: char| c.is_ascii_alphanumeric() || "._ -".contains(c);
-    if name.is_empty() || name.starts_with(['-', '.']) || !name.chars().all(allowed) {
-        crate::fail!("A VM name may use letters, digits, spaces and . _ - (not starting with - or .): '{name}'");
+    // "run" takes a name ending in .conf for a config file.
+    let like_a_file = Path::new(name).extension().is_some_and(|e| e == "conf");
+    if name.is_empty() || like_a_file || name.starts_with(['-', '.']) || !name.chars().all(allowed)
+    {
+        crate::fail!("A VM name may use letters, digits, spaces and . _ - (not starting with - or ., nor ending in .conf): '{name}'");
     }
     Ok(())
 }
