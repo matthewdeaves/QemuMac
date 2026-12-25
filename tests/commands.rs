@@ -41,6 +41,13 @@ fn new_from_the_menus_has_a_way_back() {
         .lines()
         .find_map(|l| l.strip_suffix(") Back"))
         .expect(&shown);
+    // "Quit" is the next number, and leaves with nothing made.
+    let quit = back.parse::<usize>().unwrap() + 1;
+    assert!(shown.contains(&format!("\n{quit}) Quit")), "{shown}");
+    s.typed(&format!("2\n{quit}\n"), &["new", "q"])
+        .ok()
+        .never("Invalid selection");
+    assert!(!s.exists("home/vms/q"));
     s.typed(&format!("2\n{back}\n1\n1\nback again\n"), &["new", "q"])
         .ok();
     assert_eq!(s.run(&["list"]).out, "q\tm68k\tback again\n");
