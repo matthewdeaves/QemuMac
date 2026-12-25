@@ -34,7 +34,7 @@ pub fn md5_of(path: &Path) -> Result<String> {
 /// Bytes an ordinary user can still write in `dir`, when the system says.
 // The fields are narrower on macOS than on Linux.
 #[allow(clippy::useless_conversion)]
-fn free_bytes(dir: &Path) -> Option<u64> {
+pub fn free_bytes(dir: &Path) -> Option<u64> {
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: a NUL-terminated path, and room for one statvfs.

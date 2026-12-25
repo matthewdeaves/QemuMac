@@ -75,21 +75,18 @@ fn free_space() {
 }
 
 #[test]
-fn the_resource_fork_size_as_hls_prints_it() {
+fn the_fork_sizes_as_hls_prints_them() {
     let line = b"f  APPL/TEST       300         0 Jan  1  1904 :App\n";
-    assert_eq!(resource_fork(line), Some(300));
+    assert_eq!(fork_sizes(line), Some((300, 0)));
     // Type and creator are MacRoman, and may hold spaces.
     let odd = b"fi \xc4 AB/\xa5 7          0        12 Dec 25 01:49 :a: b\n";
-    assert_eq!(resource_fork(odd), Some(0));
+    assert_eq!(fork_sizes(odd), Some((0, 12)));
+    assert_eq!(fork_sizes(b"d         0 items  Jan  1  1904 :F:\n"), None);
     assert_eq!(
-        resource_fork(b"d         0 items  Jan  1  1904 :F:\n"),
+        fork_sizes(b"hls: \":x\": no such file or directory\n"),
         None
     );
-    assert_eq!(
-        resource_fork(b"hls: \":x\": no such file or directory\n"),
-        None
-    );
-    assert_eq!(resource_fork(b""), None);
+    assert_eq!(fork_sizes(b""), None);
 }
 
 #[test]
@@ -103,6 +100,14 @@ fn only_a_plain_standard_volume_is_for_hfsutils() {
     start[1148..1150].copy_from_slice(b"H+");
     assert!(!is_standard(&start), "HFS wrapped round HFS+");
     assert!(!is_standard(&start[..1025]));
+}
+
+/// A disk of 512-byte blocks, read the way the program reads one.
+fn reads(disk: &[u8]) -> impl Fn(u64) -> Vec<u8> + '_ {
+    |at| {
+        let at = usize::try_from(at).unwrap().min(disk.len());
+        disk[at..(at + 1536).min(disk.len())].to_vec()
+    }
 }
 
 /// A disk with a partition map: each entry's type, and what its volume starts
@@ -124,11 +129,7 @@ fn partitioned(entries: &[(&str, &[u8; 2])]) -> Vec<u8> {
 }
 
 fn found(disk: &[u8]) -> Option<(Option<u32>, u32)> {
-    let read = |at: u64| {
-        let from = usize::try_from(at).unwrap().min(disk.len());
-        disk[from..disk.len().min(from + 1536)].to_vec()
-    };
-    standard_volume(read).map(|v| (v.partition, v.partitions))
+    standard_volume(reads(disk)).map(|v| (v.partition, v.partitions))
 }
 
 #[test]
@@ -150,4 +151,57 @@ fn the_standard_volume_of_a_disk() {
     assert_eq!(found(&partitioned(&[map, hfs, hfs])), Some((Some(1), 2)));
     assert_eq!(found(&partitioned(&[map, plus])), None);
     assert_eq!(found(b"ER"), None);
+}
+
+fn set(disk: &mut [u8], at: usize, bytes: &[u8]) {
+    disk[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+#[test]
+fn the_volume_linux_would_mount() {
+    let (map, free) = (("Apple_partition_map", b"\0\0"), ("Apple_Free", b"BD"));
+    let (hfs, plus) = (("Apple_HFS", b"BD"), ("Apple_HFS", b"H+"));
+    let disk = partitioned(&[map, plus, free, hfs]);
+    assert_eq!(hfs_partitions(reads(&disk)), [24 * 512, 40 * 512]);
+    assert!(hfs_partitions(reads(&[0; 2048])).is_empty());
+    let found = linux_volume(reads(&disk)).unwrap();
+    assert_eq!(&found[1024..1026], b"H+", "the first of them");
+    assert_eq!(linux_volume(reads(&partitioned(&[map, free]))), None);
+    // HFS+ inside a Mac OS Standard wrapper: blocks of 1024 from sector 4,
+    // and the volume three blocks in.
+    let mut wrapped = vec![0u8; 16384];
+    set(&mut wrapped, 1024, b"BD");
+    set(&mut wrapped, 1024 + 20, &1024u32.to_be_bytes());
+    set(&mut wrapped, 1024 + 28, &4u16.to_be_bytes());
+    set(&mut wrapped, 1024 + 124, b"H+");
+    set(&mut wrapped, 1024 + 126, &3u16.to_be_bytes());
+    set(&mut wrapped, 4 * 512 + 3 * 1024 + 1024, b"HX");
+    let found = linux_volume(reads(&wrapped)).unwrap();
+    assert_eq!(&found[1024..1026], b"HX");
+    // A plain Standard volume is itself.
+    set(&mut wrapped, 1024 + 124, &[0, 0]);
+    assert_eq!(&linux_volume(reads(&wrapped)).unwrap()[1024..1026], b"BD");
+}
+
+#[test]
+fn why_linux_would_only_read_it() {
+    let with = |signature: &[u8], attributes: u32| {
+        let mut start = vec![0u8; 1536];
+        set(&mut start, 1024, signature);
+        set(&mut start, 1028, &attributes.to_be_bytes());
+        read_only_reason(&start)
+    };
+    let (unmounted, inconsistent, journaled, locked) = (1 << 8, 1 << 11, 1 << 13, 1 << 15);
+    let unclean = |journaled| Some(ReadOnly::Unclean { journaled });
+    assert_eq!(with(b"H+", unmounted), None);
+    assert_eq!(with(b"H+", 0), unclean(false));
+    assert_eq!(with(b"HX", journaled), unclean(true));
+    assert_eq!(with(b"H+", unmounted | inconsistent), unclean(false));
+    assert_eq!(with(b"H+", unmounted | locked), Some(ReadOnly::Locked));
+    assert_eq!(
+        with(b"HX", unmounted | journaled),
+        Some(ReadOnly::Journaled)
+    );
+    assert_eq!(with(b"BD", 0), None);
+    assert_eq!(read_only_reason(&[0; 100]), None);
 }

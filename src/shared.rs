@@ -7,12 +7,13 @@
 use crate::config::DEFAULT_SHARED_DISK;
 use crate::fail::{Context, Fail, Result};
 use crate::files::{self, Temp};
-use crate::hfs::{self, Entry, Standard};
+use crate::hfs::{self, Entry, ReadOnly, Standard};
+use crate::hfsutils::Hfsutils;
 use crate::host::Host;
 use crate::inuse::{disk_use, hfs_volumes, Use};
 use crate::lock::{DiskLock, Refused};
 use crate::proc::{self, capture};
-use crate::{macroman, run, ui};
+use crate::{fetch, macroman, run, ui};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write;
@@ -26,6 +27,44 @@ pub const HFS_TOOLS: [&str; 7] = [
 const READ_ONLY_HELP: &str = "Linux does this to a volume that was not cleanly unmounted, for \
      example after a VM was stopped without shutting down. To repair it, start a VM, let Mac OS \
      check the disk, and shut down from its menu.";
+
+/// What to say of a disk that Linux mounts read-only, from the reason its
+/// header gives. Mac OS Standard is only ever unclean or locked.
+fn read_only_help(why: Option<ReadOnly>) -> String {
+    const JOURNAL: &str = "run in its Terminal: sudo diskutil disableJournal /Volumes/NAME (NAME is what the Mac calls the disk)";
+    match why {
+        Some(ReadOnly::Journaled) => format!(
+            "It is journaled HFS+, which Mac OS X makes by default and Linux does not write. To write to it from here, start a Mac OS X VM, {JOURNAL}, and shut down. Or copy the files inside a VM."
+        ),
+        Some(ReadOnly::Locked) => "The volume is marked as locked. Start a VM, unlock it there, and shut down.".into(),
+        Some(ReadOnly::Unclean { journaled: true }) => format!(
+            "{READ_ONLY_HELP} It is journaled HFS+ as well, which Linux does not write: while the VM is up, {JOURNAL}."
+        ),
+        _ => READ_ONLY_HELP.into(),
+    }
+}
+
+/// Said when the file is larger than the room there is.
+fn require_room(name: &str, size: u64, free: Option<u64>, old: Option<u64>) -> Result<()> {
+    let Some(free) = free.filter(|free| size > *free) else {
+        return Ok(());
+    };
+    let mb = |bytes: u64| bytes.div_ceil(1 << 20);
+    let mut message = format!(
+        "'{name}' is {} MB and the shared disk has {} MB free, so nothing was copied.",
+        mb(size),
+        free >> 20
+    );
+    if let Some(old) = old {
+        message += &format!(
+            " Replacing needs room for both copies: the one there ({} MB) is kept until the new one is written. Move it to the Trash inside a VM and empty the Trash, or make room otherwise, then run this again.",
+            mb(old)
+        );
+    } else {
+        message += " Make room inside a VM, then run this again.";
+    }
+    Err(Fail::new(message))
+}
 
 /// How the disk is opened for a command.
 enum Road {
@@ -173,13 +212,18 @@ impl<'a> Shared<'a> {
         (road, volume)
     }
 
-    /// Open with hfsutils. Refuses when hfsutils already has a volume open:
-    /// releasing ours would leave the user's no longer current. True when the
-    /// disk can only be read.
-    fn hfs_mount(&self, _held: &DiskLock, volume: Option<&Standard>) -> Result<bool> {
+    /// Open with hfsutils. In your own HOME (`shared mount`) it refuses when a
+    /// volume is open there already: releasing ours would leave yours no longer
+    /// current. True when the disk can only be read.
+    fn hfs_mount(
+        &self,
+        hfs: &Hfsutils,
+        _held: &DiskLock,
+        volume: Option<&Standard>,
+    ) -> Result<bool> {
         proc::require(&HFS_TOOLS)?;
         self.require_free()?;
-        if capture("hpwd", [""; 0]).is_some_and(|o| o.ok()) {
+        if hfs.done("hpwd", &[""; 0]) {
             ui::error("hfsutils already has a volume of yours open, which is left alone.");
             return Err(Fail::new("Release it, then retry: humount"));
         }
@@ -197,23 +241,12 @@ impl<'a> Shared<'a> {
             }
             args.push(n.to_string());
         }
-        match capture("hmount", &args) {
+        match hfs.capture("hmount", &args) {
             Some(o) if o.ok() => Ok(o.all().contains("\" (locked)")),
             o => Err(self.mount_failure(
                 &o.map_or("hmount did not run".into(), |o| o.all()),
                 "Is it a Mac OS Standard disk?",
             )),
-        }
-    }
-
-    /// Release this image and no other volume.
-    fn hfs_release(&self) -> bool {
-        match hfs_volumes() {
-            Ok(volumes) => volumes
-                .iter()
-                .find(|v| files::same_file(Path::new(&v.path), self.path()))
-                .is_none_or(|v| capture("humount", [&v.path]).is_some_and(|o| o.ok())),
-            Err(_) => false,
         }
     }
 
@@ -296,8 +329,22 @@ impl<'a> Shared<'a> {
         }
     }
 
+    /// There is one mount point for every disk, so one mounting at a time: a
+    /// second mount would cover the first, and take its files.
+    fn lock_mount_point(&self) -> Result<DiskLock> {
+        let point = &self.host.mount_point;
+        DiskLock::take(point).map_err(|r| match r {
+            Refused::Held(who) => Fail::new(format!(
+                "Another command is using the mount point {}. {who} Wait for it, then retry.",
+                point.display()
+            )),
+            Refused::Unusable(why) => Fail::new(why),
+        })
+    }
+
     /// Mount it, holding the disk's lock. `quiet` says only what went wrong.
-    fn linux_mount(&self, _held: &DiskLock, quiet: bool) -> Result<()> {
+    /// The lock returned keeps the mount point ours until it is dropped.
+    fn linux_mount(&self, _held: &DiskLock, quiet: bool) -> Result<DiskLock> {
         // Refuse a busy disk, and one with nothing to mount, before asking for
         // a password; look again after it: the prompt may have waited long.
         self.require_free()?;
@@ -307,6 +354,15 @@ impl<'a> Shared<'a> {
             crate::fail!("Mounting needs sudo");
         }
         let point = &self.host.mount_point;
+        let point_lock = self.lock_mount_point()?;
+        // Looked at again under the lock: another disk may be there by now.
+        if self.mounted() {
+            crate::fail!(
+                "Something is mounted at {} by now, so nothing was mounted over it. Wait for the other command, or unmount it with: sudo umount {}",
+                point.display(),
+                ui::shell_word(&point.to_string_lossy())
+            );
+        }
         fs::create_dir_all(point)
             .context(|| format!("Failed to create directory {}", point.display()))?;
         self.require_free()?;
@@ -321,7 +377,7 @@ impl<'a> Shared<'a> {
             let out = self.mount_as(kind, &options, quiet)?;
             if out.status.success() {
                 self.say_mounted(label, quiet);
-                return Ok(());
+                return Ok(point_lock);
             }
             errors = String::from_utf8_lossy(&out.stderr).into_owned();
         }
@@ -355,13 +411,25 @@ impl<'a> Shared<'a> {
     /// Linux mounts an unclean volume read-only however it was asked.
     fn say_mounted(&self, label: &str, quiet: bool) {
         match self.read_only() {
-            Some(true) => ui::error(&format!("Mounted as {label}, READ-ONLY. {READ_ONLY_HELP}")),
+            Some(true) => ui::error(&format!(
+                "Mounted as {label}, READ-ONLY. {}",
+                read_only_help(self.read_only_reason())
+            )),
             _ if quiet => {}
             Some(false) => ui::info(&format!("Mounted as {label} (read-write)")),
             None => ui::info(&format!(
                 "Mounted as {label} (could not check whether it can be written to)"
             )),
         }
+    }
+
+    /// The start of the volume Linux mounts from this disk.
+    fn linux_volume(&self) -> Option<Vec<u8>> {
+        hfs::linux_volume(|at| files::part(self.path(), at, 1536).unwrap_or_default())
+    }
+
+    fn read_only_reason(&self) -> Option<ReadOnly> {
+        hfs::read_only_reason(&self.linux_volume()?)
     }
 
     fn linux_umount(&self) -> bool {
@@ -380,20 +448,23 @@ impl<'a> Shared<'a> {
         if self.host.macos {
             let lock = self.lock()?;
             ui::info(&format!("Opening shared disk with hfsutils: {}", self.disk));
-            let locked = self.hfs_mount(&lock, self.road().1.as_ref())?;
+            let locked = self.hfs_mount(&Hfsutils::yours(), &lock, self.road().1.as_ref())?;
             ui::success("Shared disk mounted via hfsutils");
             if locked {
                 ui::error("It can only be read (is the file write-protected?).");
             }
             println!();
             ui::info("Use hfsutils commands to access files:");
-            println!("  hls              - List files on the disk");
-            println!("  hcopy -r file :  - Copy file TO the disk");
-            println!("  hcopy -r :file . - Copy file FROM the disk");
+            println!("  hls               # List files on the disk");
+            println!("  hcopy -r file :   # Copy file TO the disk");
+            println!("  hcopy -r :file .  # Copy file FROM the disk");
             println!(
-                "  hcopy -m :file . - The same for an application: MacBinary keeps both forks"
+                "  hcopy -m :file .  # The same for an application: MacBinary keeps both forks"
             );
-            println!("  {} - Release the disk when done", self.command("release"));
+            println!(
+                "  {}  # Release the disk when done",
+                self.command("release")
+            );
             return Ok(());
         }
         if self.mounted() {
@@ -405,7 +476,7 @@ impl<'a> Shared<'a> {
             );
         }
         let lock = self.lock()?;
-        self.linux_mount(&lock, false)?;
+        let _point = self.linux_mount(&lock, false)?;
         ui::success(&format!(
             "Shared disk mounted at: {}",
             self.host.mount_point.display()
@@ -477,7 +548,7 @@ impl<'a> Shared<'a> {
                     .any(|v| v.current && files::same_file(Path::new(&v.path), self.path()))
             });
         if current {
-            return list_volume();
+            return list_volume(&Hfsutils::yours());
         }
         let session = self.open()?;
         session.list()?;
@@ -495,12 +566,15 @@ impl<'a> Shared<'a> {
             release: false,
             via: Via::Mount { roman: false },
             read_only: false,
+            hfs: Hfsutils::yours(),
+            point: None,
             lock,
             _guard: guard,
         };
         match self.road() {
             (Road::Hfsutils, volume) => {
-                session.read_only = self.hfs_mount(&session.lock, volume.as_ref())?;
+                session.hfs = Hfsutils::private()?;
+                session.read_only = self.hfs_mount(&session.hfs, &session.lock, volume.as_ref())?;
                 session.via = Via::Hfsutils;
                 session.release = true;
             }
@@ -515,7 +589,7 @@ impl<'a> Shared<'a> {
                 if volume.is_some() {
                     ui::info("Without hfsutils the disk is mounted with sudo, which carries no resource forks.");
                 }
-                self.linux_mount(&session.lock, true)?;
+                session.point = Some(self.linux_mount(&session.lock, true)?);
                 session.release = true;
             }
         }
@@ -536,6 +610,16 @@ impl<'a> Shared<'a> {
         Ok(())
     }
 
+    fn require_writable(&self, read_only: bool) -> Result<()> {
+        if read_only {
+            crate::fail!(
+                "Linux can only read the shared disk, so nothing was copied or downloaded. {}",
+                read_only_help(self.read_only_reason())
+            );
+        }
+        Ok(())
+    }
+
     /// Everything about the disk that can be known before a long download.
     pub fn check_ready(&self, name: &str, size: Option<u64>) -> Result<()> {
         self.check_name(name)?;
@@ -543,16 +627,20 @@ impl<'a> Shared<'a> {
         self.require_volume()?;
         let (road, volume) = self.road();
         match road {
-            Road::Mounted => return self.require_own_mount(),
+            Road::Mounted => {
+                self.require_own_mount()?;
+                return self.require_writable(self.read_only() == Some(true));
+            }
             Road::Hfsutils => proc::require(&HFS_TOOLS)?,
-            Road::Mount => {}
+            Road::Mount => self.require_writable(self.read_only_reason().is_some())?,
         }
         self.require_free()?;
         let start = match volume {
-            Some(volume) => volume.start,
-            None => files::head(self.path(), 1536)?,
+            Some(volume) => Some(volume.start),
+            None => self.linux_volume(),
         };
-        if let (Some(size), Some(free)) = (size, hfs::free_bytes(&start)) {
+        let free = start.as_deref().and_then(hfs::free_bytes);
+        if let (Some(size), Some(free)) = (size, free) {
             if size > free {
                 crate::fail!(
                     "The download is {} MB and the shared disk has {} MB free. Make room inside a VM, then run this again.",
@@ -567,14 +655,17 @@ impl<'a> Shared<'a> {
     /// Copy `file` onto the disk as `name`. The file is only read. The copy is
     /// made under another name and renamed, so a full disk cannot leave half a
     /// file under the real name, or lose the one that was there.
-    pub fn put(&self, file: &Path, name: &str, replace: bool, yes: bool) -> Result<()> {
+    pub fn put(&self, file: &Path, name: &str, replace: bool) -> Result<()> {
         // Refused before the disk is opened.
         self.check_name(name)?;
         let shown = file.display();
+        // As you would type it: short when it is below where you are.
+        let typed = file.strip_prefix(&self.host.caller_dir).unwrap_or(file);
         if file.is_dir() {
             crate::fail!(
-                "'{shown}' is a folder, and only single files can be copied. Pack it into one first, for example: zip -r folder.zip {}",
-                ui::shell_word(name)
+                "'{shown}' is a folder, and only single files can be copied. A folder of plain files can be packed into one with:\n  zip -r folder.zip {}\nthen: {}\nA zip loses resource forks: pack Mac applications as .sit or MacBinary.",
+                ui::shell_word(&typed.to_string_lossy()),
+                self.command("put folder.zip")
             );
         }
         if !file.is_file() {
@@ -582,16 +673,15 @@ impl<'a> Shared<'a> {
         }
         if self.host.macos && has_resource_fork(file) {
             crate::fail!(
-                "'{shown}' has a resource fork, which this command cannot carry, so nothing was copied. Pack it first, for example: zip -r file.zip {}",
-                ui::shell_word(name)
+                "'{shown}' has a resource fork, which this command cannot carry, so nothing was copied. Save it as a StuffIt archive (.sit) or as MacBinary (.bin), which keep the fork, and put that. A zip does not suit: StuffIt Expander cannot put the fork back together from it."
             );
         }
         // A copy says one or two lines.
         let session = self.open()?;
         let same = if session.via == Via::Hfsutils {
-            session.put_hfs(file, name, replace, yes)?
+            session.put_hfs(file, name, replace)?
         } else {
-            session.put_mounted(file, name, replace, yes)?
+            session.put_mounted(file, name, replace)?
         };
         session.close()?;
         if same {
@@ -606,6 +696,9 @@ impl<'a> Shared<'a> {
     /// replaced.
     pub fn get(&self, name: &str, folder: &Path) -> Result<()> {
         hfs::check_name(name)?;
+        if !folder.is_dir() {
+            crate::fail!("There is no folder {} to copy into", folder.display());
+        }
         let session = self.open()?;
         let temp = Temp::folder(folder)?;
         let copy = temp.path.join("file");
@@ -666,15 +759,6 @@ fn has_resource_fork(file: &Path) -> bool {
     fs::metadata(file.join("..namedfork/rsrc")).is_ok_and(|m| m.len() > 0)
 }
 
-/// The size of the resource fork of a file on the open hfsutils volume.
-fn resource_fork_on_disk(escaped: &OsStr) -> Result<u64> {
-    let out = Command::new("hls").arg("-ld").arg(escaped).output();
-    out.ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| hfs::resource_fork(&o.stdout))
-        .ok_or_else(|| Fail::new("Could not read the shared disk"))
-}
-
 /// The mount table writes a space, tab, newline and backslash in octal.
 fn unescape(field: &str) -> String {
     field
@@ -713,10 +797,10 @@ fn sudo<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<std::process::ExitStatu
 }
 
 /// Whether the disk's file `escaped` already holds what `file` holds.
-fn same_as_on_disk(escaped: &OsStr, file: &Path, name: &str) -> Result<bool> {
+fn same_as_on_disk(hfs: &Hfsutils, escaped: &OsStr, file: &Path, name: &str) -> Result<bool> {
     let temp = Temp::folder(&std::env::temp_dir())?;
     let old = temp.path.join("old");
-    if !hcopy("-r", escaped, old.as_os_str())? {
+    if !hfs.copy("-r", escaped, old.as_os_str())? {
         crate::fail!("Could not read '{name}' on the shared disk, so it was left alone");
     }
     Ok(files::same_contents(file, &old))
@@ -739,8 +823,7 @@ enum Fork {
     Unseen,
 }
 
-fn confirm_replace(name: &str, fork: Fork, replace: bool, yes: bool) -> Result<()> {
-    // --yes answers questions, but never replaces a file.
+fn confirm_replace(name: &str, fork: Fork, replace: bool) -> Result<()> {
     let fork = match fork {
         Fork::None => "",
         Fork::There => " The one there has a resource fork, which would be lost.",
@@ -754,7 +837,7 @@ fn confirm_replace(name: &str, fork: Fork, replace: bool, yes: bool) -> Result<(
     }
     let question =
         format!("'{name}' is already on the shared disk and is different.{fork} Replace it?");
-    let agreed = replace || (!yes && ui::confirm(&question, false, false));
+    let agreed = replace || ui::confirm(&question, false, false);
     proc::check_interrupt()?;
     if agreed {
         Ok(())
@@ -787,6 +870,10 @@ struct Session<'a> {
     release: bool,
     via: Via,
     read_only: bool,
+    /// hfsutils in a HOME of this command's own, on that road.
+    hfs: Hfsutils,
+    /// Held while our mount is at the mount point.
+    point: Option<DiskLock>,
     lock: DiskLock,
     _guard: proc::Interruptible,
 }
@@ -797,7 +884,8 @@ impl Session<'_> {
             return true;
         }
         if self.via == Via::Hfsutils {
-            self.shared.hfs_release()
+            // A HOME of this command's own holds only what it opened.
+            self.hfs.done("humount", &[""; 0])
         } else {
             self.shared.linux_umount()
         }
@@ -830,7 +918,7 @@ impl Session<'_> {
     /// Print what is on the disk.
     fn list(&self) -> Result<()> {
         let Via::Mount { roman } = self.via else {
-            return list_volume();
+            return list_volume(&self.hfs);
         };
         let mut command = Command::new("ls");
         // Dates in English, so that only names need decoding.
@@ -841,20 +929,25 @@ impl Session<'_> {
         print_listing(command, roman)
     }
 
-    fn put_mounted(&self, file: &Path, name: &str, replace: bool, yes: bool) -> Result<bool> {
+    fn put_mounted(&self, file: &Path, name: &str, replace: bool) -> Result<bool> {
         if self.shared.read_only() == Some(true) {
             crate::fail!(
-                "The shared disk is mounted read-only, so nothing was copied. {READ_ONLY_HELP}"
+                "The shared disk is mounted read-only, so nothing was copied. {}",
+                read_only_help(self.shared.read_only_reason())
             );
         }
         let dest = self.mounted_path(name)?;
         if dest.is_dir() {
             return Err(folder_in_the_way(name));
         }
-        if dest.exists() {
-            if files::same_contents(file, &dest) {
-                return Ok(true);
-            }
+        let size = fs::metadata(file).map_or(0, |m| m.len());
+        let free = fetch::free_bytes(&self.shared.host.mount_point);
+        let old = fs::metadata(&dest).map(|m| m.len()).ok();
+        if old.is_some() && files::same_contents(file, &dest) {
+            return Ok(true);
+        }
+        require_room(name, size, free, old)?;
+        if old.is_some() {
             let fork = if !self.shared.host.macos {
                 Fork::Unseen
             } else if has_resource_fork(&dest) {
@@ -862,7 +955,7 @@ impl Session<'_> {
             } else {
                 Fork::None
             };
-            confirm_replace(name, fork, replace, yes)?;
+            confirm_replace(name, fork, replace)?;
         }
         say_copying(file, name);
         let full = || "Could not copy the file to the shared disk (is it full?)".to_string();
@@ -874,49 +967,41 @@ impl Session<'_> {
         Ok(false)
     }
 
-    /// File, folder or nothing under that name.
-    fn entry(path: &OsStr) -> Result<Entry> {
-        let out = capture("hls", [OsStr::new("-1dF"), path]);
-        let text = out
-            .as_ref()
-            .map(crate::proc::Output::all)
-            .unwrap_or_default();
-        hfs::entry_of(&text)
-            .filter(|_| out.is_some_and(|o| o.ok()))
-            .ok_or_else(|| {
-                Fail::new(format!(
-                    "Could not read the shared disk: {}",
-                    text.trim_end()
-                ))
-            })
-    }
-
-    fn put_hfs(&self, file: &Path, name: &str, replace: bool, yes: bool) -> Result<bool> {
+    fn put_hfs(&self, file: &Path, name: &str, replace: bool) -> Result<bool> {
         if self.read_only {
             crate::fail!("The shared disk can only be read (is the file write-protected?), so nothing was copied.");
         }
         let disk_name = self.disk_name(name)?;
         let escaped = OsString::from_vec(hfs::path_of(disk_name.as_bytes()));
-        let there = Self::entry(&escaped)?;
+        let there = self.hfs.entry(&escaped)?;
         if there == Entry::Folder {
             return Err(folder_in_the_way(name));
         }
+        let size = fs::metadata(file).map_or(0, |m| m.len());
+        let free = self.shared.road().1.and_then(|v| hfs::free_bytes(&v.start));
         if there == Entry::File {
-            let fork = resource_fork_on_disk(&escaped)? > 0;
-            if !fork && same_as_on_disk(&escaped, file, name)? {
+            let (resource, data) = self.hfs.fork_sizes(&escaped)?;
+            if resource == 0 && same_as_on_disk(&self.hfs, &escaped, file, name)? {
                 return Ok(true);
             }
-            let fork = if fork { Fork::There } else { Fork::None };
-            confirm_replace(name, fork, replace, yes)?;
+            require_room(name, size, free, Some(resource + data))?;
+            let fork = if resource > 0 {
+                Fork::There
+            } else {
+                Fork::None
+            };
+            confirm_replace(name, fork, replace)?;
+        } else {
+            require_room(name, size, free, None)?;
         }
         say_copying(file, name);
         let partial = format!(".partial-{}", std::process::id());
         let target = format!(":{partial}");
-        let copied = hcopy("-r", file.as_os_str(), target.as_ref());
+        let copied = self.hfs.copy("-r", file.as_os_str(), target.as_ref());
         if !matches!(copied, Ok(true)) {
             // A copy that did not finish.
-            let removed = capture("hdel", [&target]).is_some_and(|o| o.ok());
-            if !removed && !matches!(Self::entry(target.as_ref()), Ok(Entry::None)) {
+            let removed = self.hfs.done("hdel", &[&target]);
+            if !removed && !matches!(self.hfs.entry(target.as_ref()), Ok(Entry::None)) {
                 ui::error(&format!(
                     "The unfinished copy could not be removed from the shared disk: {partial}"
                 ));
@@ -925,14 +1010,14 @@ impl Session<'_> {
             crate::fail!("Could not copy the file to the shared disk (is it full?)");
         }
         // From here the new copy is kept whatever happens.
-        if there == Entry::File && !capture("hdel", [&escaped]).is_some_and(|o| o.ok()) {
+        if there == Entry::File && !self.hfs.done("hdel", &[&escaped]) {
             crate::fail!(
                 "Could not replace '{name}'. The new copy is on the shared disk as {partial}"
             );
         }
         let mut real = OsString::from(":");
         real.push(&disk_name);
-        if !capture("hrename", [OsStr::new(&target), &real]).is_some_and(|o| o.ok()) {
+        if !self.hfs.done("hrename", &[OsStr::new(&target), &real]) {
             crate::fail!("Could not rename the new copy: it is on the shared disk as {partial}");
         }
         Ok(false)
@@ -953,17 +1038,17 @@ impl Session<'_> {
         if self.via == Via::Hfsutils {
             let disk_name = self.disk_name(name)?;
             let escaped = OsString::from_vec(hfs::path_of(disk_name.as_bytes()));
-            match Self::entry(&escaped)? {
+            match self.hfs.entry(&escaped)? {
                 Entry::None => return Err(missing()),
                 Entry::Folder => return Err(folder()),
                 Entry::File => {}
             }
-            let (mode, got) = if resource_fork_on_disk(&escaped)? > 0 {
+            let (mode, got) = if self.hfs.fork_sizes(&escaped)?.0 > 0 {
                 ("-m", Got::MacBinary)
             } else {
                 ("-r", Got::File)
             };
-            if !hcopy(mode, &escaped, to.as_os_str())? {
+            if !self.hfs.copy(mode, &escaped, to.as_os_str())? {
                 crate::fail!("Could not copy '{name}' from the shared disk");
             }
             return Ok(got);
@@ -998,8 +1083,8 @@ impl Drop for Session<'_> {
 }
 
 /// The volume hfsutils has current.
-fn list_volume() -> Result<()> {
-    let mut command = Command::new("hls");
+fn list_volume(hfs: &Hfsutils) -> Result<()> {
+    let mut command = hfs.command("hls");
     command.arg("-la");
     print_listing(command, true)
 }
@@ -1030,11 +1115,6 @@ fn print_listing(mut command: Command, roman: bool) -> Result<()> {
         shown
     };
     std::io::stdout().write_all(&text).context(failed)
-}
-
-/// `mode`: -r for the data fork alone, -m for MacBinary.
-fn hcopy(mode: &str, from: &OsStr, to: &OsStr) -> Result<bool> {
-    Ok(proc::run(Command::new("hcopy").arg(mode).arg(from).arg(to))?.success())
 }
 
 /// Contents only; `to` is a file of ours or does not exist. HFS keeps no Unix

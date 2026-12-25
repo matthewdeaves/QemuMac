@@ -119,9 +119,13 @@ software: key, category, name, Macs and the Mac OS needed, of everything that ca
         summary: "the shared disk: list, put FILE, get NAME, mount, release",
         about: "  list        the files on the shared disk
   put FILE    copy a file of yours onto it
-  get NAME    copy a file from it into the current folder
+  get NAME [FOLDER]
+              copy a file from it into FOLDER, or the current folder
   mount       mount it (Linux) or open it with hfsutils (macOS)
   release     unmount or close it
+
+list, put and get reach the files at the top of the disk, not those inside
+folders: move those to the top inside a VM, or use mount.
 ",
         options: &[
             opt(
@@ -140,7 +144,7 @@ software: key, category, name, Macs and the Mac OS needed, of everything that ca
                 "-y",
                 "--yes",
                 "",
-                "answer yes to questions (never replaces a file)",
+                "as elsewhere, never answers whether to replace: that is --replace",
             ),
         ],
         after: concat!(
@@ -177,13 +181,13 @@ radeon:   build with the ATI Radeon 9700 (macOS)",
                 "-y",
                 "--yes",
                 "",
-                "answer yes to questions (never deletes qemu-source/)",
+                "go ahead without asking; never answers whether to replace",
             ),
             opt(
                 "",
                 "--replace",
                 "",
-                "delete an earlier qemu-source/ and download again",
+                "replace an earlier qemu-source/ and build in qemu-install/",
             ),
         ],
         after: "",
@@ -223,9 +227,10 @@ With no command, menus choose a VM and start it.
   qemumac <command> --help   the options of a command
   qemumac --version
 
--y, --yes answers yes to every question. It never replaces or deletes a file:
-that takes --replace. Without a terminal to ask at, CDs and other downloads of
-hundreds of MB need it.
+-y, --yes goes ahead without asking: install, download, start. It never answers
+whether to replace or delete something: that takes --replace (without it you are
+still asked at a terminal). Without a terminal, CDs and other downloads of
+hundreds of MB need --yes.
 "
 }
 
@@ -284,7 +289,8 @@ pub enum Listing {
 pub enum Action {
     List,
     Put(String),
-    Get(String),
+    /// The name, and the folder for the copy if one was given.
+    Get(String, Option<String>),
     Mount,
     Release,
 }
@@ -293,7 +299,6 @@ pub struct SharedOptions {
     pub action: Action,
     pub disk: Option<String>,
     pub replace: bool,
-    pub yes: bool,
 }
 
 pub enum Command {
@@ -440,12 +445,11 @@ fn build_shared(a: &Args) -> Result<Command> {
         ["mount"] => Action::Mount,
         ["release"] => Action::Release,
         ["put", file] => Action::Put((*file).into()),
-        ["get", name] => Action::Get((*name).into()),
-        _ => {
-            return Err(Fail::new(
-                "shared needs one of: list, put FILE, get NAME, mount, release (see --help)",
-            ))
-        }
+        ["get", name] => Action::Get((*name).into(), None),
+        ["get", name, folder] => Action::Get((*name).into(), Some((*folder).into())),
+        _ => return Err(Fail::new(
+            "shared needs one of: list, put FILE, get NAME [FOLDER], mount, release (see --help)",
+        )),
     };
     // An option that would do nothing is refused, not passed over.
     if !matches!(action, Action::Put(_)) && (a.flag("--replace") || a.flag("--yes")) {
@@ -455,7 +459,6 @@ fn build_shared(a: &Args) -> Result<Command> {
         action,
         disk: a.value("--disk"),
         replace: a.flag("--replace"),
-        yes: a.flag("--yes"),
     }))
 }
 

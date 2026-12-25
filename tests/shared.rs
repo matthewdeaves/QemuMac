@@ -2,41 +2,15 @@
 //! and with stand-ins for sudo and mount (the Linux way).
 
 mod common;
-use common::{mac_disk, Sandbox};
+mod disks;
+use common::{mac_disk, no_file_over, Sandbox};
+use disks::{another_disk_mounted, hfs, hfs_box, linux_box, DISK};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
-
-const DISK: &str = "home/shared/shared-disk.img";
-
-/// A shared disk formatted by hfsutils, or None where hfsutils is not there.
-fn hfs_box() -> Option<Sandbox> {
-    let s = Sandbox::macos();
-    let file = {
-        fs::create_dir_all(s.path("home/shared")).unwrap();
-        File::create(s.path(DISK)).unwrap()
-    };
-    file.set_len(4 << 20).unwrap();
-    let done = Command::new("hformat")
-        .args(["-l", "Shared"])
-        .arg(s.path(DISK))
-        .env("HOME", s.path("tmp"))
-        .output();
-    match done {
-        Ok(o) if o.status.success() => Some(s),
-        _ => {
-            assert!(
-                std::env::var_os("QEMUMAC_TEST_NEEDS_HFS").is_none(),
-                "hfsutils is needed for this test"
-            );
-            eprintln!("skipped: no hfsutils");
-            None
-        }
-    }
-}
 
 /// The same with a partition map and one HFS partition, as Drive Setup makes a
 /// disk.
@@ -150,11 +124,17 @@ fn hfs_what_is_refused() {
 }
 
 #[test]
-fn hfs_full_disk_keeps_the_old_file_and_leaves_no_half() {
+fn hfs_a_copy_that_fails_keeps_the_old_file_and_leaves_no_half() {
     let Some(s) = hfs_box() else { return };
     s.file("f", "small");
     s.run(&["shared", "put", "f"]).ok();
-    s.file("f", vec![1u8; 5 << 20]);
+    // hcopy writes to the disk, and then says it could not.
+    let real = s.text("tools/hcopy");
+    s.stub(
+        "hcopy",
+        &format!("#!/bin/sh\n'{real}' \"$@\" || exit\ncase \"$3\" in :*) exit 1 ;; esac\n"),
+    );
+    s.file("f", "large");
     s.run(&["shared", "put", "f", "--replace"])
         .failed("Could not copy");
     assert!(released(&s));
@@ -162,6 +142,34 @@ fn hfs_full_disk_keeps_the_old_file_and_leaves_no_half() {
     fs::remove_file(s.path("f")).unwrap();
     s.run(&["shared", "get", "f"]).ok();
     assert_eq!(s.read("f"), b"small");
+}
+
+#[test]
+fn hfs_the_room_is_looked_at_first_and_said_in_figures() {
+    let Some(s) = hfs_box() else { return };
+    s.file("f", vec![1u8; 5 << 20]);
+    s.run(&["shared", "put", "f"])
+        .failed("'f' is 5 MB and the shared disk has 3 MB free, so nothing was copied")
+        .never("both copies");
+    s.file("f", vec![1u8; 2 << 20]);
+    s.run(&["shared", "put", "f"]).ok();
+    // The same file again needs no room.
+    s.run(&["shared", "put", "f"])
+        .ok()
+        .says("already on the shared disk");
+    s.file("f", vec![2u8; 3 << 20]);
+    for replace in [
+        &["shared", "put", "f"][..],
+        &["shared", "put", "f", "--replace"],
+    ] {
+        s.run(replace)
+            .failed("needs room for both copies: the one there (2 MB)")
+            .never("Pass --replace");
+    }
+    assert!(released(&s));
+    fs::remove_file(s.path("f")).unwrap();
+    s.run(&["shared", "get", "f"]).ok();
+    assert_eq!(s.read("f"), vec![1u8; 2 << 20]);
 }
 
 #[test]
@@ -180,15 +188,6 @@ fn hfs_mount_and_release() {
     assert!(released(&s));
 }
 
-/// Run one of hfsutils' tools as the user of the sandbox, outside QemuMac.
-fn hfs(s: &Sandbox, tool: &str, args: &[&std::ffi::OsStr]) {
-    let done = Command::new(tool)
-        .args(args)
-        .env("HOME", s.path("user"))
-        .output();
-    assert!(done.unwrap().status.success(), "{tool}");
-}
-
 #[test]
 fn hfs_volumes_of_yours_are_left_alone() {
     let Some(s) = hfs_box() else { return };
@@ -197,13 +196,17 @@ fn hfs_volumes_of_yours_are_left_alone() {
     hfs(&s, "hformat", &[other.as_os_str()]);
     let before = s.read("user/.hcwd");
     s.file("f", "x");
-    s.run(&["shared", "put", "f"])
-        .failed("already has a volume of yours open");
+    s.run(&["shared", "put", "f"]).ok();
     s.run(&["shared", "release"]).ok().says("left as they are");
-    // Nor is your current volume listed as if it were the shared disk.
-    s.run(&["shared", "list"])
+    // Your current volume is not listed as if it were the shared disk.
+    s.run(&["shared", "list"]).ok().says("f\n");
+    // `mount` leaves a volume for you, so it wants none of yours in the way.
+    s.run(&["shared", "mount"])
         .failed("already has a volume of yours open");
     assert_eq!(s.read("user/.hcwd"), before);
+    // The shared disk in your own hands is not free.
+    hfs(&s, "hmount", &[s.path(DISK).as_os_str()]);
+    s.run(&["shared", "put", "f"]).failed("not free");
 }
 
 /// A Mac whose hmount will not open the disk.
@@ -381,49 +384,6 @@ fn no_shared_disk_yet() {
     assert!(!s.exists(DISK));
 }
 
-// ---- Linux ---------------------------------------------------------------
-
-/// sudo, mount and mountpoint that only keep notes: the "mounted" disk is the
-/// mount folder itself.
-fn linux_box() -> Sandbox {
-    let s = Sandbox::new();
-    // This is the road for a computer without hfsutils.
-    for tool in [
-        "hmount", "hpwd", "humount", "hls", "hcopy", "hdel", "hrename",
-    ] {
-        let _ = fs::remove_file(s.path("tools").join(tool));
-    }
-    s.file(DISK, mac_disk());
-    let root = s.root.display().to_string();
-    s.stub(
-        "mountpoint",
-        &format!("#!/bin/sh\n[ -e '{root}/mounted' ]\n"),
-    );
-    s.stub(
-        "sudo",
-        &format!(
-            r#"#!/bin/sh
-echo "$*" >> '{root}/sudo.log'
-case "$1" in
-mount)
-    [ -e '{root}/hup' ] && kill -HUP $PPID
-    [ -e '{root}/mount-fails' ] && {{ cat '{root}/mount-fails' >&2; exit 32; }}
-    eval "disk=\${{$(($# - 1))}}"
-    case $disk in /*) ;; *) disk=$PWD/$disk ;; esac
-    : > '{root}/mounted'
-    mkdir -p '{root}/sys/loop0/loop'
-    echo "$disk" > '{root}/sys/loop0/loop/backing_file'
-    echo "/dev/loop0 {root}/mnt $(cat '{root}/kind' 2>/dev/null || echo hfsplus) $(cat '{root}/mode' 2>/dev/null || echo rw),relatime 0 0" > '{root}/table' ;;
-umount)
-    [ -e '{root}/umount-fails' ] && exit 1
-    rm -rf '{root}/mounted' '{root}/sys/loop0' '{root}/table' ;;
-esac
-"#
-        ),
-    );
-    s
-}
-
 fn sudo_log(s: &Sandbox) -> String {
     fs::read_to_string(s.path("sudo.log")).unwrap_or_default()
 }
@@ -499,12 +459,7 @@ fn linux_read_only_is_said_and_nothing_is_written() {
 #[test]
 fn linux_what_is_mounted_there_must_be_this_disk() {
     let s = linux_box();
-    fs::create_dir(s.path("mnt")).unwrap();
-    s.file("mounted", "");
-    s.file(
-        "table",
-        format!("/dev/sdz1 {} ext4 rw 0 0\n", s.text("mnt")),
-    );
+    another_disk_mounted(&s);
     s.file("f", "x");
     for args in [
         &["shared", "release"][..],
@@ -1132,4 +1087,144 @@ fn a_download_onto_the_shared_disk_says_what_to_do_next() {
         .ok()
         .says("Copied to the shared disk: App")
         .says("Next: start a VM and open it on the shared disk.");
+}
+
+/// hfsutils keeps one current volume to a user, in ~/.hcwd, and the lock is to
+/// a disk: two commands on two disks must not meet there.
+#[test]
+fn hfs_two_disks_at_once_each_get_their_own_file() {
+    let Some(s) = hfs_box() else { return };
+    let other = "home/shared/other.img";
+    fs::copy(s.path(DISK), s.path(other)).unwrap();
+    for round in 0..40 {
+        let names = [format!("a{round}"), format!("b{round}")];
+        for name in &names {
+            s.file(name, name);
+        }
+        let both = [
+            ("shared/shared-disk.img", &names[0]),
+            ("shared/other.img", &names[1]),
+        ]
+        .map(|(disk, name)| {
+            let disk = s.text(&format!("home/{disk}"));
+            s.command(&["shared", "put", name, "--disk", &disk])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        });
+        for child in both {
+            let done = child.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&done.stderr);
+            assert!(done.status.success(), "round {round}: {said}");
+        }
+        for (disk, name, not) in [(DISK, &names[0], &names[1]), (other, &names[1], &names[0])] {
+            s.run(&["shared", "list", "--disk", &s.text(disk)])
+                .ok()
+                .says(&format!("{name}\n"))
+                .never(&format!("{not}\n"));
+        }
+    }
+    assert!(released(&s));
+}
+
+/// The first 8 KB of an HFS+ disk with these volume attributes and room free.
+fn hfs_plus_disk(attributes: u32) -> Vec<u8> {
+    let mut disk = vec![0u8; 8192];
+    disk[1024..1026].copy_from_slice(b"H+");
+    for (at, value) in [(4, attributes), (40, 4096), (48, 1 << 20)] {
+        disk[1024 + at..1028 + at].copy_from_slice(&u32::to_be_bytes(value));
+    }
+    disk
+}
+
+/// Why a disk cannot be written from Linux is told apart, each with its own
+/// advice, and before anything large is fetched.
+#[test]
+fn linux_a_disk_it_cannot_write_is_said_before_a_download() {
+    const UNMOUNTED: u32 = 1 << 8;
+    const JOURNALED: u32 = 1 << 13;
+    const LOCKED: u32 = 1 << 15;
+    for (attributes, says, never) in [
+        (
+            UNMOUNTED | JOURNALED,
+            "It is journaled HFS+",
+            "not shut down",
+        ),
+        (UNMOUNTED | LOCKED, "marked as locked", "disableJournal"),
+        (0, "shut down", "disableJournal"),
+        (JOURNALED, "disableJournal", "It is journaled HFS+,"),
+    ] {
+        let s = linux_box();
+        s.file(DISK, hfs_plus_disk(attributes));
+        s.file(
+            "home/iso/custom-software.json",
+            r#"{"cds":{"t":{"filename":"App","url":"file:///nothing","md5":null,"delivery":"shared"}}}"#,
+        );
+        s.stub(
+            "curl",
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/curl.log\"\nexit 1\n",
+        );
+        s.run(&["download", "t", "-y"]).failed(says).never(never);
+        let asked = String::from_utf8(s.read("user/curl.log")).unwrap();
+        assert!(
+            asked.starts_with("-sIL ") && asked.lines().count() == 1,
+            "{attributes}: more than the size was asked:\n{asked}"
+        );
+    }
+}
+
+/// -y goes ahead; it does not say what to answer about a file in the way.
+#[test]
+fn yes_leaves_the_question_about_replacing_to_be_asked() {
+    let s = linux_box();
+    s.file("mnt/f", "theirs");
+    s.file("f", "mine");
+    s.answered("n\n", &["shared", "put", "f", "--yes"])
+        .says("Replace it? [y/N]")
+        .failed("as it was");
+    assert_eq!(s.read("mnt/f"), b"theirs");
+    s.answered("y\n", &["shared", "put", "f", "--yes"]).ok();
+    assert_eq!(s.read("mnt/f"), b"mine");
+}
+
+#[test]
+fn linux_the_room_is_looked_at_before_copying() {
+    let s = linux_box();
+    // Sparse, and larger than what any machine that runs this has free.
+    File::create(s.path("f")).unwrap().set_len(1 << 43).unwrap();
+    let mut put = s.command(&["shared", "put", "f"]);
+    no_file_over(&mut put, 1 << 20); // not filled up if it is not looked at
+    let out = put.output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("'f' is 8388608 MB"), "{err}");
+    assert!(err.contains("Make room inside a VM"), "{err}");
+    assert!(!s.exists("mnt/f"));
+}
+
+/// The mount point is one, whatever disk a command names.
+#[test]
+fn linux_two_commands_do_not_mount_over_each_other() {
+    let s = linux_box();
+    let busy = File::create(s.path("mnt.qemumac.lock")).unwrap();
+    // SAFETY: flock on a descriptor that is open here.
+    assert_eq!(unsafe { libc::flock(busy.as_raw_fd(), libc::LOCK_EX) }, 0);
+    s.run(&["shared", "mount"])
+        .failed("Another command is using the mount point");
+    assert!(!sudo_log(&s).contains("mount -t"));
+}
+
+#[test]
+fn linux_what_was_mounted_while_sudo_asked_is_not_mounted_over() {
+    let s = linux_box();
+    let real = fs::read_to_string(s.path("bin/sudo")).unwrap();
+    let meanwhile = format!(
+        "#!/bin/sh\n[ \"$1\" = -v ] && : > '{}'\n",
+        s.text("mounted")
+    );
+    s.stub("sudo", &real.replacen("#!/bin/sh\n", &meanwhile, 1));
+    let ran = s.run(&["shared", "mount"]).failed("by now");
+    assert!(!sudo_log(&s).contains("mount -t"));
+    s.shell(&ran.advised("sudo umount")).ok();
+    assert!(!s.exists("mounted"));
 }

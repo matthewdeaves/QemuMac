@@ -133,6 +133,8 @@ starts only with a CD: its default installer, or one named with `--iso`.
 - On the Quadra, millions of colours work only at 640x480 and 800x600.
 - The shared disk has one user at a time. `lsof` without `sudo` sees only your own
   programs, so do not use one shared disk from two accounts.
+- `shared list`, `put` and `get` reach only the top of the shared disk, not its folders.
+- Linux does not write journaled HFS+, which Mac OS X makes by default.
 - A plain copy of a classic Mac application breaks it
   ([resource forks](#resource-forks)).
 
@@ -154,17 +156,24 @@ Standard (Drive Setup, or Disk Utility on Mac OS X). Then, with the VM shut down
 ```bash
 ./qemumac shared put MyApp.sit    # host to shared disk
 ./qemumac shared get Saved.txt    # shared disk to the current folder
+./qemumac shared get Saved.txt d  # or into the folder d
 ./qemumac shared list             # what is on it
 ```
 
-Both work the same on macOS and Linux, release the disk when
+All three reach only the top of the disk. For a file in a folder, move it out of the folder
+inside a VM first.
+
+`put` and `get` work the same on macOS and Linux, release the disk when
 done, and do not replace a different file of the same name unless you pass `--replace` with
-`put`. `get` never replaces. Names are at most 31 characters. A name the Mac
+`put` (`--yes` does not answer that). `put` looks at the free room before it copies: replacing
+a file needs room for both copies. `get` never replaces. Names are at most 31 characters. A name the Mac
 shows with a slash has to be changed inside a VM before `get` can copy that file.
 
 On Linux a Mac OS Standard disk is reached with `hfsutils`, without `sudo`. An HFS+ disk, or any
 disk where `hfsutils` is not installed (Debian 13 has no package), is mounted with `sudo` instead,
-which carries no resource forks.
+which carries no resource forks. Linux does not write journaled HFS+. To turn the journal off,
+start a Mac OS X VM, run `sudo diskutil disableJournal /Volumes/NAME` in its Terminal (NAME is
+what the Mac calls the disk), and shut down.
 
 To work on several files, mount it: `./qemumac shared mount` mounts it at `/tmp/qemu-shared`
 on Ubuntu. macOS cannot mount HFS for writing, so there it opens the disk with
@@ -226,10 +235,10 @@ This writes `vms/my_mac/my_mac.conf` with its own MAC address. A name may use le
 digits, spaces, `.`, `_` and `-`. `--gpu radeon9700` picks the Radeon card. `--installer`
 defaults to `none`.
 
-To start a VM without menus: `./qemumac run my_mac` (a name or a config file). Add `--yes`
-to download without being asked. `--yes` answers prompts and never replaces a file;
-`--replace` does that. In a script or a pipe there is nobody to ask, so CDs and other
-downloads of hundreds of MB need `--yes`. `./qemumac <command> --help` lists every option.
+To start a VM without menus: `./qemumac run my_mac` (a name or a config file). `--yes` goes
+ahead without asking (install, download, start). It never answers whether to replace or delete
+something: that takes `--replace`, or your answer at a terminal. In a script or a pipe there is
+nobody to ask, so CDs and other downloads of hundreds of MB need `--yes`. `./qemumac <command> --help` lists every option.
 
 A VM's settings are in that file. They are listed in the
 [config reference](docs/CONFIG.md), with display modes and sound.

@@ -14,6 +14,7 @@ mod fail;
 mod fetch;
 mod files;
 mod hfs;
+mod hfsutils;
 mod host;
 mod install;
 mod inuse;
@@ -88,9 +89,12 @@ fn shared_disk(host: &host::Host, o: cli::SharedOptions) -> Result<()> {
                 })?,
                 None => &file,
             };
-            disk.put(&path, name, o.replace, o.yes)
+            disk.put(&path, name, o.replace)
         }
-        cli::Action::Get(name) => disk.get(&name, &host.caller_dir),
+        cli::Action::Get(name, folder) => {
+            let folder = folder.map(|f| host.caller_dir.join(f));
+            disk.get(&name, folder.as_deref().unwrap_or(&host.caller_dir))
+        }
     }
 }
 

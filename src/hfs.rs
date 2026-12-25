@@ -8,7 +8,7 @@ pub fn check_name(name: &str) -> Result<()> {
         crate::fail!("'{name}' is not a file name on the shared disk");
     }
     if name.contains(['/', ':']) {
-        crate::fail!("'{name}' is not a file name that can be copied: a Mac name has no ':', and a file on this computer has no '/'. If the Mac shows it with a slash, rename it inside a VM.");
+        crate::fail!("'{name}' is not a file name that can be copied: a Mac name has no ':', and a file on this computer has no '/'. list, put and get reach only the top of the disk, not inside folders: move a file out of its folder inside a VM, then give its name alone. If the Mac shows it with a slash, rename it inside a VM.");
     }
     if crate::macroman::composed(name).chars().count() > 31 {
         crate::fail!(
@@ -53,11 +53,13 @@ pub fn entry_of(output: &str) -> Option<Entry> {
     }
 }
 
-/// The resource fork's size in what `hls -ld` printed about a file:
-/// "f  TYPE/CRTR  resource  data  date name". Type and creator are any bytes.
-pub fn resource_fork(line: &[u8]) -> Option<u64> {
+/// The sizes of the resource and data forks in what `hls -ld` printed about a
+/// file: "f  TYPE/CRTR  resource  data  date name". Type and creator are any
+/// bytes.
+pub fn fork_sizes(line: &[u8]) -> Option<(u64, u64)> {
     let sizes = std::str::from_utf8(line.get(12..)?.split(|b| *b == b':').next()?).ok()?;
-    sizes.split_whitespace().next()?.parse().ok()
+    let mut sizes = sizes.split_whitespace().map(str::parse);
+    Some((sizes.next()?.ok()?, sizes.next()?.ok()?))
 }
 
 /// One volume hfsutils has open.
@@ -120,7 +122,6 @@ pub struct Standard {
 /// Apple partition map, which Drive Setup writes. `read` gives the 1536 bytes
 /// at an offset of the disk, fewer at its end.
 pub fn standard_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Standard> {
-    const BLOCK: u64 = 512;
     let first = read(0);
     if is_standard(&first) {
         return Some(Standard {
@@ -129,14 +130,26 @@ pub fn standard_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Standard> {
             start: first,
         });
     }
-    if !first.starts_with(b"ER") {
-        return None;
-    }
-    let long =
-        |entry: &[u8], at: usize| Some(u32::from_be_bytes(entry.get(at..at + 4)?.try_into().ok()?));
     // hmount counts the Apple_HFS entries, from 1.
-    let mut partitions = 0;
-    let mut found = None;
+    let starts = hfs_partitions(&read);
+    let (partition, start) = (1..)
+        .zip(&starts)
+        .map(|(n, &at)| (n, read(at)))
+        .find(|(_, start)| is_standard(start))?;
+    Some(Standard {
+        partition: Some(partition),
+        partitions: u32::try_from(starts.len()).unwrap_or(u32::MAX),
+        start,
+    })
+}
+
+/// Where each Apple_HFS partition of an Apple partition map starts.
+fn hfs_partitions(read: impl Fn(u64) -> Vec<u8>) -> Vec<u64> {
+    const BLOCK: u64 = 512;
+    let mut starts = Vec::new();
+    if !read(0).starts_with(b"ER") {
+        return starts;
+    }
     let mut entries = 1;
     let mut block = 1;
     while block <= entries.min(64) {
@@ -144,22 +157,78 @@ pub fn standard_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Standard> {
         if !entry.starts_with(b"PM") {
             break;
         }
-        entries = u64::from(long(&entry, 4)?);
+        entries = u64::from(long(&entry, 4).unwrap_or(0));
         if entry.get(48..58) == Some(b"Apple_HFS\0") {
-            partitions += 1;
-            let start = read(u64::from(long(&entry, 8)?) * BLOCK);
-            if found.is_none() && is_standard(&start) {
-                found = Some((partitions, start));
-            }
+            starts.extend(long(&entry, 8).map(|b| u64::from(b) * BLOCK));
         }
         block += 1;
     }
-    let (partition, start) = found?;
-    Some(Standard {
-        partition: Some(partition),
-        partitions,
-        start,
+    starts
+}
+
+fn long(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn short(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+}
+
+/// The first 1536 bytes of the volume that Linux mounts from a disk: the whole
+/// disk or its first Apple_HFS partition, and inside an HFS wrapper the HFS+
+/// volume.
+pub fn linux_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Vec<u8>> {
+    let at = if read(0).starts_with(b"ER") {
+        *hfs_partitions(&read).first()?
+    } else {
+        0
+    };
+    let start = read(at);
+    Some(match embedded(&start) {
+        Some(inside) => read(at + inside),
+        None => start,
     })
+}
+
+/// How far into a wrapper its HFS+ volume starts: drAlBlSt, in sectors, and
+/// then the first block of drEmbedExtent, in blocks of drAlBlkSiz.
+fn embedded(start: &[u8]) -> Option<u64> {
+    let v = start.get(1024..1536)?;
+    if &v[..2] != b"BD" || &v[124..126] != b"H+" {
+        return None;
+    }
+    Some(u64::from(short(v, 28)?) * 512 + u64::from(short(v, 126)?) * u64::from(long(v, 20)?))
+}
+
+/// Why Linux mounts an HFS+ volume read-only, as its header says.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum ReadOnly {
+    Unclean { journaled: bool },
+    Locked,
+    Journaled,
+}
+
+/// The attributes of an HFS+ volume header, in the order Linux looks at them.
+pub fn read_only_reason(start: &[u8]) -> Option<ReadOnly> {
+    const UNMOUNTED: u32 = 1 << 8;
+    const INCONSISTENT: u32 = 1 << 11;
+    const JOURNALED: u32 = 1 << 13;
+    const LOCKED: u32 = 1 << 15;
+    let v = start.get(1024..1536)?;
+    if !matches!(&v[..2], b"H+" | b"HX") {
+        return None;
+    }
+    let attributes = long(v, 4)?;
+    let has = |bit| attributes & bit != 0;
+    if !has(UNMOUNTED) || has(INCONSISTENT) {
+        Some(ReadOnly::Unclean {
+            journaled: has(JOURNALED),
+        })
+    } else if has(LOCKED) {
+        Some(ReadOnly::Locked)
+    } else {
+        has(JOURNALED).then_some(ReadOnly::Journaled)
+    }
 }
 
 /// Whether these 1536 bytes start a Mac OS Standard volume, as opposed to HFS+

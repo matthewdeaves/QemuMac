@@ -138,11 +138,12 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let out = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    output_of(Command::new(program).args(args))
+}
+
+/// `capture`, for a command made ready by the caller.
+pub fn output_of(command: &mut Command) -> Option<Output> {
+    let out = command.stdin(Stdio::null()).output().ok()?;
     Some(Output {
         status: out.status.code(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
