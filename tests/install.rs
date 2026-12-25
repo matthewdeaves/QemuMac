@@ -27,7 +27,7 @@ fn box_with_tools(os: &'static str, commit: &str) -> Sandbox {
 clone*|init*)
     for last; do :; done
     mkdir -p "$last"
-    printf '#!/bin/sh\necho "configure $*" >> "{root}/log"\n' > "$last/configure"
+    printf '#!/bin/sh\necho "configure $*" >> "{root}/log"\necho "configure-PATH $PATH" >> "{root}/log"\n' > "$last/configure"
     chmod +x "$last/configure" ;;
 esac
 "#
@@ -602,4 +602,88 @@ fn a_second_install_stops_and_says_who_has_the_folder() {
         .says("no-qemu")
         .says(&holder);
     assert!(!s.exists("other-home/qemu-source"));
+}
+
+/// Meson looks for ar, ld and strip while it is configured, not while it makes.
+#[test]
+fn a_macos_build_is_configured_with_the_systems_own_tools_first() {
+    let s = box_with_tools("macos", RADEON);
+    s.run(&["install", "--method", "radeon", "--location", "local", "-y"])
+        .ok();
+    let path = format!("configure-PATH {}:", s.text("system-bin"));
+    assert!(log(&s).contains(&path), "{}", log(&s));
+}
+
+#[test]
+fn an_empty_branch_is_no_branch() {
+    let s = box_with_tools("macos", RADEON);
+    let args = ["install", "--method", "radeon", "--location", "local", "-y"];
+    s.run_env(&[("RADEON_QEMU_BRANCH", "")], &args).ok();
+    let log = log(&s);
+    assert!(!log.contains("--branch"), "{log}");
+    assert!(
+        log.contains(&format!("fetch --depth 1 origin {RADEON}")),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_68k_qemu_is_held_to_the_same_as_the_ppc_one() {
+    for (answers, refusal) in [
+        (
+            "*--version*) echo 'QEMU emulator version 7.2.0' ;;",
+            "too old",
+        ),
+        (
+            "*--version*) echo 'QEMU emulator version 11.0.3' ;; *'-display help'*) printf 'Available display backend types:\\nnone\\n' ;;",
+            "cannot open a window",
+        ),
+    ] {
+        let s = box_with_tools("linux", STABLE);
+        s.stub(
+            "qemu-system-m68k",
+            &format!("#!/bin/sh\ncase \"$*\" in {answers} esac\n"),
+        );
+        s.run(&["install", "--method", "packages", "-y"])
+            .failed(refusal);
+    }
+}
+
+#[test]
+fn a_file_called_qemu_source_is_left_and_nothing_is_fetched() {
+    let s = box_with_tools("linux", STABLE);
+    s.file("home/qemu-source", "mine");
+    s.run(&[
+        "install",
+        "--method",
+        "stable",
+        "--location",
+        "local",
+        "--replace",
+        "-y",
+    ])
+    .failed("is not a folder");
+    assert_eq!(s.read("home/qemu-source"), b"mine");
+    assert!(!log(&s).contains("clone"), "{}", log(&s));
+}
+
+/// Ctrl-C while the new source is looked at: the earlier one stays.
+#[test]
+fn an_interrupted_download_of_the_source_leaves_the_earlier_one() {
+    let s = box_with_tools("linux", STABLE);
+    let git = String::from_utf8(s.read("bin/git")).unwrap();
+    let interrupted = git.replace("*rev-parse*) ", "*rev-parse*) kill -INT $PPID; ");
+    s.stub("git", &interrupted);
+    s.file("home/qemu-source/my-patch", "work");
+    let ran = s.run(&[
+        "install",
+        "--method",
+        "stable",
+        "--location",
+        "local",
+        "--replace",
+        "-y",
+    ]);
+    ran.failed("");
+    assert_eq!(s.read("home/qemu-source/my-patch"), b"work");
 }

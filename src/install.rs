@@ -226,7 +226,14 @@ fn git(args: &[&str]) -> Result<()> {
 /// folder of this run's own and renamed when complete, so a fetch that fails or
 /// is interrupted leaves nothing in the way of the next one.
 fn fetch_source(o: &Options, method: Method) -> Result<String> {
-    let earlier = files::occupied(Path::new(SOURCE));
+    let there = fs::symlink_metadata(SOURCE).ok();
+    if there
+        .as_ref()
+        .is_some_and(|m| !m.is_dir() && !m.is_symlink())
+    {
+        crate::fail!("qemu-source is not a folder. Move it away, then retry.");
+    }
+    let earlier = there.is_some();
     if earlier {
         ui::info("qemu-source/ is from an earlier build. It will be deleted, with any changes made in it.");
         // --yes never answers this one.
@@ -237,7 +244,9 @@ fn fetch_source(o: &Options, method: Method) -> Result<String> {
     let _guard = proc::interruptible();
     let temp = Temp::folder(Path::new("."))?;
     let head = clone_source(method, &temp.path.to_string_lossy())?;
-    // The earlier one goes only now that its successor is here.
+    // The earlier one goes only now that its successor is here, and not once
+    // Ctrl-C was pressed.
+    proc::check_interrupt()?;
     if earlier {
         fs::remove_dir_all(SOURCE).context(|| "Could not delete qemu-source/".into())?;
     }
@@ -245,12 +254,17 @@ fn fetch_source(o: &Options, method: Method) -> Result<String> {
     Ok(head)
 }
 
+/// An empty variable asks for nothing.
+fn set_in_environment(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
 /// Clone into the empty folder `into` and check what arrived.
 fn clone_source(method: Method, into: &str) -> Result<String> {
     let clone =
         |branch: &str, repo: &str| git(&["clone", "--depth", "1", "--branch", branch, repo, into]);
     let expected = if method == Method::Radeon {
-        if let Ok(branch) = std::env::var("RADEON_QEMU_BRANCH") {
+        if let Some(branch) = set_in_environment("RADEON_QEMU_BRANCH") {
             clone(&branch, RADEON_REPO)?;
             None
         } else {
@@ -261,9 +275,7 @@ fn clone_source(method: Method, into: &str) -> Result<String> {
             Some(RADEON_COMMIT)
         }
     } else {
-        let chosen = std::env::var("QEMU_STABLE_TAG")
-            .ok()
-            .filter(|t| !t.is_empty());
+        let chosen = set_in_environment("QEMU_STABLE_TAG");
         let tag = chosen.as_deref().unwrap_or(STABLE_TAG);
         clone(tag, STABLE_REPO)?;
         chosen.is_none().then_some(STABLE_COMMIT)
@@ -390,6 +402,7 @@ fn build(host: &Host, o: &Options, method: Method, local: bool) -> Result<()> {
     };
     step(
         Command::new("./configure")
+            .env("PATH", &path)
             .args(configure_args(&prefix, host.macos, &has_library))
             .current_dir(SOURCE),
     )?;
@@ -459,7 +472,7 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
         tools.push("lsof".into());
     }
     for tool in &tools {
-        match which(tool) {
+        match crate::proc::which_admin(tool) {
             Some(_) => ui::success(&format!("Found {tool}")),
             None => {
                 complete = false;
@@ -489,26 +502,28 @@ fn verify(host: &Host, method: Method, local: bool) -> Result<()> {
 /// Whether the QEMU that is there is one QemuMac can use.
 fn verify_qemu(macos: bool, [m68k, ppc, img]: [&str; 3], method: Method) -> bool {
     let mut complete = true;
-    for bin in [m68k, img] {
-        if let Version::Broken(why) = run::qemu_version(bin) {
-            complete = false;
-            ui::error(&format!("'{bin}' does not run: {why}"));
-        }
+    if let Version::Broken(why) = run::qemu_version(img) {
+        complete = false;
+        ui::error(&format!("'{img}' does not run: {why}"));
     }
-    match run::qemu_version(ppc) {
-        Version::Broken(why) => {
-            complete = false;
-            ui::error(&format!("'{ppc}' does not run: {why}"));
+    for bin in [m68k, ppc] {
+        match run::qemu_version(bin) {
+            Version::Broken(why) => {
+                complete = false;
+                ui::error(&format!("'{bin}' does not run: {why}"));
+            }
+            Version::Unreadable => {
+                ui::info(&format!("Could not read the QEMU version from '{bin}'"));
+            }
+            Version::TooOld(v) => {
+                complete = false;
+                ui::error(&format!(
+                    "{}: 'run' will refuse to launch with it",
+                    qemu::too_old(&v)
+                ));
+            }
+            Version::Fits(_) => {}
         }
-        Version::Unreadable => ui::info(&format!("Could not read the QEMU version from '{ppc}'")),
-        Version::TooOld(v) => {
-            complete = false;
-            ui::error(&format!(
-                "{}: 'run' will refuse to launch with it",
-                qemu::too_old(&v)
-            ));
-        }
-        Version::Fits(_) => {}
     }
     if run::probe(
         m68k,
@@ -528,7 +543,8 @@ fn verify_qemu(macos: bool, [m68k, ppc, img]: [&str; 3], method: Method) -> bool
         complete = false;
         ui::error("This QEMU does not know the display modes QemuMac uses");
     }
-    if qemu::lacks_window(&run::probe(ppc, &["-display", "help"]), macos) {
+    let no_window = |bin| qemu::lacks_window(&run::probe(bin, &["-display", "help"]), macos);
+    if [m68k, ppc].into_iter().any(no_window) {
         complete = false;
         ui::error(&format!(
             "This QEMU cannot open a window: it has no {} display",
