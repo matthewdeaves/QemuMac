@@ -83,6 +83,18 @@ fn check_files_differ(conf: &str, c: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Whether a name found in a folder can be used; says so when it cannot.
+fn usable_name(path: &Path) -> bool {
+    let usable = path.to_str().is_some();
+    if !usable {
+        ui::info(&format!(
+            "Passed over, because its name is not UTF-8 text: {}. Rename it to use it.",
+            path.display()
+        ));
+    }
+    usable
+}
+
 /// Every VM: its name and config file, by name.
 pub fn vms() -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
@@ -94,6 +106,7 @@ pub fn vms() -> Vec<(String, PathBuf)> {
             .flatten()
             .map(|file| file.path())
             .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "conf"))
+            .filter(|p| usable_name(p))
             .collect();
         for path in &confs {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -1039,7 +1052,7 @@ fn iso_files() -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().is_file())
+        .filter(|e| e.path().is_file() && usable_name(&e.path()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();

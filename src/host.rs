@@ -54,6 +54,16 @@ pub fn home_of(exe: &Path, user_home: &Path) -> PathBuf {
     }
 }
 
+/// Paths are handled as text from here on.
+fn text(path: &Path) -> crate::fail::Result<&str> {
+    path.to_str().ok_or_else(|| {
+        crate::fail::Fail::new(format!(
+            "This path is not UTF-8 text, which qemumac needs: {}. Rename it, then run this again.",
+            path.display()
+        ))
+    })
+}
+
 impl Host {
     pub fn detect() -> crate::fail::Result<Host> {
         use crate::fail::Context;
@@ -80,6 +90,15 @@ impl Host {
             Some("linux") => false,
             _ => cfg!(target_os = "macos"),
         };
+        let shared_override = var("SHARED_DISK")
+            .map(|v| text(&absolute(v)).map(str::to_owned))
+            .transpose()?;
+        let qemu_install_dir =
+            var("QEMUMAC_QEMU_INSTALL_DIR").map_or_else(|| "qemu-install".into(), &absolute);
+        // Refused here, once: further in they would be changed and not found.
+        for path in [&caller_dir, &home, &qemu_install_dir] {
+            text(path)?;
+        }
         Ok(Host {
             macos,
             sys_block: var("QEMUMAC_SYSFS_BLOCK").map_or_else(|| "/sys/block".into(), &absolute),
@@ -88,15 +107,14 @@ impl Host {
                 .map_or_else(|| "/proc/asound/cards".into(), &absolute),
             mount_point: var("QEMUMAC_MOUNT_POINT")
                 .map_or_else(|| mount_point!().into(), &absolute),
-            qemu_install_dir: var("QEMUMAC_QEMU_INSTALL_DIR")
-                .map_or_else(|| "qemu-install".into(), &absolute),
+            qemu_install_dir,
             system_bin: var("QEMUMAC_SYSTEM_BIN").map_or_else(|| "/usr/bin".into(), &absolute),
             desktop: macos
                 || ["DISPLAY", "WAYLAND_DISPLAY", "SDL_VIDEODRIVER"]
                     .into_iter()
                     .any(|name| var(name).is_some()),
             // As --disk, and as it was typed: from the folder you are in.
-            shared_override: var("SHARED_DISK").map(|v| absolute(v).to_string_lossy().into_owned()),
+            shared_override,
             caller_dir,
             home,
         })

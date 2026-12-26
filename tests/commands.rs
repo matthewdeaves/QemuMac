@@ -816,3 +816,35 @@ fn every_source_file_is_mutated_or_named_as_left_out() {
         );
     }
 }
+
+#[test]
+fn a_path_that_is_not_text_is_refused_and_said_to_be() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Sandbox::new();
+    let odd = std::ffi::OsStr::from_bytes(b"d\xe9.img");
+    for name in ["SHARED_DISK", "QEMUMAC_QEMU_INSTALL_DIR", "QEMUMAC_HOME"] {
+        let out = s.command(&["list"]).env(name, odd).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("not UTF-8 text"), "{name}: {err}");
+    }
+}
+
+/// macOS does not let such a name be made.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_vm_or_cd_whose_name_is_not_text_is_passed_over_and_said_to_be() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Sandbox::new();
+    s.installed("p", &["ARCH=\"ppc\""]);
+    let odd = |dir: &str, name: &[u8]| s.path(dir).join(std::ffi::OsStr::from_bytes(name));
+    std::fs::create_dir_all(s.path("home/iso")).unwrap();
+    std::fs::write(odd("home/iso", b"Syst\xe8me.toast"), "cd").unwrap();
+    std::fs::create_dir(s.path("home/vms/odd")).unwrap();
+    std::fs::write(odd("home/vms/odd", b"d\xe9.conf"), "ARCH=\"ppc\"\n").unwrap();
+    s.typed("1\n1\n", &[])
+        .says("Passed over, because its name is not UTF-8 text: iso/")
+        .never(") Syst");
+    s.run(&["doctor"])
+        .says("Passed over, because its name is not UTF-8 text: vms/odd/")
+        .never("VM odd");
+}
