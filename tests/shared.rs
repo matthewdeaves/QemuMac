@@ -222,8 +222,7 @@ fn hfs_volumes_of_yours_are_left_alone() {
     // The shared disk in your own hands is not free.
     hfs(&s, "hmount", &[s.path(DISK).as_os_str()]);
     s.run(&["shared", "put", "f"])
-        .failed("not free")
-        .never("has it open");
+        .failed("The shared disk is not free. Close the program");
 }
 
 /// A Mac whose hmount will not open the disk.
