@@ -7,7 +7,7 @@
 use crate::config::DEFAULT_SHARED_DISK;
 use crate::fail::{Context, Fail, Result};
 use crate::files::{self, Temp};
-use crate::hfs::{self, Entry, Kind, ReadOnly, Standard};
+use crate::hfs::{self, Entry, Kind, ReadOnly, Standard, VolumeStart};
 use crate::hfsutils::Hfsutils;
 use crate::host::Host;
 use crate::inuse::{disk_use, hfs_volumes, Use};
@@ -113,7 +113,7 @@ impl<'a> Shared<'a> {
     /// On a Mac the disk is opened by hfsutils, which reads Mac OS Standard
     /// alone, and would open the wrapper round an Extended volume.
     fn require_openable(&self) -> Result<()> {
-        let kind = hfs::volume_kind(|at| files::part(self.path(), at, 1536).unwrap_or_default());
+        let kind = hfs::volume_kind(|at| self.volume_start(at));
         if self.host.macos && matches!(kind, Kind::Extended | Kind::Wrapped) {
             crate::fail!(
                 "The shared disk is Mac OS Extended (HFS+), which QemuMac cannot open on macOS. Copy its files off inside a VM, then initialise it again there as Mac OS Standard (HFS), which erases it. ({})",
@@ -196,7 +196,8 @@ impl<'a> Shared<'a> {
     /// that is blank, and one that holds something else. Only the blank one is
     /// ever to be initialised.
     fn require_volume(&self) -> Result<()> {
-        let start = files::head(self.path(), 1536).map_err(|e| self.unreadable(&e))?;
+        let start =
+            VolumeStart::read(|n| files::head(self.path(), n)).map_err(|e| self.unreadable(&e))?;
         if hfs::is_mac_disk(&start) {
             return Ok(());
         }
@@ -209,13 +210,17 @@ impl<'a> Shared<'a> {
         )))
     }
 
+    /// What the disk holds at `at`; nothing if it cannot be read there.
+    fn volume_start(&self, at: u64) -> VolumeStart {
+        VolumeStart::read(|n| files::part(self.path(), at, n)).unwrap_or_default()
+    }
+
     // ---- macOS: hfsutils ------------------------------------------------
 
     /// The one place that chooses the road, with the Mac OS Standard volume on
     /// the disk if it has one.
     fn road(&self) -> (Road, Option<Standard>) {
-        let volume =
-            hfs::standard_volume(|at| files::part(self.path(), at, 1536).unwrap_or_default());
+        let volume = hfs::standard_volume(|at| self.volume_start(at));
         let tools = || HFS_TOOLS.iter().all(|t| proc::which(t).is_some());
         let road = if !self.host.macos && self.mounted() {
             Road::Mounted
@@ -454,8 +459,8 @@ impl<'a> Shared<'a> {
     }
 
     /// The start of the volume Linux mounts from this disk.
-    fn linux_volume(&self) -> Option<Vec<u8>> {
-        hfs::linux_volume(|at| files::part(self.path(), at, 1536).unwrap_or_default())
+    fn linux_volume(&self) -> Option<VolumeStart> {
+        hfs::linux_volume(|at| self.volume_start(at))
     }
 
     fn read_only_reason(&self) -> Option<ReadOnly> {
@@ -671,7 +676,7 @@ impl<'a> Shared<'a> {
             Some(volume) => Some(volume.start),
             None => self.linux_volume(),
         };
-        let free = start.as_deref().and_then(hfs::free_bytes);
+        let free = start.as_ref().and_then(hfs::free_bytes);
         if let (Some(size), Some(free)) = (size, free) {
             if size > free {
                 crate::fail!(

@@ -56,22 +56,22 @@ fn the_list_of_open_volumes() {
 #[test]
 fn free_space() {
     let mut disk = vec![0u8; 1536];
-    assert_eq!(free_bytes(&disk), None);
+    assert_eq!(free_bytes(&start_of(&disk)), None);
     disk[1024..1026].copy_from_slice(b"BD");
     disk[1044..1048].copy_from_slice(&4096u32.to_be_bytes());
     disk[1058..1060].copy_from_slice(&100u16.to_be_bytes());
-    assert_eq!(free_bytes(&disk), Some(409_600));
+    assert_eq!(free_bytes(&start_of(&disk)), Some(409_600));
     // A wrapper round HFS+ says nothing about what is free inside.
     disk[1148..1150].copy_from_slice(b"H+");
-    assert_eq!(free_bytes(&disk), None);
+    assert_eq!(free_bytes(&start_of(&disk)), None);
     disk[1024..1026].copy_from_slice(b"H+");
     disk[1064..1068].copy_from_slice(&512u32.to_be_bytes());
     disk[1072..1076].copy_from_slice(&3u32.to_be_bytes());
-    assert_eq!(free_bytes(&disk), Some(1536));
+    assert_eq!(free_bytes(&start_of(&disk)), Some(1536));
     disk[1064..1068].copy_from_slice(&0x0102_0304u32.to_be_bytes());
     disk[1072..1076].copy_from_slice(&2u32.to_be_bytes());
-    assert_eq!(free_bytes(&disk), Some(0x0204_0608));
-    assert_eq!(free_bytes(&disk[..1500]), None);
+    assert_eq!(free_bytes(&start_of(&disk)), Some(0x0204_0608));
+    assert_eq!(free_bytes(&start_of(&disk[..1500])), None);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn the_fork_sizes_as_hls_prints_them() {
 #[test]
 fn the_four_kinds_of_volume() {
     let mut start = vec![0u8; 1536];
-    let kind = |start: &[u8]| volume_kind(reads(start));
+    let kind = |disk: &[u8]| volume_kind(reads(disk));
     assert_eq!(kind(&start), Kind::Other);
     for plus in [b"H+", b"HX"] {
         start[1024..1026].copy_from_slice(plus);
@@ -116,11 +116,15 @@ fn the_four_kinds_of_volume() {
     assert_eq!(kind(&wrapped), Kind::Wrapped);
 }
 
+fn start_of(bytes: &[u8]) -> VolumeStart {
+    VolumeStart(bytes.to_vec())
+}
+
 /// A disk of 512-byte blocks, read the way the program reads one.
-fn reads(disk: &[u8]) -> impl Fn(u64) -> Vec<u8> + '_ {
+fn reads(disk: &[u8]) -> impl Fn(u64) -> VolumeStart + '_ {
     |at| {
         let at = usize::try_from(at).unwrap().min(disk.len());
-        disk[at..(at + 1536).min(disk.len())].to_vec()
+        start_of(&disk[at..(at + 1536).min(disk.len())])
     }
 }
 
@@ -182,12 +186,12 @@ fn the_volume_linux_would_mount() {
     );
     assert!(hfs_partitions(reads(&[0; 2048]), b"Apple_HFS").is_empty());
     let found = linux_volume(reads(&disk)).unwrap();
-    assert_eq!(&found[1024..1026], b"H+", "the first of them");
+    assert_eq!(&found.0[1024..1026], b"H+", "the first of them");
     assert_eq!(linux_volume(reads(&partitioned(&[map, free]))), None);
     // Linux takes a case-sensitive one too; hmount does not count it.
     let cased = ("Apple_HFSX", b"HX");
     let disk = partitioned(&[map, cased]);
-    assert_eq!(&linux_volume(reads(&disk)).unwrap()[1024..1026], b"HX");
+    assert_eq!(&linux_volume(reads(&disk)).unwrap().0[1024..1026], b"HX");
     let both = partitioned(&[map, cased, hfs]);
     assert_eq!(standard_volume(reads(&both)).unwrap().partition, Some(1));
     // HFS+ inside a Mac OS Standard wrapper: blocks of 1024 from sector 4,
@@ -200,10 +204,10 @@ fn the_volume_linux_would_mount() {
     set(&mut wrapped, 1024 + 126, &3u16.to_be_bytes());
     set(&mut wrapped, 4 * 512 + 3 * 1024 + 1024, b"HX");
     let found = linux_volume(reads(&wrapped)).unwrap();
-    assert_eq!(&found[1024..1026], b"HX");
+    assert_eq!(&found.0[1024..1026], b"HX");
     // A plain Standard volume is itself.
     set(&mut wrapped, 1024 + 124, &[0, 0]);
-    assert_eq!(&linux_volume(reads(&wrapped)).unwrap()[1024..1026], b"BD");
+    assert_eq!(&linux_volume(reads(&wrapped)).unwrap().0[1024..1026], b"BD");
 }
 
 #[test]
@@ -212,7 +216,7 @@ fn why_linux_would_only_read_it() {
         let mut start = vec![0u8; 1536];
         set(&mut start, 1024, signature);
         set(&mut start, 1028, &attributes.to_be_bytes());
-        read_only_reason(&start)
+        read_only_reason(&start_of(&start))
     };
     let (unmounted, inconsistent, journaled, locked) = (1 << 8, 1 << 11, 1 << 13, 1 << 15);
     let unclean = |journaled| Some(ReadOnly::Unclean { journaled });
@@ -226,5 +230,5 @@ fn why_linux_would_only_read_it() {
         Some(ReadOnly::Journaled)
     );
     assert_eq!(with(b"BD", 0), None);
-    assert_eq!(read_only_reason(&[0; 100]), None);
+    assert_eq!(read_only_reason(&start_of(&[0; 100])), None);
 }

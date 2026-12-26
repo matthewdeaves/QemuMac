@@ -102,8 +102,23 @@ pub fn open_volumes(text: &str) -> Option<Vec<Open>> {
         .collect()
 }
 
-/// A volume of Mac OS, or a disk partitioned by one, from its first 1536 bytes.
-pub fn is_mac_disk(start: &[u8]) -> bool {
+/// How much of a volume, from its start, the readers here look at.
+const START: u64 = 1536;
+
+/// The start of a disk or of a volume on it: as much as the readers here need,
+/// less only where the disk ends.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct VolumeStart(Vec<u8>);
+
+impl VolumeStart {
+    /// `read` is told how many bytes to give.
+    pub fn read(read: impl FnOnce(u64) -> Result<Vec<u8>>) -> Result<Self> {
+        read(START).map(Self)
+    }
+}
+
+/// A volume of Mac OS, or a disk partitioned by one.
+pub fn is_mac_disk(VolumeStart(start): &VolumeStart) -> bool {
     start.starts_with(b"ER") || matches!(start.get(1024..1026), Some(b"BD" | b"H+" | b"HX"))
 }
 
@@ -114,8 +129,8 @@ pub struct Standard {
     pub partition: Option<u32>,
     /// How many HFS partitions the disk has.
     pub partitions: u32,
-    /// The volume's first 1536 bytes.
-    pub start: Vec<u8>,
+    /// The start of the volume.
+    pub start: VolumeStart,
 }
 
 /// What a volume is, by the Mac's own names for the two file systems.
@@ -131,8 +146,8 @@ pub enum Kind {
     Other,
 }
 
-/// From the volume's first 1536 bytes.
-fn kind_of(start: &[u8]) -> Kind {
+/// From the start of the volume.
+fn kind_of(VolumeStart(start): &VolumeStart) -> Kind {
     match (start.get(1024..1026), start.get(1148..1150)) {
         (Some(b"BD"), Some(b"H+")) => Kind::Wrapped,
         (Some(b"BD"), _) => Kind::Standard,
@@ -143,7 +158,7 @@ fn kind_of(start: &[u8]) -> Kind {
 
 /// The volume a command would mean: a Mac OS Standard one where the disk has
 /// it, else the first of another kind, whole disk or partition.
-pub fn volume_kind(read: impl Fn(u64) -> Vec<u8>) -> Kind {
+pub fn volume_kind(read: impl Fn(u64) -> VolumeStart) -> Kind {
     if standard_volume(&read).is_some() {
         return Kind::Standard;
     }
@@ -154,9 +169,10 @@ pub fn volume_kind(read: impl Fn(u64) -> Vec<u8>) -> Kind {
 }
 
 /// The volume that is the whole disk, or else the first such partition of an
-/// Apple partition map, which Drive Setup writes. `read` gives the 1536 bytes
-/// at an offset of the disk, fewer at its end.
-pub fn standard_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Standard> {
+/// Apple partition map, which Drive Setup writes. `read` gives the start of
+/// what is
+/// at an offset of the disk.
+pub fn standard_volume(read: impl Fn(u64) -> VolumeStart) -> Option<Standard> {
     let first = read(0);
     if kind_of(&first) == Kind::Standard {
         return Some(Standard {
@@ -180,16 +196,16 @@ pub fn standard_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Standard> {
 
 /// Where each partition of an Apple partition map starts whose type begins as
 /// `kind` does. Linux and hfsutils both count this map in blocks of 512.
-fn hfs_partitions(read: impl Fn(u64) -> Vec<u8>, kind: &[u8]) -> Vec<u64> {
+fn hfs_partitions(read: impl Fn(u64) -> VolumeStart, kind: &[u8]) -> Vec<u64> {
     const BLOCK: u64 = 512;
     let mut starts = Vec::new();
-    if !read(0).starts_with(b"ER") {
+    if !read(0).0.starts_with(b"ER") {
         return starts;
     }
     let mut entries = 1;
     let mut block = 1;
     while block <= entries.min(64) {
-        let entry = read(block * BLOCK);
+        let VolumeStart(entry) = read(block * BLOCK);
         if !entry.starts_with(b"PM") {
             break;
         }
@@ -210,11 +226,11 @@ fn short(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
 }
 
-/// The first 1536 bytes of the volume that Linux mounts from a disk: the whole
+/// The start of the volume that Linux mounts from a disk: the whole
 /// disk or its first Apple_HFS partition, and inside an HFS wrapper the HFS+
 /// volume.
-pub fn linux_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Vec<u8>> {
-    let at = if read(0).starts_with(b"ER") {
+pub fn linux_volume(read: impl Fn(u64) -> VolumeStart) -> Option<VolumeStart> {
+    let at = if read(0).0.starts_with(b"ER") {
         // Linux takes Apple_HFSX too.
         *hfs_partitions(&read, b"Apple_HFS").first()?
     } else {
@@ -229,7 +245,7 @@ pub fn linux_volume(read: impl Fn(u64) -> Vec<u8>) -> Option<Vec<u8>> {
 
 /// How far into a wrapper its HFS+ volume starts: drAlBlSt, in sectors, and
 /// then the first block of drEmbedExtent, in blocks of drAlBlkSiz.
-fn embedded(start: &[u8]) -> Option<u64> {
+fn embedded(VolumeStart(start): &VolumeStart) -> Option<u64> {
     let v = start.get(1024..1536)?;
     if &v[..2] != b"BD" || &v[124..126] != b"H+" {
         return None;
@@ -246,7 +262,7 @@ pub enum ReadOnly {
 }
 
 /// The attributes of an HFS+ volume header, in the order Linux looks at them.
-pub fn read_only_reason(start: &[u8]) -> Option<ReadOnly> {
+pub fn read_only_reason(VolumeStart(start): &VolumeStart) -> Option<ReadOnly> {
     const UNMOUNTED: u32 = 1 << 8;
     const INCONSISTENT: u32 = 1 << 11;
     const JOURNALED: u32 = 1 << 13;
@@ -268,9 +284,9 @@ pub fn read_only_reason(start: &[u8]) -> Option<ReadOnly> {
     }
 }
 
-/// Free bytes of an HFS or HFS+ volume, from the start of the volume (at least
-/// 1536 bytes). None for anything else.
-pub fn free_bytes(start: &[u8]) -> Option<u64> {
+/// Free bytes of an HFS or HFS+ volume, from the start of the volume. None for
+/// anything else.
+pub fn free_bytes(VolumeStart(start): &VolumeStart) -> Option<u64> {
     let v = start.get(1024..1536)?;
     let be16 = |at: usize| u64::from(u16::from_be_bytes([v[at], v[at + 1]]));
     let be32 = |at: usize| u64::from(u32::from_be_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]));
