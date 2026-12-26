@@ -9,8 +9,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The same with a partition map and one HFS partition, as Drive Setup makes a
@@ -1495,4 +1496,134 @@ fn hfs_a_comparison_is_said_and_ends_at_the_first_difference() {
     s.run(&["shared", "put", "f", "--replace"])
         .failed("so it was left alone");
     assert!(released(&s));
+}
+
+/// What a real hfsutils reads back of `name`, or its complaint.
+fn read_back(s: &Sandbox, name: &str) -> Result<Vec<u8>, String> {
+    let run = |tool: &str, args: &[&std::ffi::OsStr]| {
+        let out = Command::new(s.path("tools").join(tool))
+            .args(args)
+            .env("HOME", s.path("user"))
+            .output()
+            .unwrap();
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    };
+    run("hmount", &[s.path(DISK).as_os_str()])?;
+    let held = run("hcopy", &["-r".as_ref(), name.as_ref(), "-".as_ref()]);
+    run("humount", &[])?;
+    held
+}
+
+/// A terminal sends Ctrl-C to every program in its group, and hcopy killed
+/// while it writes leaves a volume that nothing on the host can open again.
+#[test]
+fn hfs_an_interrupted_put_leaves_the_disk_readable() {
+    const TRIES: u32 = 48;
+    let Some(s) = hfs_box() else { return };
+    File::create(s.path(DISK))
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    hfs(&s, "hformat", &[s.path(DISK).as_os_str()]);
+    hfs(&s, "humount", &[]);
+    let kept = vec![7u8; 300 << 10];
+    s.file("kept", kept.clone());
+    // How much is on the disk already decides whether the new file splits a
+    // node of the catalog, which is when a copy cut short does the harm: so
+    // several disks are tried.
+    let empty = s.read(DISK);
+    let disks: Vec<Vec<u8>> = (2..6)
+        .map(|files| {
+            s.file(DISK, empty.clone());
+            hfs(&s, "hmount", &[s.path(DISK).as_os_str()]);
+            for n in 0..files {
+                let name = format!(":kept{n}");
+                hfs(
+                    &s,
+                    "hcopy",
+                    &["-r".as_ref(), s.path("kept").as_os_str(), name.as_ref()],
+                );
+            }
+            hfs(&s, "humount", &[]);
+            s.read(DISK)
+        })
+        .collect();
+    s.file("new", vec![1u8; 1 << 20]);
+    s.file(DISK, disks[0].clone());
+    let began = Instant::now();
+    s.run(&["shared", "put", "new"]).ok();
+    let whole = began.elapsed();
+    let mut ruined = Vec::new();
+    let mut said_to_finish = 0;
+    for n in 0..TRIES {
+        s.file(DISK, disks[n as usize % disks.len()].clone());
+        let signal = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT]
+            [(n as usize / disks.len()) % 4];
+        let child = s
+            .command(&["shared", "put", "new"])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Mostly towards the end, where the catalog is written.
+        std::thread::sleep(whole * (30 + n) / (30 + TRIES));
+        let group = -i32::try_from(child.id()).unwrap();
+        // SAFETY: a signal to the group this test made, and twice as a person would.
+        unsafe {
+            libc::kill(group, signal);
+            libc::kill(group, signal);
+        }
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        said_to_finish += u32::from(said.contains("Finishing the write"));
+        match read_back(&s, "kept0") {
+            // Nor is anything half-made left behind.
+            Ok(held) if held == kept => {
+                let left = s.run(&["shared", "list"]).ok();
+                assert!(!left.out.contains(".partial"), "try {n}:\n{said}");
+            }
+            other => ruined.push(format!("try {n}: {:?}\n{said}", other.map(|h| h.len()))),
+        }
+    }
+    assert!(
+        ruined.is_empty(),
+        "{} of {TRIES} ruined:\n{}",
+        ruined.len(),
+        ruined.join("\n")
+    );
+    assert!(said_to_finish > 0, "no try was made while hcopy wrote");
+}
+
+#[test]
+fn hfs_a_put_that_leaves_the_disk_unreadable_is_said_to() {
+    let Some(s) = hfs_box() else { return };
+    // An hcopy that dies having spoilt the volume's first block.
+    s.stub(
+        "hcopy",
+        &format!(
+            "#!/bin/sh\n/usr/bin/dd if=/dev/zero of='{}' bs=512 seek=2 count=1 conv=notrunc 2>/dev/null\nexit 1\n",
+            s.text(DISK)
+        ),
+    );
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"])
+        .failed("can no longer be read")
+        .says("'Known limits' in the README");
+}
+
+#[test]
+fn hfs_a_damaged_catalog_is_not_taken_for_another_kind_of_disk() {
+    let Some(s) = hfs_box() else { return };
+    s.stub(
+        "hmount",
+        "#!/bin/sh\necho 'hmount: disk: read unallocated b*-tree node (Input/output error)' >&2\nexit 1\n",
+    );
+    s.run(&["shared", "list"])
+        .failed("It is damaged")
+        .never("Is it a Mac OS");
 }

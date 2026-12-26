@@ -36,9 +36,11 @@ impl Hfsutils {
         command
     }
 
-    /// Run and collect what it says. None when it could not be started.
+    /// Run and collect what it says. None when it could not be started. Any
+    /// of these may write to the disk (hdel, hrename, hmount of one that was
+    /// not closed cleanly), so each is shielded and waited for.
     pub fn capture<S: AsRef<OsStr>>(&self, tool: &str, args: &[S]) -> Option<Output> {
-        proc::output_of(self.command(tool).args(args))
+        proc::output_of(proc::shield(&mut self.command(tool)).args(args))
     }
 
     /// Whether it ran and said all was well.
@@ -46,9 +48,17 @@ impl Hfsutils {
         self.capture(tool, args).is_some_and(|o| o.ok())
     }
 
-    /// `mode`: -r for the data fork alone, -m for MacBinary.
-    pub fn copy(&self, mode: &str, from: &OsStr, to: &OsStr) -> Result<bool> {
+    /// Copy from the disk. `mode`: -r for the data fork alone, -m for
+    /// MacBinary.
+    pub fn copy_from(&self, mode: &str, from: &OsStr, to: &OsStr) -> Result<bool> {
         Ok(proc::run(self.command("hcopy").arg(mode).arg(from).arg(to))?.success())
+    }
+
+    /// Copy the data of `from` to the disk, to its end whatever signal comes.
+    pub fn copy_to(&self, from: &OsStr, to: &OsStr) -> Result<bool> {
+        let mut command = self.command("hcopy");
+        command.arg("-r").arg(from).arg(to);
+        Ok(proc::run_to_its_end(&mut command)?.success())
     }
 
     /// Whether the file `path` on the disk holds what `file` holds, compared

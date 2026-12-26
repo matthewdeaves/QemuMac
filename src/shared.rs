@@ -258,10 +258,16 @@ impl<'a> Shared<'a> {
         }
         match hfs.capture("hmount", &args) {
             Some(o) if o.ok() => Ok(o.all().contains("\" (locked)")),
-            o => Err(self.mount_failure(
-                &o.map_or("hmount did not run".into(), |o| o.all()),
-                "Is it a Mac OS Standard (HFS) disk?",
-            )),
+            o => {
+                let said = o.map_or("hmount did not run".into(), |o| o.all());
+                // What a write that was cut off leaves behind.
+                let advice = if said.contains("b*-tree") {
+                    DAMAGED
+                } else {
+                    "Is it a Mac OS Standard (HFS) disk?"
+                };
+                Err(self.mount_failure(&said, advice))
+            }
         }
     }
 
@@ -529,7 +535,7 @@ impl<'a> Shared<'a> {
         if let Some(ours) = ours {
             let _lock = self.lock()?;
             ui::info("Releasing shared disk");
-            if !capture("humount", [&ours.path]).is_some_and(|o| o.ok()) {
+            if !Hfsutils::yours().done("humount", &[&ours.path]) {
                 crate::fail!(
                     "Could not release the shared disk. Try again, or run humount yourself."
                 );
@@ -849,6 +855,9 @@ fn same_as_on_disk(hfs: &Hfsutils, escaped: &OsStr, file: &Path, name: &str) -> 
     }
 }
 
+/// For a volume that was cut off while it was written.
+const DAMAGED: &str = "It is damaged: write nothing more to it, keep a copy of its file, and see 'Known limits' in the README.";
+
 /// What to install when the kernel cannot mount HFS.
 fn hfs_support_hint() -> String {
     let release = capture("uname", ["-r"])
@@ -1056,15 +1065,23 @@ impl Session<'_> {
         // Random, so that it is no file of anybody's.
         let partial = format!(".partial-{}", files::hex(&files::random_bytes::<6>()?));
         let target = format!(":{partial}");
-        let copied = self.hfs.copy("-r", file.as_os_str(), target.as_ref());
-        if !matches!(copied, Ok(true)) {
-            // A copy that did not finish.
+        // The last moment at which stopping costs nothing.
+        proc::check_interrupt()?;
+        let copied = self.hfs.copy_to(file.as_os_str(), target.as_ref());
+        let stopped = proc::check_interrupt();
+        if !matches!(copied, Ok(true)) || stopped.is_err() {
+            // A copy that did not finish, or one no longer wanted.
             let removed = self.hfs.done("hdel", &[&target]);
             if !removed && !matches!(self.hfs.entry(target.as_ref()), Ok(Entry::None)) {
                 ui::error(&format!(
                     "The unfinished copy could not be removed from the shared disk: {partial}"
                 ));
             }
+            self.require_readable()?;
+            if stopped.is_err() && removed {
+                ui::info("Stopped: the shared disk holds what it held before.");
+            }
+            stopped?;
             copied?;
             crate::fail!("Could not copy the file to the shared disk (is it full?)");
         }
@@ -1080,6 +1097,17 @@ impl Session<'_> {
             crate::fail!("Could not rename the new copy: it is on the shared disk as {partial}");
         }
         Ok(false)
+    }
+
+    /// After a put that did not end well: whether the volume can still be
+    /// opened, since a write that was cut off can leave one that cannot.
+    fn require_readable(&self) -> Result<()> {
+        if self.hfs.done("hls", &["-a"]) {
+            return Ok(());
+        }
+        Err(Fail::new(format!(
+            "The shared disk can no longer be read. {DAMAGED}"
+        )))
     }
 
     fn copy_out(&self, name: &str, to: &Path) -> Result<Got> {
@@ -1107,7 +1135,7 @@ impl Session<'_> {
             } else {
                 ("-r", Got::File)
             };
-            if !self.hfs.copy(mode, &escaped, to.as_os_str())? {
+            if !self.hfs.copy_from(mode, &escaped, to.as_os_str())? {
                 crate::fail!("Could not copy '{name}' from the shared disk");
             }
             return Ok(got);
