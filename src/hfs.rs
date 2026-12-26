@@ -1,6 +1,9 @@
 //! Reading what hfsutils and HFS volumes say, and the names they take. Pure.
 
 use crate::fail::Result;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
 /// A classic HFS name: no folders, at most 31 characters.
 pub fn check_name(name: &str) -> Result<()> {
@@ -65,19 +68,20 @@ pub fn fork_sizes(line: &[u8]) -> Option<(u64, u64)> {
 /// One volume hfsutils has open.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Open {
-    pub path: String,
+    pub path: PathBuf,
     pub current: bool,
 }
 
 /// ~/.hcwd: the number of the current volume, then a line for each, with
-/// "name<tab>date<tab>path<tab>partition<tab>folder". None when the text is not
-/// in that form.
-pub fn open_volumes(text: &str) -> Option<Vec<Open>> {
-    let number = |s: &str| {
-        let d = s.strip_prefix('-').unwrap_or(s);
-        !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
+/// "name<tab>date<tab>path<tab>partition<tab>folder". The names are Mac OS
+/// Roman and the path is the host's bytes, so it is read as bytes. None when it
+/// is not in that form.
+pub fn open_volumes(text: &[u8]) -> Option<Vec<Open>> {
+    let number = |s: &[u8]| {
+        let d = s.strip_prefix(b"-").unwrap_or(s);
+        !d.is_empty() && d.iter().all(u8::is_ascii_digit)
     };
-    let mut lines = text.strip_suffix('\n').unwrap_or(text).split('\n');
+    let mut lines = text.strip_suffix(b"\n").unwrap_or(text).split(|&b| b == b'\n');
     if text.is_empty() {
         return Some(Vec::new());
     }
@@ -88,15 +92,15 @@ pub fn open_volumes(text: &str) -> Option<Vec<Open>> {
     lines
         .enumerate()
         .map(|(i, line)| {
-            let f: Vec<&str> = line.split('\t').collect();
+            let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
             let good = f.len() == 5
                 && number(f[1])
                 && !f[2].is_empty()
                 && !f[3].is_empty()
-                && f[3].bytes().all(|b| b.is_ascii_digit());
+                && f[3].iter().all(u8::is_ascii_digit);
             good.then(|| Open {
-                path: f[2].to_string(),
-                current: i.to_string() == current,
+                path: OsStr::from_bytes(f[2]).into(),
+                current: i.to_string().as_bytes() == current,
             })
         })
         .collect()

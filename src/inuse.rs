@@ -110,7 +110,7 @@ pub fn hfs_volumes() -> Result<Vec<hfs::Open>, String> {
     if !crate::files::occupied(&path) {
         return Ok(Vec::new());
     }
-    let text = fs::read_to_string(&path).map_err(|_| unclear())?;
+    let text = fs::read(&path).map_err(|_| unclear())?;
     hfs::open_volumes(&text).ok_or_else(unclear)
 }
 
@@ -118,7 +118,7 @@ pub fn hfs_volumes() -> Result<Vec<hfs::Open>, String> {
 /// on macOS and Linux.
 fn open_in_hfsutils(disk: &Path) -> Use {
     match hfs_volumes() {
-        Ok(v) if v.iter().any(|v| same_file(Path::new(&v.path), disk)) => Use::Busy(String::new()),
+        Ok(v) if v.iter().any(|v| same_file(&v.path, disk)) => Use::Busy(String::new()),
         Ok(_) => Use::Free,
         Err(why) => Use::Unknown(why),
     }

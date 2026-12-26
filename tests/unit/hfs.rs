@@ -31,8 +31,8 @@ fn what_hls_says() {
 
 #[test]
 fn the_list_of_open_volumes() {
-    assert_eq!(open_volumes("").unwrap(), []);
-    let text = "1\nA\t12\t/a.img\t0\t:\nB\t-5\t/b c.img\t1\t:x:\n";
+    assert_eq!(open_volumes(b"").unwrap(), []);
+    let text = b"1\nA\t12\t/a.img\t0\t:\nB\t-5\t/b c.img\t1\t:x:\n";
     let open = open_volumes(text).unwrap();
     assert_eq!(open.len(), 2);
     assert_eq!(
@@ -49,7 +49,7 @@ fn the_list_of_open_volumes() {
         "0\nA\tx\t/a\t0\t:\n",
         "0\nA\t1\t\t0\t:\n",
     ] {
-        assert_eq!(open_volumes(bad), None, "{bad:?}");
+        assert_eq!(open_volumes(bad.as_bytes()), None, "{bad:?}");
     }
 }
 

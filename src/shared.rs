@@ -540,12 +540,12 @@ impl<'a> Shared<'a> {
         let volumes = hfs_volumes();
         let ours = volumes.as_ref().ok().and_then(|v| {
             v.iter()
-                .find(|v| files::same_file(Path::new(&v.path), self.path()))
+                .find(|v| files::same_file(&v.path, self.path()))
         });
         if let Some(ours) = ours {
             let _lock = self.lock()?;
             ui::info("Releasing shared disk");
-            if !Hfsutils::yours().done("humount", &[&ours.path]) {
+            if !Hfsutils::yours().done("humount", &[ours.path.as_os_str()]) {
                 crate::fail!(
                     "Could not release the shared disk. Try again, or run humount yourself."
                 );
@@ -587,7 +587,7 @@ impl<'a> Shared<'a> {
         let current = proc::which("hls").is_some()
             && hfs_volumes().is_ok_and(|v| {
                 v.iter()
-                    .any(|v| v.current && files::same_file(Path::new(&v.path), self.path()))
+                    .any(|v| v.current && files::same_file(&v.path, self.path()))
             });
         if current {
             return list_volume(&Hfsutils::yours());

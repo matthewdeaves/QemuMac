@@ -7,7 +7,9 @@ use common::{hold_open, mac_disk, no_file_over, Sandbox};
 use disks::{another_disk_mounted, hfs, hfs_box, linux_box, your_volume, DISK};
 use std::fs::{self, File};
 use std::io::Read;
+use std::ffi::OsStr;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -1783,4 +1785,22 @@ fn hfs_a_folder_named_like_the_damage_is_not_taken_for_it() {
     s.run(&["shared", "list", "--disk", "b*-tree/disk.img"])
         .failed("Is it a Mac OS Standard")
         .never("It is damaged");
+}
+
+/// ~/.hcwd holds the volume's name in Mac OS Roman, which is not UTF-8.
+#[test]
+fn hfs_a_volume_with_an_accented_name_is_released() {
+    let Some(s) = hfs_box() else { return };
+    let done = Command::new("hformat")
+        .arg("-l")
+        .arg(OsStr::from_bytes(b"Donn\x8ees"))
+        .arg(s.path(DISK))
+        .env("HOME", s.path("tmp"))
+        .output();
+    assert!(done.unwrap().status.success());
+    hfs(&s, "hmount", &[s.path(DISK).as_os_str()]);
+    s.run(&["shared", "list"]).ok();
+    s.run(&["shared", "release"]).ok().says("Releasing");
+    let left = s.read("user/.hcwd");
+    assert!(!left.contains(&b'\t'), "still open: {left:?}");
 }
