@@ -1696,7 +1696,7 @@ fn hfs_a_put_that_leaves_the_disk_unreadable_is_said_to() {
     s.file("f", "x");
     s.run(&["shared", "put", "f"])
         .failed("can no longer be read")
-        .says("'Known limits' in the README");
+        .says("'The shared disk' in the README");
 }
 
 #[test]

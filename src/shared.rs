@@ -866,7 +866,7 @@ fn same_as_on_disk(hfs: &Hfsutils, escaped: &OsStr, file: &Path, name: &str) -> 
 }
 
 /// For a volume that was cut off while it was written.
-const DAMAGED: &str = "It is damaged: write nothing more to it, keep a copy of its file, and see 'Known limits' in the README.";
+const DAMAGED: &str = "It is damaged: write nothing more to it, keep a copy of its file, and see 'The shared disk' in the README.";
 
 /// What to install when the kernel cannot mount HFS.
 fn hfs_support_hint() -> String {

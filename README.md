@@ -130,36 +130,28 @@ starts only with a CD: its default installer, or one named with `--iso`.
 - Mac OS 9 and Mac OS X have no sound on the packaged QEMU. The Radeon build adds it.
 - On macOS, Homebrew's QEMU may crash when a guest shuts down in its window. The Radeon
   build fixes this.
-- 3D graphics need macOS and Mac OS X. Mac OS 9 has no driver for the card.
+- 3D graphics need macOS and Mac OS X (Mac OS 9 has no driver for the card), and are untested:
+  nobody has yet watched Mac OS X draw them on a running Mac
+  ([what has been tested](docs/QEMU-BUILDS.md#the-radeon-build)).
 - On the Quadra, millions of colours work only at 640x480 and 800x600.
-- The shared disk has one user at a time. `lsof` without `sudo` sees only your own
-  programs, so do not use one shared disk from two accounts.
-- `shared list`, `put` and `get` reach only the top of the shared disk, not its folders.
-- On a macOS host the shared disk has to be Mac OS Standard (HFS): `qemumac` cannot open a
-  Mac OS Extended (HFS+) one there.
-- Linux does not write journaled Mac OS Extended (HFS+), which Mac OS X makes by default.
+- The shared disk's limits are under [the shared disk](#the-shared-disk).
 - A plain copy of a classic Mac application breaks it
   ([resource forks](#resource-forks)).
-- Ctrl-C, or closing the terminal, during `shared put` waits for the copy to finish first.
-  `kill -9` or a power cut in the middle of one cannot be held off, and can leave a shared disk
-  that no longer mounts: `hfsutils` cannot repair it. Then write nothing more to it and keep a
-  copy of its file. Keep the originals of what you put there.
 
 ## What gets installed
 
 `./qemumac install` adds QEMU 8.2 or later, `curl`, `hfsutils` (to reach the shared disk) and
 on Ubuntu and Debian `lsof` (to tell whether a disk is in use). Debian 13 has no `hfsutils`
-package: the install goes on without it, and [the shared disk](#the-shared-disk) is mounted with
-`sudo` instead.
+package: the install goes on without it (see [the shared disk](#the-shared-disk)).
 It offers your package manager, a source build of a fixed QEMU release, and on macOS a build
 with the Radeon card. See [QEMU builds](docs/QEMU-BUILDS.md). `./qemumac doctor` says what is
 there and what is missing, and changes nothing.
 
 ## The shared disk
 
-Every VM sees the shared disk. It is made blank; initialise it once inside a VM as Mac OS
-Standard (HFS), with Drive Setup, or Disk Utility on Mac OS X. On a macOS host no other format
-works. Then, with the VM shut down:
+Every VM sees the shared disk, one user at a time. It is made blank; initialise it once inside
+a VM as Mac OS Standard (HFS), with Drive Setup, or Disk Utility on Mac OS X. On a macOS host
+no other format works. Then, with the VM shut down:
 
 ```bash
 ./qemumac shared put MyApp.sit    # host to shared disk
@@ -171,6 +163,14 @@ works. Then, with the VM shut down:
 
 All three reach only the top of the disk. For a file in a folder, move it out of the folder
 inside a VM first.
+
+`lsof` without `sudo` sees only your own programs, so do not use one shared disk from two
+accounts.
+
+Ctrl-C, or closing the terminal, during `put` waits for the copy to finish first. `kill -9` or
+a power cut in the middle of one cannot be held off, and can leave a shared disk that no longer
+mounts: `hfsutils` cannot repair it. Then write nothing more to it and keep a copy of its file.
+Keep the originals of what you put there.
 
 `put` and `get` work the same on macOS and Linux, release the disk when done, and do not
 replace a different file of the same name unless you pass `--replace` with `put`. `put` looks
