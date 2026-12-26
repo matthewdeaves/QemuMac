@@ -46,6 +46,8 @@ pub fn doctor(host: &Host, inside: bool) -> Result<()> {
     host_tools(host, &mut report, &install);
     let vms = if inside { run::vms() } else { Vec::new() };
     let mut usable = 0;
+    // One line a reason, however many VMs it holds back.
+    let mut unavailable: Vec<(String, Vec<&str>)> = Vec::new();
     for (name, path) in &vms {
         match run::start_problem(host, &path.to_string_lossy()) {
             Ok(None) => {
@@ -53,13 +55,21 @@ pub fn doctor(host: &Host, inside: bool) -> Result<()> {
                 Report::ok(&format!("VM {name}"));
             }
             // Not a fault of this computer's setup, so not counted as one.
-            Ok(Some(why)) => Report::line("n/a", &format!("VM {name}: not available here. {why}")),
+            Ok(Some(why)) => match unavailable.iter_mut().find(|(known, _)| *known == why) {
+                Some((_, names)) => names.push(name),
+                None => unavailable.push((why, vec![name])),
+            },
             Err(e) => report.problem(
                 "broken",
                 &format!("VM {name}: {e}"),
                 format!("put right what is said above about VM {name}"),
             ),
         }
+    }
+    for (why, names) in &unavailable {
+        let word = if names.len() == 1 { "VM" } else { "VMs" };
+        let names = names.join(", ");
+        Report::line("n/a", &format!("{word} {names}: not available here. {why}"));
     }
     let rom = inside && Path::new(qemu::M68K_ROM).is_file();
     Report::ok(if rom {

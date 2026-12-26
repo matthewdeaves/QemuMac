@@ -226,7 +226,7 @@ fn doctor_counts_one_cause_once_and_sends_nobody_round() {
     s.vm("b", &["ARCH=\"ppc\""]);
     fs::remove_file(s.path("bin/qemu-system-ppc")).unwrap();
     s.run(&["doctor"])
-        .says("VM a: not available here. It needs qemu-system-ppc")
+        .says("VMs a, b: not available here. It needs qemu-system-ppc")
         .says("1 problem. Next: run: ");
     fs::remove_file(s.path("bin/sudo")).unwrap();
     s.run(&["doctor"])
