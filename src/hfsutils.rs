@@ -8,7 +8,7 @@ use crate::files::{self, Compared, Temp};
 use crate::hfs::{self, Entry};
 use crate::proc::{self, Output};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub struct Hfsutils {
@@ -61,11 +61,29 @@ impl Hfsutils {
         Ok(proc::run_to_its_end(&mut command)?.success())
     }
 
+    /// The same open volume, under one more HOME: for a tool that is killed.
+    /// hfsutils writes ~/.hcwd anew as it ends, and one killed in that moment
+    /// leaves it empty, with no volume open for whatever comes next.
+    fn apart(&self) -> Result<Hfsutils> {
+        let from = self
+            .home
+            .as_ref()
+            .map(|home| home.path.clone())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        let apart = Hfsutils::private()?;
+        if let (Some(from), Some(to)) = (from, &apart.home) {
+            // Without it the tool finds no volume, and says so.
+            let _ = std::fs::copy(from.join(".hcwd"), to.path.join(".hcwd"));
+        }
+        Ok(apart)
+    }
+
     /// Whether the file `path` on the disk holds what `file` holds, compared
     /// as hcopy writes it out, so that the first difference ends it. None
     /// when it could not be read.
     pub fn holds(&self, path: &OsStr, file: &Path) -> Result<Option<bool>> {
-        let mut child = self
+        let apart = self.apart()?;
+        let mut child = apart
             .command("hcopy")
             .arg("-r")
             .arg(path)
@@ -82,9 +100,9 @@ impl Hfsutils {
             .map_or(Compared::EndedEarly, |(theirs, ours)| {
                 files::compare(theirs, ours)
             });
-        // Nothing more is wanted of it. One that stopped by itself has to have
-        // ended well to be believed.
-        if compared != Compared::EndedEarly {
+        // Nothing more is wanted of it after a difference. One that stopped by
+        // itself has to have ended well to be believed.
+        if compared == Compared::Differ {
             let _ = child.kill();
         }
         let status = child.wait().context(|| "Could not wait for hcopy".into())?;

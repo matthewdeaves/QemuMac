@@ -646,6 +646,27 @@ fn hfs_each_step_of_a_replacement_can_fail_without_loss() {
     }
 }
 
+/// The hcopy that reads the old file is killed at the first difference, perhaps
+/// just as it writes hfsutils' list of open volumes anew.
+#[test]
+fn hfs_a_comparison_cut_off_does_not_lose_the_open_disk() {
+    let Some(s) = hfs_box() else { return };
+    s.file("x", "old");
+    s.run(&["shared", "put", "x"]).ok();
+    s.file("x", "new");
+    let hcopy = s.text("tools/hcopy");
+    s.stub(
+        "hcopy",
+        &format!(
+            "#!/bin/sh\n[ \"$3\" = - ] || exec '{hcopy}' \"$@\"\n: > \"$HOME/.hcwd\"\nprintf old\n"
+        ),
+    );
+    s.run(&["shared", "put", "x", "--replace"])
+        .ok()
+        .never("damaged");
+    assert!(released(&s));
+}
+
 #[test]
 fn hfs_an_unfinished_copy_that_stays_is_named() {
     let Some(s) = hfs_box() else { return };
@@ -1664,7 +1685,8 @@ fn hfs_a_put_that_leaves_the_disk_unreadable_is_said_to() {
     s.stub(
         "hcopy",
         &format!(
-            "#!/bin/sh\n/usr/bin/dd if=/dev/zero of='{}' bs=512 seek=2 count=1 conv=notrunc 2>/dev/null\nexit 1\n",
+            "#!/bin/sh\n'{}' if=/dev/zero of='{}' bs=512 seek=2 count=1 conv=notrunc 2>/dev/null\nexit 1\n",
+            common::find("dd").unwrap().display(),
             s.text(DISK)
         ),
     );
