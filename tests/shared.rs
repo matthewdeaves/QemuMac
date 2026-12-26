@@ -1726,3 +1726,13 @@ fn hfs_a_file_that_cannot_be_copied_off_the_disk_is_said_to_fail() {
     s.run(&["shared", "get", "f"])
         .failed("Could not copy 'f' from the shared disk");
 }
+
+#[test]
+fn linux_what_ls_says_when_it_cannot_list_is_shown() {
+    let s = linux_box();
+    s.file("mnt/g", "payload");
+    s.stub("ls", "#!/bin/sh\necho 'ls: cannot read it' >&2\nexit 2\n");
+    s.run(&["shared", "list"])
+        .failed("Could not list the shared disk")
+        .says("ls: cannot read it");
+}
