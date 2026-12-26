@@ -1692,3 +1692,15 @@ fn another_disk_at_the_mount_point_is_said_before_a_download() {
         .failed("so it was left alone");
     assert!(!s.exists("user/downloaded"));
 }
+
+#[test]
+fn linux_a_mount_without_sudo_says_so_and_mounts_nothing() {
+    let s = linux_box();
+    let sudo = String::from_utf8(s.read("bin/sudo")).unwrap();
+    let refuses = "#!/bin/sh\n[ \"$1\" = -v ] && exit 1\n";
+    s.stub("sudo", &sudo.replacen("#!/bin/sh\n", refuses, 1));
+    s.run(&["shared", "list"]).failed("Mounting needs sudo");
+    assert!(!s.exists("mounted"));
+    fs::remove_file(s.path("bin/sudo")).unwrap();
+    s.run(&["shared", "list"]).failed("sudo is not installed");
+}

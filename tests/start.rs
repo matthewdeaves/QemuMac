@@ -1095,3 +1095,11 @@ fn a_shared_disk_where_the_pram_would_go_is_not_written_to() {
         assert_eq!(s.read(&format!("home/{place}")), [7u8; 256], "{place}");
     }
 }
+
+#[test]
+fn a_ppc_vm_has_no_pram_to_be_refused() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC]);
+    s.file("home/vms/p/pram.img", "not a PRAM file");
+    s.run(&["run", "p"]).ok();
+}
