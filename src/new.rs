@@ -174,7 +174,7 @@ pub fn new(host: &Host, options: Options) -> Result<()> {
     let description = match options.description {
         Some(d) => d,
         None if options.arch.is_some() => name.to_string(),
-        None => ui::ask_text("Description", name),
+        None => ui::ask_text("Description", name)?,
     };
     let text = config::write(&NewVm {
         name,

@@ -141,16 +141,21 @@ pub fn menu(prompt: &str, items: &[String], back: bool, instead: &str) -> Result
     }
 }
 
-/// Free text with a default.
-pub fn ask_text(prompt: &str, default: &str) -> String {
+/// Free text with a default. The end of input (Control-D) is not an answer.
+pub fn ask_text(prompt: &str, default: &str) -> Result<String> {
     let _ = write!(std::io::stderr(), "\n{} [{default}]: ", paint("33", prompt));
-    match read_line() {
-        // Arrow keys and pasted line ends leave control characters behind.
-        Some(answer) => Some(answer.replace(char::is_control, ""))
-            .filter(|a| !a.is_empty())
-            .unwrap_or_else(|| default.to_string()),
-        None => default.to_string(),
-    }
+    let Some(answer) = read_line() else {
+        check_interrupt()?;
+        info("Exiting");
+        return Err(Fail::quiet(1));
+    };
+    // Arrow keys and pasted line ends leave control characters behind.
+    let answer = answer.replace(char::is_control, "");
+    Ok(if answer.is_empty() {
+        default.to_string()
+    } else {
+        answer
+    })
 }
 
 /// Ask before something big. `--yes` answers. Without a terminal the default

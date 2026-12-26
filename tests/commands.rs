@@ -793,3 +793,10 @@ fn doctor_asks_qemu_each_thing_once() {
     different.dedup();
     assert_eq!(asked.lines().count(), different.len(), "{asked}");
 }
+
+#[test]
+fn new_is_given_up_by_ending_the_input_at_the_description() {
+    let s = Sandbox::new();
+    s.typed("2\n1\n", &["new", "gone"]).failed("Exiting");
+    assert!(!s.path("home/vms/gone").exists());
+}
