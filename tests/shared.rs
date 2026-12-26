@@ -1641,8 +1641,9 @@ fn hfs_an_interrupted_put_leaves_the_disk_readable() {
         let signal = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT]
             [(n as usize / disks.len()) % 4];
         let child = start();
-        // From the first write to about the end of the command.
-        std::thread::sleep(rest * n / TRIES);
+        // From the first write to about the end of the command, and closest
+        // together at its start: a fast computer is done writing very soon.
+        std::thread::sleep(rest * (n * n) / (TRIES * TRIES));
         let group = -i32::try_from(child.id()).unwrap();
         // SAFETY: a signal to the group this test made, and twice as a person would.
         unsafe {
