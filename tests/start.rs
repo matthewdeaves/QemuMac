@@ -751,9 +751,7 @@ fn linux_picks_sound_only_where_there_is_some() {
 #[test]
 fn a_quadra_boots_the_installer_it_has_just_downloaded() {
     let s = meanwhile_for(M68K, "");
-    s.run(&["run", "t", "-y"])
-        .ok()
-        .says("to boot from CD-ROM");
+    s.run(&["run", "t", "-y"]).ok().says("to boot from CD-ROM");
 }
 
 #[test]
