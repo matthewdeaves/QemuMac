@@ -1,0 +1,34 @@
+# `cargo mutants` (the whole run, before a release) changes the program in one
+# place at a time and runs the tests. It covers the logic: parsing, disk safety,
+# locks, downloads, the shared disk, what QEMU is started with, which folder is
+# QemuMac's, the questions asked, installing QEMU and doctor's report, and how
+# other programs are run and interrupted. Not covered: main.rs, fail.rs.
+# Run it in a container without network on a copy of the repo: a changed disk
+# program may remove what it can reach.
+examine_globs = [
+    "src/catalog.rs",
+    "src/cli.rs",
+    "src/config.rs",
+    "src/db.rs",
+    "src/doctor.rs",
+    "src/download.rs",
+    "src/fetch.rs",
+    "src/files.rs",
+    "src/hfs.rs",
+    "src/hfsutils.rs",
+    "src/host.rs",
+    "src/inuse.rs",
+    "src/install.rs",
+    "src/lock.rs",
+    "src/macroman.rs",
+    "src/new.rs",
+    "src/pram.rs",
+    "src/proc.rs",
+    "src/qemu.rs",
+    "src/run.rs",
+    "src/shared.rs",
+    "src/ui.rs",
+]
+profile = "mutants"
+timeout_multiplier = 3.0
+minimum_test_timeout = 120

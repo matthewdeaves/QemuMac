@@ -1,7 +1,6 @@
 ---
 paths:
-  - "tests/**/*.sh"
-  - "tests/shell-files.txt"
+  - "tests/**"
 ---
 
 # testing

@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 #
-# Install what the unit suite needs, on either platform.
+# Install what `cargo test` needs, on either platform.
 #
 set -euo pipefail
 
 case "$(uname -s)" in
     Linux)
         sudo apt-get update
-        sudo apt-get install -y jq lsof
+        sudo apt-get install -y lsof zip hfsutils
         ;;
     Darwin)
-        jq --version   # jq and lsof ship with the macOS runner image
-        # mount-shared.sh uses hfsutils on macOS (no kernel HFS write
-        # support). Without it the shared-disk path dies on a missing
-        # command before reaching its own checks.
+        # zip and lsof ship with the macOS runner image.
         brew install hfsutils
         ;;
     *)

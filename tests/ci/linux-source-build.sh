@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Build QEMU from source through install-deps.sh, then check run-mac.sh
+# Build QEMU from source through qemumac install, then check qemumac run
 # prefers the local build and can launch a VM with it.
 #
-# This is the other half of install-deps.sh - clone the latest stable tag,
+# This is the other half of the installer - clone the pinned release,
 # configure with whatever optional dependencies are present, build, install
 # into ./qemu-install. It takes tens of minutes, so CI runs it on demand and
 # weekly rather than on every push.
@@ -17,14 +17,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_os Linux
 
 cleanup() {
-    pkill -f 'qemu-system-m68k' 2>/dev/null || true
-    rm -rf vms/src_m68k
+    stop_vm
+    remove_sandbox
 }
 trap cleanup EXIT
 
 step "Build QEMU from source"
-# '2' selects the source build, then '1' installs into ./qemu-install.
-printf '2\n1\n' | ./install-deps.sh
+"$QEMUMAC" install --method stable --location local --yes
 
 step "The local build exists and runs"
 [[ -x qemu-install/bin/qemu-system-m68k ]] || fail "no local qemu-system-m68k"
@@ -32,7 +31,7 @@ step "The local build exists and runs"
 ./qemu-install/bin/qemu-system-m68k --version | head -1
 ./qemu-install/bin/qemu-system-ppc --version | head -1
 
-step "run-mac.sh prefers the local build"
+step "qemumac prefers the local build"
 command -v xvfb-run >/dev/null || fail "xvfb-run not installed"
 mkdir -p vms/src_m68k
 cat > vms/src_m68k/src_m68k.conf <<'CONF'
@@ -48,11 +47,10 @@ CD_SCSI_ID=3
 CONF
 
 log="${TMPDIR:-/tmp}/qemumac-src.log"
-xvfb-run -a ./run-mac.sh --config vms/src_m68k/src_m68k.conf > "$log" 2>&1 &
-sleep 25
+start_vm "$log" xvfb-run -a "$QEMUMAC" run vms/src_m68k/src_m68k.conf --iso "$CI_CD" --yes
+wait_vm m68k || { cat "$log"; fail "the source-built QEMU did not start"; }
 
-grep -q "local QEMU build" "$log" || { cat "$log"; fail "did not use ./qemu-install"; }
-pgrep -f qemu-system-m68k >/dev/null || { cat "$log"; fail "the source-built QEMU did not start"; }
-pkill -f qemu-system-m68k || true
+grep -q "local QEMU build" "$log" || { cat "$log"; fail "did not use qemu-install/"; }
+stop_vm
 
 printf '\nLinux source build: OK\n'

@@ -7,9 +7,10 @@ Sections: Commands, VM commands, Build environment.
 ## Commands
 
 ```bash
-# Build (macOS): install-deps.sh option 3 builds radeon-9700 tip into
-# qemu-install/ from qemu-source/.
-./install-deps.sh
+# Build (macOS): qemumac install --method radeon builds the pinned commit
+# (RADEON_COMMIT in src/install.rs) into qemu-install/ from qemu-source/. To build the tip:
+# RADEON_QEMU_BRANCH=radeon-9700 ./qemumac install --method radeon
+./qemumac install --method radeon
 
 # Fast incremental build during dev, in the fork's checkout (~/Documents/qemu):
 cd ~/Documents/qemu/build && PATH="/usr/bin:$PATH" ninja qemu-system-ppc   # Apple tools first: a Retro68 Rez elsewhere breaks the build
@@ -19,8 +20,7 @@ sh ~/Documents/qemu/tests/r300/run.sh
 
 # Run a dev build against the VM (QEMUMAC_QEMU_INSTALL_DIR points at a dir
 # with bin/qemu-system-ppc, bin/qemu-img symlinked to the qemu build dir):
-QEMUMAC_QEMU_INSTALL_DIR=/path/to/dev-install ./run-mac.sh --config vms/power_mac_g4_tiger_3d/power_mac_g4_tiger_3d.conf
-# (qemu-vm.sh up passes the same variable through)
+QEMUMAC_QEMU_INSTALL_DIR=/path/to/dev-install ./qemumac run vms/power_mac_g4_tiger_3d/power_mac_g4_tiger_3d.conf
 
 # CI:
 tests/ci/macos-radeon-build.sh
@@ -31,9 +31,9 @@ Profile and benchmark procedure: `docs/BENCH.md`.
 
 ## VM commands
 
-`./run-mac.sh [--config <conf>] [--iso f] [--boot-from-cd]` launches a guest; `--create-config <name>` creates its configuration.
-`./mount-shared.sh [-u|-l]` manages the shared disk. Offline tests: `./tests/run-tests.sh [filter]`.
+`./qemumac run [<conf>] [--iso f] [--boot-from-cd]` launches a guest; `./qemumac new <name>` creates its configuration.
+`./qemumac shared list|put|get|mount|release` manages the shared disk. Offline tests: `cargo test [filter]`.
 
 ## Build environment
 
-Run `brew` with `</dev/null`, put `/usr/bin` first on PATH for builds, and use `--disable-nettle`. `install-deps.sh` option 3 builds the Radeon fork into `./qemu-install` and writes `BUILD_INFO`.
+Run `brew` with `</dev/null`, put `/usr/bin` first on PATH for builds, and use `--disable-nettle`. `qemumac install --method radeon` builds the Radeon fork into `./qemu-install` and writes `BUILD_INFO`.

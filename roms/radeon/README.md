@@ -1,9 +1,9 @@
 # Radeon firmware
 
-Firmware for `DISPLAY_GPU="radeon9700"`. `run-mac.sh` puts this folder first on
+Firmware for `DISPLAY_GPU="radeon9700"`. QemuMac puts this folder first on
 QEMU's firmware search path (`-L roms/radeon`) for Radeon VMs only. All of it is
 free software; nothing here comes from Apple or ATI. `SHA1SUMS` is checked by
-the test suite.
+`cargo test`.
 
 | File | What it is | License |
 |---|---|---|

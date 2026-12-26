@@ -1,0 +1,48 @@
+[package]
+name = "qemumac"
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.88"
+license = "GPL-2.0-only"
+description = "Run classic Macs in QEMU"
+publish = false
+
+[dependencies]
+# The software database and the user's custom list.
+serde_json = "=1.0.157"
+# Download checksums; SHA-256 where the list has it.
+md-5 = "=0.10.6"
+sha2 = "=0.10.9"
+# The two zipped downloads. Deflate only.
+zip = { version = "=2.6.1", default-features = false, features = ["deflate"] }
+# System calls the standard library lacks; docs/rust.md lists them.
+libc = "=0.2.192"
+
+# The limits of `cargo health`, which CI runs; the thresholds are in clippy.toml.
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+# Advice for published libraries; this one is only the program's own.
+doc_markdown = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+# Sizes and bytes, checked where they come in.
+cast_possible_truncation = "allow"
+cast_lossless = "allow"
+# Taste.
+format_push_string = "allow"
+single_match_else = "allow"
+
+# For a small download: 1.8 MB with these, 6.2 MB with the defaults.
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"
+
+# What `cargo mutants` builds: no debuginfo, so each change links quickly.
+[profile.mutants]
+inherits = "test"
+debug = "none"

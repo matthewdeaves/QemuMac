@@ -1,8 +1,10 @@
 ---
 paths:
-  - "run-mac.sh"
-  - "mount-shared.sh"
-  - "lib/*.sh"
+  - "src/run.rs"
+  - "src/shared.rs"
+  - "src/inuse.rs"
+  - "src/lock.rs"
+  - "src/files.rs"
 ---
 
 # vm safety
