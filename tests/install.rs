@@ -700,3 +700,17 @@ fn an_interrupted_download_of_the_source_leaves_the_earlier_one() {
     ran.failed("");
     assert_eq!(s.read("home/qemu-source/my-patch"), b"work");
 }
+
+#[test]
+fn an_install_that_stops_part_way_leaves_no_commit_named() {
+    let s = box_with_tools("linux", STABLE);
+    s.run(&BUILD).ok();
+    fs::rename(s.path("bin/make"), s.path("bin/make.then")).unwrap();
+    s.stub(
+        "make",
+        "#!/bin/sh\n[ \"$1\" = install ] && exit 2\nexec make.then \"$@\"\n",
+    );
+    fs::remove_dir_all(s.path("home/qemu-source")).unwrap();
+    s.run(&[&BUILD[..], &["--replace"]].concat()).failed("make");
+    assert!(!s.exists("no-qemu/BUILD_INFO"));
+}

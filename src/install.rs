@@ -410,6 +410,12 @@ fn build(host: &Host, o: &Options, method: Method, local: bool) -> Result<()> {
                 .current_dir(SOURCE),
         );
     }
+    // A half install must not be named after the commit that was there before.
+    if let Err(e) = fs::remove_file(host.qemu_install_dir.join("BUILD_INFO")) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(e).context(|| "Could not remove the old BUILD_INFO".into());
+        }
+    }
     make(&["install"], &path)?;
     record_build(host, &commit)
 }
