@@ -126,19 +126,23 @@ _handle_shared_delivery_macos() {
         die "Failed to mount shared disk. Install hfsutils: brew install hfsutils"
     fi
 
-    info "Copying file to shared drive..."
+    info "Copying file to shared drive (let it finish: cutting it off can damage the disk)..."
+    # hcopy and humount write to the disk, and one killed while writing can
+    # leave a volume that no longer mounts. So they ignore the signals a
+    # terminal sends, and ours is acted on once they have ended.
+    local stopped="" copied=1
+    trap 'stopped=1' INT TERM HUP QUIT
     # hcopy uses : prefix for destination on HFS volume
-    if ! hcopy "$temp_file" ":${filename}" 2>/dev/null; then
-        humount 2>/dev/null || true
-        rm -f "$temp_file"
-        die "Failed to copy file to shared disk"
-    fi
+    (trap '' INT TERM HUP QUIT; exec hcopy "$temp_file" ":${filename}") 2>/dev/null || copied=""
 
     info "Releasing shared disk..."
-    humount 2>/dev/null || true
+    (trap '' INT TERM HUP QUIT; exec humount) 2>/dev/null || true
+    trap - INT TERM HUP QUIT
 
     # Clean up temp file
     rm -f "$temp_file"
+    [[ -z "$stopped" ]] || exit 130
+    [[ -n "$copied" ]] || die "Failed to copy file to shared disk"
 
     success "Successfully delivered to shared drive:"
     echo "  ${C_BLUE}${filename}${C_RESET}"
