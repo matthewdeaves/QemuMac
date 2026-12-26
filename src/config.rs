@@ -384,7 +384,7 @@ fn read_line_of(line: &str, home: &str) -> std::result::Result<Option<(String, S
 }
 
 /// The settings a config file makes, before defaults and checks. A later line
-/// wins, as it did when the shell read these files.
+/// wins.
 pub fn parse(conf: &str, text: &str, home: &str) -> Result<BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
     for (i, line) in text.split('\n').enumerate() {

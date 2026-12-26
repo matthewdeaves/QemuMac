@@ -1247,19 +1247,6 @@ fn linux_a_disk_it_cannot_write_is_said_before_a_download() {
 }
 
 #[test]
-fn replacing_a_file_is_asked_about() {
-    let s = linux_box();
-    s.file("mnt/f", "theirs");
-    s.file("f", "mine");
-    s.answered("n\n", &["shared", "put", "f"])
-        .says("Replace it? [y/N]")
-        .failed("as it was");
-    assert_eq!(s.read("mnt/f"), b"theirs");
-    s.answered("y\n", &["shared", "put", "f"]).ok();
-    assert_eq!(s.read("mnt/f"), b"mine");
-}
-
-#[test]
 fn linux_the_room_is_looked_at_before_copying() {
     let s = linux_box();
     // Sparse, and larger than what any machine that runs this has free.

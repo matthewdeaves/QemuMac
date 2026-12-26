@@ -8,12 +8,12 @@ description = "Run classic Macs in QEMU"
 publish = false
 
 [dependencies]
-# The software database and the user's custom list (replaces jq).
+# The software database and the user's custom list.
 serde_json = "=1.0.157"
-# Download checksums (replaces md5sum and md5); SHA-256 where the list has it.
+# Download checksums; SHA-256 where the list has it.
 md-5 = "=0.10.6"
 sha2 = "=0.10.9"
-# The two zipped downloads (replaces unzip). Deflate only.
+# The two zipped downloads. Deflate only.
 zip = { version = "=2.6.1", default-features = false, features = ["deflate"] }
 # System calls the standard library lacks; docs/rust.md lists them.
 libc = "=0.2.192"
