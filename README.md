@@ -140,6 +140,10 @@ starts only with a CD: its default installer, or one named with `--iso`.
 - Linux does not write journaled Mac OS Extended (HFS+), which Mac OS X makes by default.
 - A plain copy of a classic Mac application breaks it
   ([resource forks](#resource-forks)).
+- Ctrl-C, or closing the terminal, during `shared put` waits for the copy to finish first.
+  `kill -9` or a power cut in the middle of one cannot be held off, and can leave a shared disk
+  that no longer mounts: `hfsutils` cannot repair it. Then write nothing more to it and keep a
+  copy of its file. Keep the originals of what you put there.
 
 ## What gets installed
 

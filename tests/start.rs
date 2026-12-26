@@ -1080,3 +1080,16 @@ fn a_kill_while_the_disk_is_made_is_obeyed_at_once() {
     assert_eq!(ran.code, 143, "{}", ran.err);
     assert!(began.elapsed().as_secs() < 15, "{:?}", began.elapsed());
 }
+
+/// The PRAM file the program picks for itself is written to as well.
+#[test]
+fn a_shared_disk_where_the_pram_would_go_is_not_written_to() {
+    for place in ["vms/q/pram.img", "vms/q/hdd.qcow2.pram"] {
+        let s = Sandbox::new();
+        s.installed("q", &[M68K, &format!("SHARED_DISK=\"{place}\"")]);
+        s.file(&format!("home/{place}"), [7u8; 256]);
+        s.run(&["run", "q"])
+            .failed("PRAM_FILE and SHARED_DISK are the same file");
+        assert_eq!(s.read(&format!("home/{place}")), [7u8; 256], "{place}");
+    }
+}

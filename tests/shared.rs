@@ -4,7 +4,7 @@
 mod common;
 mod disks;
 use common::{hold_open, mac_disk, no_file_over, Sandbox};
-use disks::{another_disk_mounted, hfs, hfs_box, linux_box, DISK};
+use disks::{another_disk_mounted, hfs, hfs_box, linux_box, your_volume, DISK};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -192,9 +192,7 @@ fn hfs_mount_and_release() {
 #[test]
 fn hfs_volumes_of_yours_are_left_alone() {
     let Some(s) = hfs_box() else { return };
-    let other = s.path("other.img");
-    File::create(&other).unwrap().set_len(1 << 20).unwrap();
-    hfs(&s, "hformat", &[other.as_os_str()]);
+    your_volume(&s);
     let before = s.read("user/.hcwd");
     s.file("f", "x");
     s.run(&["shared", "put", "f"]).ok();
@@ -1518,6 +1516,32 @@ fn read_back(s: &Sandbox, name: &str) -> Result<Vec<u8>, String> {
     held
 }
 
+/// The content of the files, and disks holding two to five of them. How much is
+/// on a disk already decides whether a new file splits a node of the catalog,
+/// which is when a copy cut short does the harm: so several are tried.
+fn filled_disks(s: &Sandbox) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let kept = vec![7u8; 300 << 10];
+    s.file("kept", kept.clone());
+    let empty = s.read(DISK);
+    let disks = (2..6)
+        .map(|files| {
+            s.file(DISK, empty.clone());
+            hfs(s, "hmount", &[s.path(DISK).as_os_str()]);
+            for n in 0..files {
+                let name = format!(":kept{n}");
+                hfs(
+                    s,
+                    "hcopy",
+                    &["-r".as_ref(), s.path("kept").as_os_str(), name.as_ref()],
+                );
+            }
+            hfs(s, "humount", &[]);
+            s.read(DISK)
+        })
+        .collect();
+    (kept, disks)
+}
+
 /// A terminal sends Ctrl-C to every program in its group, and hcopy killed
 /// while it writes leaves a volume that nothing on the host can open again.
 #[test]
@@ -1530,48 +1554,47 @@ fn hfs_an_interrupted_put_leaves_the_disk_readable() {
         .unwrap();
     hfs(&s, "hformat", &[s.path(DISK).as_os_str()]);
     hfs(&s, "humount", &[]);
-    let kept = vec![7u8; 300 << 10];
-    s.file("kept", kept.clone());
-    // How much is on the disk already decides whether the new file splits a
-    // node of the catalog, which is when a copy cut short does the harm: so
-    // several disks are tried.
-    let empty = s.read(DISK);
-    let disks: Vec<Vec<u8>> = (2..6)
-        .map(|files| {
-            s.file(DISK, empty.clone());
-            hfs(&s, "hmount", &[s.path(DISK).as_os_str()]);
-            for n in 0..files {
-                let name = format!(":kept{n}");
-                hfs(
-                    &s,
-                    "hcopy",
-                    &["-r".as_ref(), s.path("kept").as_os_str(), name.as_ref()],
-                );
-            }
-            hfs(&s, "humount", &[]);
-            s.read(DISK)
-        })
-        .collect();
+    let (kept, disks) = filled_disks(&s);
     s.file("new", vec![1u8; 1 << 20]);
-    s.file(DISK, disks[0].clone());
-    let began = Instant::now();
-    s.run(&["shared", "put", "new"]).ok();
-    let whole = began.elapsed();
-    let mut ruined = Vec::new();
-    let mut said_to_finish = 0;
-    for n in 0..TRIES {
-        s.file(DISK, disks[n as usize % disks.len()].clone());
-        let signal = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT]
-            [(n as usize / disks.len()) % 4];
-        let child = s
+    // The real hcopy, noting when it starts to write to the disk: the signals
+    // are timed from there, however busy this computer is.
+    let writing = s.path("writing");
+    s.stub(
+        "hcopy",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *.partial*) : > '{}' ;; esac\nexec '{}' \"$@\"\n",
+            writing.display(),
+            s.text("tools/hcopy")
+        ),
+    );
+    let start = || {
+        let _ = fs::remove_file(&writing);
+        let mut child = s
             .command(&["shared", "put", "new"])
             .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        // Mostly towards the end, where the catalog is written.
-        std::thread::sleep(whole * (30 + n) / (30 + TRIES));
+        while !writing.exists() && child.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        child
+    };
+    s.file(DISK, disks[0].clone());
+    let child = start();
+    let began = Instant::now();
+    assert!(child.wait_with_output().unwrap().status.success());
+    let rest = began.elapsed();
+    let mut ruined = Vec::new();
+    let mut said_to_finish = 0;
+    for n in 0..TRIES {
+        s.file(DISK, disks[n as usize % disks.len()].clone());
+        let signal = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT]
+            [(n as usize / disks.len()) % 4];
+        let child = start();
+        // From the first write to about the end of the command.
+        std::thread::sleep(rest * n / TRIES);
         let group = -i32::try_from(child.id()).unwrap();
         // SAFETY: a signal to the group this test made, and twice as a person would.
         unsafe {
@@ -1626,4 +1649,21 @@ fn hfs_a_damaged_catalog_is_not_taken_for_another_kind_of_disk() {
     s.run(&["shared", "list"])
         .failed("It is damaged")
         .never("Is it a Mac OS");
+}
+
+#[test]
+fn another_disk_at_the_mount_point_is_said_before_a_download() {
+    let s = linux_box();
+    another_disk_mounted(&s);
+    s.file(
+        "home/iso/custom-software.json",
+        r#"{"cds":{"t":{"filename":"App","url":"file:///nowhere","delivery":"shared"}}}"#,
+    );
+    s.stub(
+        "curl",
+        "#!/bin/sh\ncase $1 in -sIL) ;; *) echo >> \"$HOME/downloaded\"; exit 1 ;; esac\n",
+    );
+    s.run(&["download", "t", "-y"])
+        .failed("so it was left alone");
+    assert!(!s.exists("user/downloaded"));
 }
