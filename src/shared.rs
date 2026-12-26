@@ -247,26 +247,23 @@ impl<'a> Shared<'a> {
             ui::error("hfsutils already has a volume of yours open, which is left alone.");
             return Err(Fail::new("Release it, then retry: humount"));
         }
-        let mut args = vec![self.disk.clone()];
         if let Some(Standard {
             partition: Some(n),
-            partitions,
+            partitions: partitions @ 2..,
             ..
         }) = volume
         {
-            if *partitions > 1 {
-                ui::info(&format!(
-                    "The disk has {partitions} partitions: using partition {n}."
-                ));
-            }
-            args.push(n.to_string());
+            ui::info(&format!(
+                "The disk has {partitions} partitions: using partition {n}."
+            ));
         }
-        match hfs.capture("hmount", &args) {
+        match hfs.capture("hmount", &self.hmount_args(volume)) {
             Some(o) if o.ok() => Ok(o.all().contains("\" (locked)")),
             o => {
                 let said = o.map_or("hmount did not run".into(), |o| o.all());
-                // What a write that was cut off leaves behind.
-                let advice = if said.contains("b*-tree") {
+                // What a write that was cut off leaves behind. hmount names
+                // the disk too, and a path may hold the same word.
+                let advice = if said.replace(&self.disk, "").contains("b*-tree") {
                     DAMAGED
                 } else {
                     "Is it a Mac OS Standard (HFS) disk?"
@@ -274,6 +271,14 @@ impl<'a> Shared<'a> {
                 Err(self.mount_failure(&said, advice))
             }
         }
+    }
+
+    /// The disk, and the partition of it where it has a map.
+    fn hmount_args(&self, volume: Option<&Standard>) -> Vec<String> {
+        let partition = volume.and_then(|v| v.partition);
+        std::iter::once(self.disk.clone())
+            .chain(partition.map(|n| n.to_string()))
+            .collect()
     }
 
     // ---- Linux: a loop mount --------------------------------------------
@@ -1107,7 +1112,11 @@ impl Session<'_> {
     /// After a put that did not end well: whether the volume can still be
     /// opened, since a write that was cut off can leave one that cannot.
     fn require_readable(&self) -> Result<()> {
-        if self.hfs.done("hls", &["-a"]) {
+        // Opened afresh: what hfsutils noted of this session may be what is
+        // broken, and not the disk.
+        let fresh = Hfsutils::private()?;
+        let args = self.shared.hmount_args(self.shared.road().1.as_ref());
+        if fresh.done("hmount", &args) && fresh.done("hls", &["-a"]) {
             return Ok(());
         }
         Err(Fail::new(format!(

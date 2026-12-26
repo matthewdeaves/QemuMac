@@ -1760,3 +1760,27 @@ fn linux_what_ls_says_when_it_cannot_list_is_shown() {
         .failed("Could not list the shared disk")
         .says("ls: cannot read it");
 }
+
+#[test]
+fn hfs_a_disk_that_opens_afresh_is_not_called_unreadable() {
+    let Some(s) = mapped_box(2) else { return };
+    // An hcopy that dies having lost what hfsutils noted, and nothing else.
+    s.stub("hcopy", "#!/bin/sh\n: > \"$HOME/.hcwd\"\nexit 1\n");
+    s.file("f", "x");
+    s.run(&["shared", "put", "f"])
+        .failed("Could not copy the file to the shared disk")
+        .never("can no longer be read");
+}
+
+#[test]
+fn hfs_a_folder_named_like_the_damage_is_not_taken_for_it() {
+    let Some(s) = hfs_box() else { return };
+    s.file("b*-tree/disk.img", s.read(DISK));
+    s.stub(
+        "hmount",
+        "#!/bin/sh\necho \"hmount: $1: not a Macintosh HFS volume\" >&2\nexit 1\n",
+    );
+    s.run(&["shared", "list", "--disk", "b*-tree/disk.img"])
+        .failed("Is it a Mac OS Standard")
+        .never("It is damaged");
+}
