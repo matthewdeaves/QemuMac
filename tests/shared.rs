@@ -627,6 +627,13 @@ fn another_disk_is_named_in_the_printed_commands() {
     s.run(&["shared", "release", "--disk", "my disk.img"]).ok();
 }
 
+/// An x on the disk, and another of the same size to replace it.
+fn an_old_x(s: &Sandbox) {
+    s.file("x", "old");
+    s.run(&["shared", "put", "x"]).ok();
+    s.file("x", "new");
+}
+
 #[test]
 fn hfs_each_step_of_a_replacement_can_fail_without_loss() {
     for (tool, told) in [
@@ -637,9 +644,7 @@ fn hfs_each_step_of_a_replacement_can_fail_without_loss() {
         ("hls", "Could not read the shared disk"),
     ] {
         let Some(s) = hfs_box() else { return };
-        s.file("x", "old");
-        s.run(&["shared", "put", "x"]).ok();
-        s.file("x", "new");
+        an_old_x(&s);
         s.stub(tool, "#!/bin/sh\necho boom >&2; exit 1\n");
         s.run(&["shared", "put", "x", "--replace"]).failed(told);
         assert!(released(&s), "{tool}");
@@ -651,9 +656,7 @@ fn hfs_each_step_of_a_replacement_can_fail_without_loss() {
 #[test]
 fn hfs_a_comparison_cut_off_does_not_lose_the_open_disk() {
     let Some(s) = hfs_box() else { return };
-    s.file("x", "old");
-    s.run(&["shared", "put", "x"]).ok();
-    s.file("x", "new");
+    an_old_x(&s);
     let hcopy = s.text("tools/hcopy");
     s.stub(
         "hcopy",
