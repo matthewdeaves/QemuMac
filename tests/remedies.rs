@@ -3,8 +3,8 @@
 mod common;
 mod disks;
 use common::find;
-use disks::{another_disk_mounted, hfs, hfs_box, linux_box};
-use std::fs::{self, File};
+use disks::{another_disk_mounted, hfs_box, linux_box, your_volume};
+use std::fs;
 
 #[test]
 fn releasing_as_advised_releases() {
@@ -66,9 +66,7 @@ fn a_folder_packed_as_advised_is_copied() {
 #[test]
 fn your_hfsutils_volume_is_released_as_advised() {
     let Some(s) = hfs_box() else { return };
-    let other = s.path("other.img");
-    File::create(&other).unwrap().set_len(1 << 20).unwrap();
-    hfs(&s, "hformat", &[other.as_os_str()]);
+    your_volume(&s);
     let ran = s.run(&["shared", "mount"]).failed("already has a volume");
     s.shell(&ran.advised("humount")).ok();
     s.run(&["shared", "mount"]).ok();

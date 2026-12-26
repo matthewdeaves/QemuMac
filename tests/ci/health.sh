@@ -4,5 +4,5 @@
 # jscpd comes from `npm install -g jscpd`.
 cd "$(dirname "$0")/../.." || exit 1
 cargo health || exit 1
-exec jscpd --formats-exts rust:rs --min-lines 8 --min-tokens 50 --threshold 0 \
+exec jscpd --formats-exts rust:rs --min-lines 6 --min-tokens 50 --threshold 0 \
   --reporters console --no-colors src tests

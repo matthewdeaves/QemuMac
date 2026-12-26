@@ -447,11 +447,7 @@ fn a_download_larger_than_the_free_space_is_not_started() {
     let s = Sandbox::new();
     // Onto the shared disk, which by its own account has room enough: the
     // folder the download passes through does not.
-    let mut hfs = vec![0u8; 8192];
-    hfs[1024..1026].copy_from_slice(b"BD");
-    hfs[1044..1048].copy_from_slice(&u32::MAX.to_be_bytes());
-    hfs[1058..1060].copy_from_slice(&u16::MAX.to_be_bytes());
-    s.file("home/shared/shared-disk.img", hfs);
+    a_shared_disk_with_room(&s);
     // The larger size is one that cannot be added to without overflowing i64.
     for (size, key) in [
         ("9000000000000000000", "myst"),
@@ -476,11 +472,7 @@ fn a_download_larger_than_the_free_space_is_not_started() {
 #[test]
 fn only_a_large_download_to_the_shared_disk_needs_a_yes_without_a_terminal() {
     let s = Sandbox::new();
-    let mut hfs = vec![0u8; 8192];
-    hfs[1024..1026].copy_from_slice(b"BD");
-    hfs[1044..1048].copy_from_slice(&u32::MAX.to_be_bytes());
-    hfs[1058..1060].copy_from_slice(&u16::MAX.to_be_bytes());
-    s.file("home/shared/shared-disk.img", hfs);
+    a_shared_disk_with_room(&s);
     let json = format!(
         r#"{{"cds":{{"t":{{"filename":"App","url":"file:///x","md5":"{GOOD}","delivery":"shared"}}}}}}"#
     );
@@ -666,4 +658,13 @@ fn a_sha256_is_checked_and_counts_for_more_than_the_md5() {
         .says("already there and its checksum matches");
     s.file("home/iso/t.iso", "damaged");
     s.run(&["download", "t"]).failed("does not match");
+}
+
+/// A shared disk which by its own account has all the room there could be.
+fn a_shared_disk_with_room(s: &Sandbox) {
+    let mut hfs = vec![0u8; 8192];
+    hfs[1024..1026].copy_from_slice(b"BD");
+    hfs[1044..1048].copy_from_slice(&u32::MAX.to_be_bytes());
+    hfs[1058..1060].copy_from_slice(&u16::MAX.to_be_bytes());
+    s.file("home/shared/shared-disk.img", hfs);
 }

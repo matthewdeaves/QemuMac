@@ -93,3 +93,10 @@ pub fn another_disk_mounted(s: &Sandbox) {
         format!("/dev/sdz1 {} ext4 rw 0 0\n", s.text("mnt")),
     );
 }
+
+/// A volume of your own, made and left open by hfsutils.
+pub fn your_volume(s: &Sandbox) {
+    let other = s.path("other.img");
+    File::create(&other).unwrap().set_len(1 << 20).unwrap();
+    hfs(s, "hformat", &[other.as_os_str()]);
+}

@@ -4,6 +4,8 @@ mod common;
 use common::Sandbox;
 use std::fs;
 use std::io::Read;
+use std::os::fd::OwnedFd;
+use std::process::Stdio;
 
 #[test]
 fn new_makes_a_config_and_no_disk() {
@@ -595,28 +597,47 @@ fn doctor_names_the_package_for_what_install_does_not_bring() {
     }
 }
 
+/// A terminal of our own, and what was shown on it.
+struct Terminal {
+    keyboard: OwnedFd,
+    screen: OwnedFd,
+}
+
+impl Terminal {
+    fn new() -> Self {
+        let (keyboard, screen) = common::terminal();
+        Self { keyboard, screen }
+    }
+
+    /// An output of a program that goes to it.
+    fn output(&self) -> Stdio {
+        Stdio::from(self.screen.try_clone().unwrap())
+    }
+
+    fn shown(self) -> String {
+        let mut shown = [0; 4096];
+        let n = fs::File::from(self.keyboard).read(&mut shown).unwrap();
+        String::from_utf8_lossy(&shown[..n]).into_owned()
+    }
+}
+
 /// The messages of `frob`, with each output on a terminal or in a pipe.
 fn messages(s: &Sandbox, term: &str, out_tty: bool, err_tty: bool) -> String {
-    let (keyboard, screen) = common::terminal();
-    let on_screen = || std::process::Stdio::from(screen.try_clone().unwrap());
+    let terminal = Terminal::new();
     let mut command = s.command(&["frob"]);
-    command
-        .env("TERM", term)
-        .stdout(std::process::Stdio::piped());
-    command.stderr(std::process::Stdio::piped());
+    command.env("TERM", term).stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
     if out_tty {
-        command.stdout(on_screen());
+        command.stdout(terminal.output());
     }
     if err_tty {
-        command.stderr(on_screen());
+        command.stderr(terminal.output());
     }
     let out = command.output().unwrap();
     if !err_tty {
         return String::from_utf8_lossy(&out.stderr).into_owned();
     }
-    let mut shown = [0; 4096];
-    let n = fs::File::from(keyboard).read(&mut shown).unwrap();
-    String::from_utf8_lossy(&shown[..n]).into_owned()
+    terminal.shown()
 }
 
 #[test]
@@ -624,18 +645,15 @@ fn colour_is_only_for_a_terminal() {
     let s = Sandbox::new();
     // https://no-color.org: any value but an empty one turns it off.
     for (value, coloured) in [("1", false), ("", true)] {
-        let (keyboard, screen) = common::terminal();
-        let on_screen = || std::process::Stdio::from(screen.try_clone().unwrap());
+        let terminal = Terminal::new();
         let mut command = s.command(&["frob"]);
         command.env("TERM", "xterm").env("NO_COLOR", value);
         command
-            .stdout(on_screen())
-            .stderr(on_screen())
+            .stdout(terminal.output())
+            .stderr(terminal.output())
             .status()
             .unwrap();
-        let mut shown = [0; 4096];
-        let n = fs::File::from(keyboard).read(&mut shown).unwrap();
-        let shown = String::from_utf8_lossy(&shown[..n]);
+        let shown = terminal.shown();
         assert_eq!(shown.contains('\x1b'), coloured, "NO_COLOR={value:?}");
     }
     for (term, out_tty, err_tty, coloured) in [
