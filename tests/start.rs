@@ -11,7 +11,10 @@ const M68K: &str = "ARCH=\"m68k\"";
 fn a_quadra_starts() {
     let s = Sandbox::new();
     s.installed("q", &[M68K]);
-    let ran = s.run(&["run", "q"]).ok();
+    let ran = s
+        .run(&["run", "q"])
+        .ok()
+        .says("Initialise it as Mac OS Standard (HFS)");
     for a in [
         "q800,audiodev=audio0",
         "roms/800.ROM",
@@ -180,6 +183,12 @@ fn a_first_run_downloads_the_default_installer_and_boots_it() {
     );
     s.file("home/iso/custom-software.json", custom);
     s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
+    // The real qemu-img cannot map a file that is not there.
+    let img = String::from_utf8(s.read("bin/qemu-img")).unwrap();
+    s.stub(
+        "qemu-img",
+        &img.replacen("map) ", "map) [ -e \"$3\" ] || exit 1; ", 1),
+    );
     let ran = s
         .run(&["run", "t", "-y"])
         .ok()
@@ -190,7 +199,8 @@ fn a_first_run_downloads_the_default_installer_and_boots_it() {
         ran.out
     );
     ran.says("First boot")
-        .says("Disk Utility and initialise the hard disk");
+        .says("Disk Utility and initialise the hard disk")
+        .says("If you stop before initialising the hard disk, run");
     let isos: Vec<String> = s
         .names("home/iso")
         .into_iter()
@@ -459,16 +469,25 @@ fn a_new_folder_gets_the_shipped_vms() {
 
 /// A first run whose installer download does this meanwhile.
 fn meanwhile(what: &str) -> Sandbox {
+    meanwhile_for(PPC, what)
+}
+
+fn meanwhile_for(arch: &str, what: &str) -> Sandbox {
     let s = Sandbox::new();
+    let key = if arch == M68K {
+        "apple_legacy_recovery"
+    } else {
+        "macos_x_tiger"
+    };
     s.file("installer.iso", "install me");
     s.file(
         "home/iso/custom-software.json",
         format!(
-            r#"{{"cds":{{"macos_x_tiger":{{"url":"file://{}","md5":null}}}}}}"#,
+            r#"{{"cds":{{"{key}":{{"url":"file://{}","md5":null}}}}}}"#,
             s.text("installer.iso")
         ),
     );
-    s.vm("t", &[PPC, "DEFAULT_INSTALLER=\"macos_x_tiger\""]);
+    s.vm("t", &[arch, &format!("DEFAULT_INSTALLER=\"{key}\"")]);
     let real = String::from_utf8(s.read("bin/curl")).unwrap();
     let hd = s.text("home/vms/t/hdd.qcow2");
     let script = format!("#!/bin/sh\nhd='{hd}'\n{what}\n");
@@ -730,6 +749,73 @@ fn linux_picks_sound_only_where_there_is_some() {
 }
 
 #[test]
+fn a_quadra_boots_the_installer_it_has_just_downloaded() {
+    let s = meanwhile_for(M68K, "");
+    s.run(&["run", "t", "-y"])
+        .ok()
+        .says("to boot from CD-ROM");
+}
+
+#[test]
+fn a_file_that_takes_the_pram_name_during_the_download_is_not_patched() {
+    let s = meanwhile_for(M68K, "echo theirs > \"$hd.pram\"");
+    let ran = s.run(&["run", "t", "-y"]).failed("is not a PRAM file");
+    assert!(!ran.started());
+    assert_eq!(s.read("home/vms/t/hdd.qcow2.pram"), b"theirs\n");
+}
+
+#[test]
+fn folders_named_for_new_files_are_made() {
+    let s = Sandbox::new();
+    s.file("cd.iso", "cd");
+    s.vm(
+        "q",
+        &[
+            M68K,
+            "HD_IMAGE=disks/new/hdd.qcow2",
+            "PRAM_FILE=prams/new/q.pram",
+        ],
+    );
+    s.run(&["run", "q", "--iso", "cd.iso"]).ok();
+    assert!(s.exists("home/disks/new/hdd.qcow2"));
+    assert!(s.exists("home/prams/new/q.pram"));
+}
+
+#[test]
+fn an_audio_backend_this_qemu_has_is_the_one_used() {
+    let s = Sandbox::new();
+    s.installed("p", &[PPC, "AUDIO_BACKEND=\"coreaudio\""]);
+    let ran = s.run(&["run", "p"]).ok();
+    assert!(ran.arg("coreaudio,id=audio0"), "{}", ran.out);
+}
+
+/// Smoothing is asked of QEMU for this machine, and only where it would show.
+#[test]
+fn macos_smooth_zoom_is_asked_about_only_when_wanted() {
+    let asked = |settings: &[&str]| {
+        let s = Sandbox::macos();
+        s.installed("p", settings);
+        let real = String::from_utf8(s.read("bin/qemu-system-ppc")).unwrap();
+        let note = format!(
+            "#!/bin/sh\ncase \" $* \" in *\" -monitor \"*) ;; *zoom-interpolation*) echo \"$*\" >> '{}' ;; esac\n",
+            s.text("probe.log")
+        );
+        s.stub("qemu-system-ppc", &real.replacen("#!/bin/sh\n", &note, 1));
+        s.run(&["run", "p"]).ok();
+        std::fs::read_to_string(s.path("probe.log")).unwrap_or_default()
+    };
+    assert_eq!(
+        asked(&[PPC, "DISPLAY_SMOOTH=\"true\""]),
+        "-M mac99 -display cocoa,zoom-interpolation=on -bios /nonexistent\n"
+    );
+    assert_eq!(asked(&[PPC, "DISPLAY_SMOOTH=\"false\""]), "");
+    assert_eq!(
+        asked(&[PPC, "DISPLAY_SMOOTH=\"true\"", "DISPLAY_ZOOM=\"false\""]),
+        ""
+    );
+}
+
+#[test]
 fn an_audio_backend_matters_only_where_there_is_a_sound_chip() {
     let s = Sandbox::new();
     s.installed("p", &[PPC, "AUDIO_BACKEND=\"alsa\""]);
@@ -800,7 +886,10 @@ fn a_first_boot_says_which_disk_is_which() {
     s.file("cd.iso", "cd");
     s.run(&["run", "t", "--iso", "cd.iso", "--boot-from-cd"])
         .ok()
-        .says("the hard disk is the 7G one, the 3M one is the shared disk");
+        .says("the hard disk is the 7G one, the 3M one is the shared disk")
+        .says("Do not install onto the shared disk")
+        // The usual steps end with the way to the installed system.
+        .says("Shut down, then start it from its hard disk with: ");
 }
 
 /// Before the window opens: how to get the mouse back, and where SSH is.
@@ -891,7 +980,10 @@ fn every_kind_of_cd_image_is_listed_in_either_case() {
     let s = Sandbox::new();
     s.installed("t", &[PPC]);
     let images = ["a.cdr", "b.TOAST", "c.Iso", "d.dmg", "e.IMG", "f.dsk"];
-    for name in images.iter().chain(&["g.zip", "notes"]) {
+    // Listed by name, whatever order the folder gives them in.
+    let sorted = ["m.iso", "n.iso", "v.iso", "x.iso", "y.iso", "z.iso"];
+    let others = ["g.zip", "notes", "folder.iso/inside"];
+    for name in images.iter().chain(&others).chain(sorted.iter().rev()) {
         s.file(&format!("home/iso/{name}"), "x");
     }
     // Choose the VM, then end the input at the menu of CDs.
@@ -903,6 +995,9 @@ fn every_kind_of_cd_image_is_listed_in_either_case() {
         assert!(said.contains(&format!(") {name}\n")), "{name}: {said}");
     }
     assert!(!said.contains("g.zip") && !said.contains("notes"), "{said}");
+    assert!(!said.contains("folder.iso"), "{said}");
+    let at = sorted.map(|name| said.find(&format!(") {name}\n")).unwrap());
+    assert!(at.is_sorted(), "{said}");
 }
 
 /// The command is pasted where the message was read, which may be anywhere.

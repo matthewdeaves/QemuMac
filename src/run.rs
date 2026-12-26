@@ -610,7 +610,6 @@ impl Vm<'_> {
         }
         fetch::item_to(item, Path::new(&path))?;
         media.cd = Some(path);
-        media.boot_cd = true;
         ui::info("Configured to boot from installer media");
         Ok(())
     }
@@ -670,7 +669,6 @@ impl Vm<'_> {
         require_pram_file(&self.conf, path)?;
         if !files::occupied(path) {
             ui::info(&format!("PRAM file not found. Creating '{shown}'."));
-            files::ensure_directory(files::parent(path))?;
             let temp = Temp::file(files::parent(path))?;
             fs::write(&temp.path, [0u8; pram::SIZE as usize])
                 .context(|| format!("Failed to create PRAM file '{shown}'"))?;
@@ -692,7 +690,6 @@ impl Vm<'_> {
     fn make_image(&self, format: &str, path: &str, size: &str, setting: &str) -> Result<NewImage> {
         let path = Path::new(path);
         let dir = files::parent(path);
-        files::ensure_directory(dir)?;
         let guard = proc::interruptible();
         let temp = Temp::folder(dir)?;
         let disk = temp.path.join("disk");
