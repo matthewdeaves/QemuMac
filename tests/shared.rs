@@ -1804,3 +1804,22 @@ fn hfs_a_volume_with_an_accented_name_is_released() {
     let left = s.read("user/.hcwd");
     assert!(!left.contains(&b'\t'), "still open: {left:?}");
 }
+
+/// An hcopy that ends well before the other file does has read something else,
+/// not failed: the file is replaced.
+#[test]
+fn hfs_an_old_file_that_ends_first_is_replaced() {
+    let Some(s) = hfs_box() else { return };
+    s.file("f", "old");
+    s.run(&["shared", "put", "f"]).ok();
+    let hcopy = common::find("hcopy").unwrap();
+    s.stub(
+        "hcopy",
+        &format!(
+            "#!/bin/sh\n[ \"$3\" = - ] || exec '{}' \"$@\"\n",
+            hcopy.display()
+        ),
+    );
+    s.file("f", "new");
+    s.run(&["shared", "put", "f", "--replace"]).ok();
+}

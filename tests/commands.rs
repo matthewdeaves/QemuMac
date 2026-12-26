@@ -800,3 +800,19 @@ fn new_is_given_up_by_ending_the_input_at_the_description() {
     s.typed("2\n1\n", &["new", "gone"]).failed("Exiting");
     assert!(!s.path("home/vms/gone").exists());
 }
+
+/// A new source file is mutated, or .cargo/mutants.toml says that it is not.
+#[test]
+fn every_source_file_is_mutated_or_named_as_left_out() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let config = std::fs::read_to_string(repo.join(".cargo/mutants.toml")).unwrap();
+    let (_, left_out) = config.split_once("Not covered: ").unwrap();
+    let left_out = left_out.lines().next().unwrap();
+    for entry in std::fs::read_dir(repo.join("src")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        assert!(
+            config.contains(&format!("\"src/{name}\",")) || left_out.contains(&name),
+            "{name}"
+        );
+    }
+}

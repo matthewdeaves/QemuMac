@@ -15,6 +15,7 @@ examine_globs = [
     "src/fetch.rs",
     "src/files.rs",
     "src/hfs.rs",
+    "src/hfsutils.rs",
     "src/host.rs",
     "src/inuse.rs",
     "src/install.rs",
