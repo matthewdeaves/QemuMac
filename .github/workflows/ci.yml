@@ -61,8 +61,8 @@ jobs:
         os: [ubuntu-24.04, ubuntu-26.04]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - name: Install xvfb (SDL needs a display) and jq (the test reads the list)
-        run: sudo apt-get update && sudo apt-get install -y xvfb jq
+      - name: Install xvfb (SDL needs a display)
+        run: sudo apt-get update && sudo apt-get install -y xvfb
       - run: cargo build --release --locked
       - run: ./tests/ci/linux-integration.sh
 

@@ -93,33 +93,25 @@ require_os() {
     fi
 }
 
-# Make sure roms/800.ROM exists. Echoes "real" if it is the genuine ROM and
-# "placeholder" if the download failed and a zero-filled stand-in was made -
-# a placeholder cannot boot, so callers must not assert guest behaviour with
-# one. archive.org is a third party and answers 500 under load; that must not
-# fail a build, but it must not silently look like coverage either.
+# Make sure roms/800.ROM exists, by `qemumac download`, which checks it. Echoes
+# "real" if it is the genuine ROM and "placeholder" if the download failed and a
+# zero-filled stand-in was made - a placeholder cannot boot, so callers must not
+# assert guest behaviour with one. archive.org is a third party and answers 500
+# under load; that must not fail a build, but it must not silently look like
+# coverage either. Anything else wrong, a checksum included, fails the build.
 ensure_rom() {
-    if [[ -f roms/800.ROM ]]; then
+    local log
+    log=$(mktemp) || exit 1
+    if "$QEMUMAC" download quadra800 </dev/null >"$log" 2>&1; then
+        rm -f "$log"
         echo real
         return 0
     fi
-
-    local url md5_want md5_got
-    url=$(jq -r '.roms.quadra800.url' iso/software-database.json)
-    md5_want=$(jq -r '.roms.quadra800.md5' iso/software-database.json)
-    mkdir -p roms
-
-    if curl --fail -sL --retry 3 --retry-delay 2 -o roms/800.ROM "$url"; then
-        md5_got=$(compute_ci_md5 roms/800.ROM)
-        if [[ "$md5_got" != "$md5_want" ]]; then
-            rm -f roms/800.ROM
-            fail "ROM checksum mismatch: expected ${md5_want}, got ${md5_got}"
-        fi
-        echo real
-        return 0
-    fi
+    grep -q "Download failed" "$log" || { cat "$log" >&2; fail "qemumac download quadra800 failed"; }
+    rm -f "$log"
 
     warn "ROM download failed (third-party archive) - the download path was NOT exercised"
+    mkdir -p roms
     dd if=/dev/zero of=roms/800.ROM bs=1024 count=1024 2>/dev/null
     echo placeholder
 }
@@ -144,15 +136,6 @@ assert_qemu_at_least_floor() {
     echo "  ${qemu} is ${version}; QemuMac needs ${floor} or later"
     [[ "$(printf '%s\n%s\n' "$floor" "$version" | sort -V | head -n1)" == "$floor" ]] \
         || fail "${qemu} ${version} is below the ${floor} floor - qemumac will refuse to launch"
-}
-
-# md5 digest, GNU or BSD.
-compute_ci_md5() {
-    if command -v md5sum >/dev/null 2>&1; then
-        md5sum "$1" | awk '{print $1}'
-    else
-        md5 -q "$1"
-    fi
 }
 
 # Prove QEMU emulates rather than merely starting: drive the monitor to dump
