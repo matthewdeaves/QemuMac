@@ -52,7 +52,8 @@ fn a_vm_is_named_by_name_or_by_file_from_where_you_are() {
             "{text}"
         );
     }
-    s.run(&["run", "nobody"]).failed("Config file not found");
+    s.run(&["run", "nobody"])
+        .failed("Config file not found (vms/nobody/nobody.conf)");
 }
 
 #[test]
@@ -664,6 +665,7 @@ fn a_path_or_display_no_start_can_use_stops_before_any_disk() {
         ("home", "HD_IMAGE=~bob/disk.qcow2", "is not expanded"),
         ("quoted", "HD_IMAGE=\"~/disk.qcow2\"", "is not expanded"),
         ("shared", "SHARED_DISK=~bob/shared.img", "is not expanded"),
+        ("pram", "PRAM_FILE=~bob/pram.img", "is not expanded"),
         ("long", long.as_str(), "too long"),
         ("wide", "DISPLAY_RES=\"99999x768x32\"", "up to 8192"),
     ] {

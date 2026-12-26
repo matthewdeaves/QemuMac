@@ -17,30 +17,42 @@ use std::time::{Duration, Instant};
 /// The same with a partition map and one HFS partition, as Drive Setup makes a
 /// disk.
 fn partitioned_box() -> Option<Sandbox> {
+    mapped_box(1)
+}
+
+/// A disk of `volumes` HFS partitions, each formatted.
+fn mapped_box(volumes: u32) -> Option<Sandbox> {
     let s = hfs_box()?;
     let blocks: u32 = 8192;
+    let size = (blocks - 64) / volumes;
     let mut disk = vec![0u8; blocks as usize * 512];
     disk[..2].copy_from_slice(b"ER");
     disk[2..4].copy_from_slice(&512u16.to_be_bytes());
-    let entries = [
-        (1u32, 63, "Apple_partition_map"),
-        (64, blocks - 64, "Apple_HFS"),
-    ];
-    for (i, (start, size, kind)) in entries.into_iter().enumerate() {
+    let map = std::iter::once((1u32, 63, "Apple_partition_map"));
+    let entries = map.chain((0..volumes).map(|n| (64 + n * size, size, "Apple_HFS")));
+    for (i, (start, size, kind)) in entries.enumerate() {
         let entry = &mut disk[(i + 1) * 512..(i + 2) * 512];
         entry[..2].copy_from_slice(b"PM");
-        for (at, value) in [(4, 2), (8, start), (12, size), (84, size), (88, 0x33)] {
+        for (at, value) in [
+            (4, volumes + 1),
+            (8, start),
+            (12, size),
+            (84, size),
+            (88, 0x33),
+        ] {
             entry[at..at + 4].copy_from_slice(&u32::to_be_bytes(value));
         }
         entry[48..48 + kind.len()].copy_from_slice(kind.as_bytes());
     }
     s.file(DISK, disk);
-    let done = Command::new("hformat")
-        .arg(s.path(DISK))
-        .arg("1")
-        .env("HOME", s.path("tmp"))
-        .output();
-    assert!(done.unwrap().status.success(), "hformat of a partition");
+    for n in 1..=volumes {
+        let done = Command::new("hformat")
+            .arg(s.path(DISK))
+            .arg(n.to_string())
+            .env("HOME", s.path("tmp"))
+            .output();
+        assert!(done.unwrap().status.success(), "hformat of partition {n}");
+    }
     Some(s)
 }
 
@@ -209,7 +221,9 @@ fn hfs_volumes_of_yours_are_left_alone() {
     drop(open);
     // The shared disk in your own hands is not free.
     hfs(&s, "hmount", &[s.path(DISK).as_os_str()]);
-    s.run(&["shared", "put", "f"]).failed("not free");
+    s.run(&["shared", "put", "f"])
+        .failed("not free")
+        .never("has it open");
 }
 
 /// A Mac whose hmount will not open the disk.
@@ -1062,6 +1076,17 @@ fn a_standard_disk_needs_no_mount_on_linux_partitioned_or_not() {
         assert!(released(&s));
         s.run(&["shared", "put", "Café-€-中"]).failed("cannot hold");
     }
+}
+
+/// hmount has to be told which of several, and the user which it was.
+#[test]
+fn hfs_the_first_of_several_partitions_is_used() {
+    let Some(s) = mapped_box(2) else { return };
+    s.file("f", "one");
+    s.run(&["shared", "put", "f"])
+        .ok()
+        .says("The disk has 2 partitions: using partition 1.");
+    s.run(&["shared", "list"]).ok().says("f\n");
 }
 
 #[test]

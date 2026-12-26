@@ -189,7 +189,9 @@ fn a_qemu_that_fails_when_asked_is_broken() {
         .says("it exited with 127")
         .says("libx.so");
     s.run(&["run", "a"])
-        .failed("does not run: it exited with 127");
+        .failed("does not run: it exited with 127")
+        // Only a build in qemu-install/ is one to set aside.
+        .never("local build");
 }
 
 /// hfsutils has a second road on Linux, so doctor does not demand it there.
