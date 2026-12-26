@@ -872,7 +872,6 @@ fn hfs_support_hint() -> String {
 }
 
 /// The resource fork of the file that a copy would replace.
-#[derive(Clone, Copy)]
 enum Fork {
     None,
     There,

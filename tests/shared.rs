@@ -534,6 +534,7 @@ fn linux_failures_are_explained() {
     let s = linux_box();
     s.file("mount-fails", "mount: unknown filesystem type 'hfs'.\n");
     s.run(&["shared", "mount"]).failed("linux-modules-extra");
+    assert!(!s.exists("mnt"), "the folder to mount on was left behind");
     fs::remove_file(s.path("mount-fails")).unwrap();
     s.file("umount-fails", "");
     s.file("f", "x");
@@ -550,6 +551,13 @@ fn linux_get_keeps_the_copy_when_the_release_fails() {
     s.file("umount-fails", "");
     s.run(&["shared", "get", "g"]).failed("still open");
     assert_eq!(s.read("g"), b"payload");
+}
+
+#[test]
+fn linux_a_file_not_on_a_mounted_disk_is_said_to_be_absent() {
+    linux_box()
+        .run(&["shared", "get", "absent"])
+        .failed("Not on the shared disk: absent");
 }
 
 #[test]
@@ -1500,7 +1508,10 @@ fn hfs_a_comparison_is_said_and_ends_at_the_first_difference() {
     hfs(&s, "hformat", &[s.path(DISK).as_os_str()]);
     hfs(&s, "humount", &[]);
     s.file("f", vec![1u8; 16 << 20]);
-    s.run(&["shared", "put", "f"]).ok().never(COMPARING);
+    s.run(&["shared", "put", "f"])
+        .ok()
+        .says("Copying 'f' (16 MB)...")
+        .never(COMPARING);
     s.run(&["shared", "put", "f"])
         .ok()
         .says(COMPARING)
@@ -1703,4 +1714,15 @@ fn linux_a_mount_without_sudo_says_so_and_mounts_nothing() {
     assert!(!s.exists("mounted"));
     fs::remove_file(s.path("bin/sudo")).unwrap();
     s.run(&["shared", "list"]).failed("sudo is not installed");
+}
+
+#[test]
+fn hfs_a_file_that_cannot_be_copied_off_the_disk_is_said_to_fail() {
+    let Some(s) = hfs_box() else { return };
+    s.file("f", "one");
+    s.run(&["shared", "put", "f"]).ok();
+    fs::remove_file(s.path("f")).unwrap();
+    s.stub("hcopy", "#!/bin/sh\nexit 1\n");
+    s.run(&["shared", "get", "f"])
+        .failed("Could not copy 'f' from the shared disk");
 }
