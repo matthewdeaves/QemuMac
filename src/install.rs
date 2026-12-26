@@ -2,6 +2,7 @@
 //! Ubuntu/Debian (apt). Every command is shown before it runs.
 
 use crate::fail::{Context, Fail, Result};
+use crate::fetch;
 use crate::files::{self, Temp};
 use crate::host::Host;
 use crate::lock::{DiskLock, Refused};
@@ -9,6 +10,7 @@ use crate::proc::{self, capture, which};
 use crate::qemu::{self, Version};
 use crate::ui::{self, Choice};
 use crate::{run, ui::confirm};
+use sha2::Sha256;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -323,15 +325,6 @@ pub fn configure_args(prefix: &str, macos: bool, has: &dyn Fn(&[&str]) -> bool) 
     args
 }
 
-fn sha256(path: &Path) -> Result<String> {
-    let p = path.to_string_lossy().into_owned();
-    let out = capture("sha256sum", [p.as_str()])
-        .or_else(|| capture("shasum", ["-a", "256", p.as_str()]))
-        .filter(crate::proc::Output::ok);
-    out.and_then(|o| o.stdout.split_whitespace().next().map(String::from))
-        .ok_or_else(|| Fail::new(format!("Could not checksum {p}")))
-}
-
 /// UTC time as 2026-01-31T12:00:00Z.
 fn now() -> String {
     capture("date", ["-u", "+%Y-%m-%dT%H:%M:%SZ"])
@@ -435,7 +428,7 @@ fn record_build(host: &Host, commit: &str) -> Result<()> {
     if commit.is_empty() {
         crate::fail!("Cannot tell which commit was built, so BUILD_INFO was not written");
     }
-    let sum = sha256(&host.qemu_install_dir.join("bin/qemu-system-ppc"))?;
+    let sum = fetch::digest_of::<Sha256>(&host.qemu_install_dir.join("bin/qemu-system-ppc"))?;
     let info = format!("commit={commit}\nsha256={sum}\nbuilt={}\n", now());
     let path = host.qemu_install_dir.join("BUILD_INFO");
     fs::write(&path, info).context(|| "Could not write BUILD_INFO".into())?;

@@ -71,21 +71,9 @@ const TOOLS: [&str; 12] = [
 ];
 const NEEDED: [&str; 2] = ["curl", "lsof"];
 /// There or not: the tests that need them say so.
-const OPTIONAL: [&str; 14] = [
-    "sha256sum",
-    "shasum",
-    "uname",
-    "hformat",
-    "hmount",
-    "hpwd",
-    "humount",
-    "hls",
-    "hcopy",
-    "hdel",
-    "hrename",
-    "mv",
-    "mkfifo",
-    "zip",
+const OPTIONAL: [&str; 12] = [
+    "uname", "hformat", "hmount", "hpwd", "humount", "hls", "hcopy", "hdel", "hrename", "mv",
+    "mkfifo", "zip",
 ];
 
 pub fn find(tool: &str) -> Option<PathBuf> {
@@ -100,12 +88,6 @@ pub fn find(tool: &str) -> Option<PathBuf> {
 fn link_tools(into: &std::path::Path) {
     for tool in TOOLS.iter().chain(&NEEDED).chain(&OPTIONAL) {
         match find(tool) {
-            // macOS's shasum is a script that looks for its other half beside
-            // the name it was run by, so it is run by its own, not by a link's.
-            Some(real) if *tool == "shasum" => {
-                let script = format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display());
-                program(&into.join(tool), &script);
-            }
             Some(real) => std::os::unix::fs::symlink(real, into.join(tool)).unwrap(),
             None => assert!(
                 OPTIONAL.contains(tool),

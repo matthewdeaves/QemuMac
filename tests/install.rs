@@ -3,6 +3,7 @@
 
 mod common;
 use common::{program, Sandbox};
+use sha2::{Digest, Sha256};
 use std::fs;
 
 /// Each stand-in notes its arguments. git "downloads" a source folder with a
@@ -205,10 +206,13 @@ fn a_build_asks_for_what_is_there_and_records_what_it_made() {
         "pkg-config",
         "#!/bin/sh\ncase $2 in gnutls|libpulse) exit 0 ;; esac\nexit 1\n",
     );
-    s.stub("sha256sum", "#!/bin/sh\necho \"cafe01  $1\"\n");
     s.stub("date", "#!/bin/sh\necho 2026-01-31T12:00:00Z\n");
     s.run(&["install", "--method", "stable", "--location", "local", "-y"])
         .ok();
+    let built = s.read("no-qemu/bin/qemu-system-ppc");
+    let sum = Sha256::digest(built)
+        .iter()
+        .fold(String::new(), |hex, b| format!("{hex}{b:02x}"));
     let log = log(&s);
     assert!(
         log.contains("--enable-gnutls") && !log.contains("--enable-png"),
@@ -217,7 +221,7 @@ fn a_build_asks_for_what_is_there_and_records_what_it_made() {
     assert!(log.contains("--audio-drv-list=alsa,pa\n"), "{log}");
     assert_eq!(
         String::from_utf8(s.read("no-qemu/BUILD_INFO")).unwrap(),
-        format!("commit={STABLE}\nsha256=cafe01\nbuilt=2026-01-31T12:00:00Z\n")
+        format!("commit={STABLE}\nsha256={sum}\nbuilt=2026-01-31T12:00:00Z\n")
     );
 }
 

@@ -15,7 +15,7 @@ use std::path::Path;
 use std::process::{Command, ExitStatus};
 use std::sync::{Mutex, PoisonError};
 
-fn digest_of<D: Digest + Write>(path: &Path) -> Result<String> {
+pub fn digest_of<D: Digest + Write>(path: &Path) -> Result<String> {
     let cannot = || format!("Could not read {}", path.display());
     let mut file = File::open(path).context(cannot)?;
     let mut hash = D::new();
