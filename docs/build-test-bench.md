@@ -32,7 +32,7 @@ Profile and benchmark procedure: `docs/BENCH.md`.
 ## VM commands
 
 `./qemumac run [<conf>] [--iso f] [--boot-from-cd]` launches a guest; `./qemumac new <name>` creates its configuration.
-`./qemumac shared mount|release|list` manages the shared disk. Offline tests: `cargo test [filter]`.
+`./qemumac shared list|put|get|mount|release` manages the shared disk. Offline tests: `cargo test [filter]`.
 
 ## Build environment
 

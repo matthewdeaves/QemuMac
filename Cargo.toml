@@ -15,7 +15,7 @@ md-5 = "=0.10.6"
 sha2 = "=0.10.9"
 # The two zipped downloads (replaces unzip). Deflate only.
 zip = { version = "=2.6.1", default-features = false, features = ["deflate"] }
-# flock, isatty, signals.
+# System calls the standard library lacks; docs/rust.md lists them.
 libc = "=0.2.192"
 
 # The limits of `cargo health`, which CI runs; the thresholds are in clippy.toml.

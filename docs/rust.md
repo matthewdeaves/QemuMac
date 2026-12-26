@@ -17,11 +17,16 @@ and are never overwritten; the shipped VMs are written only when there is no
 ## Layers
 
 - Pure: `config` (parser, settings, writer), `db`, `qemu` (command line),
-  `hfs` (parsing what hfsutils and HFS volumes say). No files, no processes.
+  `hfs` (parsing what hfsutils and HFS volumes say), `macroman` (the names on a
+  Mac OS Standard disk). No files, no processes.
 - `cli` parses the command line without touching anything; its `list` command
   reads the configs and the database.
-- Outside world: `files`, `lock`, `inuse`, `fetch`, `shared`, `install`,
-  `doctor`, `run`.
+- Outside world: `files`, `lock`, `inuse`, `proc` (other programs and
+  signals), `hfsutils`, `fetch`, `pram`, `host` (the computer and the
+  `QEMUMAC_*` variables), `catalog` (the database on disk) and `ui` (the
+  terminal).
+- The commands: `run`, `new`, `download`, `shared`, `install`, `doctor`.
+  `main` picks one; `fail` is the one error type.
 
 ## Config files
 
@@ -50,7 +55,7 @@ counts as free.
 | `md-5` | download checksums (was `md5sum`/`md5`) |
 | `sha2` | SHA-256 for what is fetched over plain http or ftp |
 | `zip` (deflate only) | two zipped downloads (was `unzip`) |
-| `libc` | `flock`, `isatty`, signals |
+| `libc` | system calls the standard library lacks: `flock`, signals, the terminal (`isatty`, `poll`, `read`), free space (`statvfs`), putting a file in place without overwriting (`renameat2`, `renamex_np`), the written parts of a sparse disk (`lseek`), mount owners (`getuid`, `getgid`) |
 
 Versions are exact and `Cargo.lock` is in git. No async runtime and no argument
 parsing crate. Downloads use the system `curl`: macOS ships it, the database has
