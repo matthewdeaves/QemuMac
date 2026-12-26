@@ -81,7 +81,10 @@ pub fn open_volumes(text: &[u8]) -> Option<Vec<Open>> {
         let d = s.strip_prefix(b"-").unwrap_or(s);
         !d.is_empty() && d.iter().all(u8::is_ascii_digit)
     };
-    let mut lines = text.strip_suffix(b"\n").unwrap_or(text).split(|&b| b == b'\n');
+    let mut lines = text
+        .strip_suffix(b"\n")
+        .unwrap_or(text)
+        .split(|&b| b == b'\n');
     if text.is_empty() {
         return Some(Vec::new());
     }

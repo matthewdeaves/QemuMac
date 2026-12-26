@@ -538,10 +538,10 @@ impl<'a> Shared<'a> {
             proc::require(&["humount"])?;
         }
         let volumes = hfs_volumes();
-        let ours = volumes.as_ref().ok().and_then(|v| {
-            v.iter()
-                .find(|v| files::same_file(&v.path, self.path()))
-        });
+        let ours = volumes
+            .as_ref()
+            .ok()
+            .and_then(|v| v.iter().find(|v| files::same_file(&v.path, self.path())));
         if let Some(ours) = ours {
             let _lock = self.lock()?;
             ui::info("Releasing shared disk");
