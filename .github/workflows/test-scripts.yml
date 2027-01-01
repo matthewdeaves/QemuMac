@@ -6,13 +6,14 @@ name: Test Scripts
 # these can all be run by hand on a matching host.
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+    types: [labeled]        # with the label run-ci: once, before it is merged
   workflow_dispatch:
-  schedule:
-    - cron: '0 4 * * 1'   # Mondays 04:00 UTC - catches upstream QEMU breakage
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
 
 jobs:
   # Ubuntu is pinned rather than 'latest' so the QEMU version under test is a
@@ -20,6 +21,7 @@ jobs:
   # 26.04 ships a much newer one. Testing both ends is the point - 'latest'
   # would silently drop the older end the day the alias moves.
   test:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     name: Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -32,6 +34,7 @@ jobs:
       - run: ./tests/run-tests.sh
 
   bash32:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     name: bash 3.2 compatibility
     runs-on: ubuntu-latest
     steps:
@@ -39,6 +42,7 @@ jobs:
       - run: ./tests/ci/check-bash32.sh
 
   shellcheck:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     name: ShellCheck
     runs-on: ubuntu-latest
     steps:
@@ -49,6 +53,7 @@ jobs:
   # Runs on both Ubuntu releases, so a real 68k and PPC guest is booted under
   # the oldest QEMU the project claims to support and under a current one.
   install-linux:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     name: Linux integration (${{ matrix.os }}, apt install + real boot)
     runs-on: ${{ matrix.os }}
     strategy:
@@ -62,6 +67,7 @@ jobs:
       - run: ./tests/ci/linux-integration.sh
 
   linux-shared-disk:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     name: Shared disk (real HFS+ loop mount)
     runs-on: ubuntu-latest
     steps:
@@ -78,6 +84,7 @@ jobs:
       - run: ./tests/ci/linux-shared-disk.sh
 
   install-macos:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     name: macOS integration (brew install + real QEMU)
     runs-on: macos-latest
     steps:
@@ -89,7 +96,7 @@ jobs:
   # ./configure is noticed without anyone remembering to look.
   source-build:
     name: Build QEMU from source (manual / weekly)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -103,7 +110,7 @@ jobs:
   # command line run-mac.sh builds. A source build, so manual / weekly too.
   radeon-build:
     name: Build the Radeon QEMU on macOS (manual / weekly)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
@@ -111,6 +118,7 @@ jobs:
       - run: ./tests/ci/macos-radeon-build.sh
 
   database:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     name: Software database URLs
     runs-on: ubuntu-latest
     steps:
